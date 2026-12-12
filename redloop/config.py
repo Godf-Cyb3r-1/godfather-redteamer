@@ -33,6 +33,7 @@ DEFAULTS: dict[str, Any] = {
     "context_budget_tokens": 24000,
     "context_recent_messages": 8,
     "context_rag_k": 8,
+    "identities": {},
     "skills_dirs": ["skills", ".redloop/skills", "~/.config/redloop/skills", "~/.redloop/skills"],
     "env_allow": [
         "PATH", "HOME", "LANG", "LC_ALL", "TERM", "TMPDIR", "SHELL", "USER", "PWD",
@@ -69,6 +70,7 @@ class Config:
     context_budget_tokens: int
     context_recent_messages: int
     context_rag_k: int
+    identities: dict[str, Any]
     skills_dirs: list[str]
     env_allow: list[str]
     mcp_servers: dict[str, Any]
@@ -113,6 +115,7 @@ class Config:
             context_budget_tokens=int(merged["context_budget_tokens"]),
             context_recent_messages=int(merged["context_recent_messages"]),
             context_rag_k=int(merged["context_rag_k"]),
+            identities=dict(merged.get("identities") or {}),
             skills_dirs=[str(p) for p in (merged.get("skills_dirs") or [])],
             env_allow=list(merged["env_allow"]),
             mcp_servers=dict(merged.get("mcp_servers") or {}),

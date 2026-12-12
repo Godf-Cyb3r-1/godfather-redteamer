@@ -231,6 +231,18 @@ Modes: `dag_rag` (default), `recent`, `full`. The compiler never mutates the eve
 
 Why hybrid: BM25 gives recall over old evidence without embeddings or a server; the provenance DAG keeps the bundle explainable and deduplicable; the graph slice supplies the current attack surface; the budget makes long runs possible. Retrieval is not the reasoner — it only decides what enters working memory.
 
+## 7.4 External recon
+
+The external tools are not separate network stacks. `subdomain_enum`, `crawl`, `js_analyze`, `api_discover`, and `auth_compare` route target traffic through `http_request`, so scope, rate limits, evidence, graph projection, and coverage generation are identical to a manual request.
+
+- `crawl` — bounded same-site BFS; each page is fetched, evidenced, and projected.
+- `js_analyze` — extracts in-scope API paths, URLs, and parameter names from JavaScript.
+- `api_discover` — probes common OpenAPI/GraphQL/actuator/version paths.
+- `auth_compare` — sends the same request as two configured identities and diffs status, length, and JSON keys. Identity headers come from `identities` in config or scope; values support `${ENV}` expansion and are never returned.
+- `subdomain_enum` — certificate transparency plus a bounded DNS wordlist; only in-scope results enter the graph.
+
+All are GET-only. Active methods remain on the normal `http_request` path with policy and `--allow-active`.
+
 ## 8. Findings and evidence
 
 Findings are SQLite rows, keyed by `id`, deduplicated by `(title, target)` while not fixed. Fields: severity, status, confidence, target, CWE, CVSS, description, impact, reproduction, evidence IDs, remediation, references, session, author.

@@ -28,6 +28,7 @@ from .session import Session, default_home, engagement_dir, sessions_root
 from .skills import SkillRegistry, build_skill_tools
 from .tools.base import ToolSpec
 from .tools.http import build_http_tool
+from .tools.external import build_external_tools
 from .tools.mcp import build_mcp_tools
 from .tools.misc import build_misc_tools
 from .tools.network import build_network_tools
@@ -108,6 +109,7 @@ def _registry(config: Config, eng_dir: Path, with_mcp: bool = True) -> tuple[Too
     specs.append(build_shell_tool())
     specs.append(build_http_tool())
     specs.extend(build_network_tools())
+    specs.extend(build_external_tools())
     specs.extend(build_evidence_tools(EvidenceStore(eng_dir, redact=config.redact_evidence, max_bytes=config.max_evidence_bytes)))
     specs.extend(build_finding_tools(FindingStore(eng_dir)))
     specs.append(build_subagent_tool())
@@ -158,6 +160,7 @@ def cmd_init(args: argparse.Namespace) -> int:
                 "allow_mcp": False,
                 "mcp_servers": {},
                 "mcp_allowed": {},
+                "identities": {},
                 "skills_dirs": ["skills", ".redloop/skills", "~/.config/redloop/skills"],
             },
         )
@@ -234,6 +237,8 @@ def cmd_run(args: argparse.Namespace) -> int:
         raise SystemExit("--scope is required (or --resume a session)")
     if scope.expired():
         raise SystemExit(f"Scope expired at {scope.expires.isoformat()}")
+    if not cfg.identities and isinstance(scope.raw.get("identities"), dict):
+        cfg = Config.from_dict({**cfg.raw, "identities": scope.raw["identities"]}, home=cfg.home)
 
     if args.resume:
         session = Session.load(cfg.home, args.resume)

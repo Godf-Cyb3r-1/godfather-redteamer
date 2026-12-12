@@ -77,6 +77,12 @@ class GraphProjector:
             )
             self.graph.upsert_edge(engagement, sess, schema.HAS_SESSION, provenance=prov)
 
+    def project_endpoint_hint(self, url: str, method: str = "GET", source: str = "js") -> None:
+        self._endpoint(url, method, {}, self._prov(source))
+
+    def project_host_hint(self, host: str, source: str = "recon") -> None:
+        self._host(host, self._prov(source), props={"source": source})
+
     def project_tool(
         self,
         session: Any,

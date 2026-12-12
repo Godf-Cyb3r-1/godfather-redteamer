@@ -139,6 +139,45 @@ python3 -m redloop scope --scope scopes/example.scope.json https://app.example.c
 python3 -m redloop scope --scope scopes/example.scope.json 10.20.0.5:443
 ```
 
+### External engagements
+
+The harness is not localhost-only. A scope can contain external domains, subdomains, URL patterns, and CIDRs:
+
+```bash
+python3 -m redloop scope --scope scopes/external.example.json https://app.your-authorized-domain.com/login
+```
+
+`scopes/external.example.json` is a template with a domain, a URL pattern, and a CIDR. Replace them with your written authorization; the gate rejects everything else.
+
+Authenticated comparisons use identity profiles in `redloop.json`. Secrets are read from the environment and never returned to the model:
+
+```json
+{
+  "identities": {
+    "tenant_a": { "headers": { "Authorization": "Bearer ${TENANT_A_TOKEN}" } },
+    "tenant_b": { "headers": { "Authorization": "Bearer ${TENANT_B_TOKEN}" } }
+  }
+}
+```
+
+```bash
+python3 -m redloop run --mode lab --scope scopes/external.example.json \
+  --task "Enumerate the external surface, crawl the app, and diff tenant A vs tenant B on the invoice endpoints"
+```
+
+External recon tools:
+
+```text
+subdomain_enum  CT logs + DNS wordlist, in-scope only
+crawl           bounded same-site crawl, evidence per page
+js_analyze      API paths/parameters from JavaScript
+api_discover    OpenAPI, GraphQL, actuator, API versions
+auth_compare    identity A vs identity B on the same request
+```
+
+Every one of these routes target traffic through `http_request`, so scope, rate limiting, evidence, graph projection, and coverage generation still apply.
+
+
 ---
 
 ## Commands
@@ -210,6 +249,11 @@ Useful `run` flags:
 | `dns_lookup` | recon | Resolve a host; scope re-checked after resolution |
 | `port_check` | recon | Bounded TCP connect scan (max 200 ports) |
 | `tls_info` | recon | Certificate, issuer, SAN, cipher, validity |
+| `subdomain_enum` | recon | CT logs + bounded DNS wordlist; only in-scope hosts |
+| `crawl` | recon | Bounded same-site crawl; discovers links and records evidence |
+| `js_analyze` | recon | Extract API paths, URLs, and parameter names from JavaScript |
+| `api_discover` | recon | Probe OpenAPI, GraphQL, actuator, and versioned API paths |
+| `auth_compare` | recon | Same request as two configured identities; diff status/length/JSON keys |
 | `shell` | shell | Local shell command; approval by default |
 | `capture_evidence` | evidence | Text/HTTP/file capture with SHA-256 and redaction |
 | `list_evidence` / `read_evidence` | evidence | Inspect the evidence store |
@@ -550,6 +594,7 @@ RedLoop borrows the harness shape, not the code. If you need sandboxed execution
 - [x] Typed world graph with entity resolution and `redloop graph`
 - [x] Coverage obligations, gaps, and automatic frontier injection
 - [x] Hybrid BM25 + provenance DAG context compiler with budget
+- [x] External recon: crawl, JS extraction, API discovery, auth diff
 - [x] Cross-platform CI (Linux, macOS, Windows)
 - [ ] Coverage lattice over principal/tenant/state/encoding
 - [ ] Capability contracts + VOI planner

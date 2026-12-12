@@ -107,13 +107,17 @@ class Policy:
             return Decision("allow", f"in-scope {method} request")
 
         if action == "recon":
-            host = str(args.get("host") or "")
-            port = args.get("port")
-            try:
-                port_i = int(port) if port is not None else None
-            except (TypeError, ValueError):
-                port_i = None
-            decision = self.scope.check_host(host, port=port_i)
+            url = str(args.get("url") or args.get("base_url") or "")
+            if url:
+                decision = self.scope.check_url(url)
+            else:
+                host = str(args.get("host") or args.get("domain") or "")
+                port = args.get("port")
+                try:
+                    port_i = int(port) if port is not None else None
+                except (TypeError, ValueError):
+                    port_i = None
+                decision = self.scope.check_host(host, port=port_i)
             if not decision.allowed:
                 return Decision("deny", f"scope: {decision.reason}")
             return Decision("allow", f"in-scope recon on {decision.target}")
