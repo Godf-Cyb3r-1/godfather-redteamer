@@ -160,6 +160,14 @@ python3 -m redloop graph show --scope <file> --id <node-id>
 python3 -m redloop graph neighbors --scope <file> --id <node-id> --depth 2
 python3 -m redloop graph path --scope <file> --src <node-id> --dst <node-id>
 python3 -m redloop graph export --scope <file> --out graph.json
+python3 -m redloop coverage generate --scope <file>
+python3 -m redloop coverage summary --scope <file>
+python3 -m redloop coverage gaps --scope <file>
+python3 -m redloop coverage list --scope <file> --status open
+python3 -m redloop coverage update --scope <file> --id <obl> --status covered --evidence <ev>
+python3 -m redloop context stats --scope <file>
+python3 -m redloop context bundles --scope <file>
+python3 -m redloop context show --scope <file> --id <bundle-id>
 python3 -m redloop serve --scope <file> [--host 127.0.0.1] [--port 8787]
 python3 -m redloop sessions list
 python3 -m redloop sessions replay <id>
@@ -184,6 +192,8 @@ Useful `run` flags:
 | `--max-turns <n>` | Step budget |
 | `--mode recon\|engagement\|lab` | `recon` read-only; `engagement` approvals; `lab` auto-approve in-scope work |
 | `--autonomous` | Alias for `--mode lab` |
+| `--context-mode full\|recent\|dag_rag` | Context compilation strategy |
+| `--context-budget <tokens>` | Per-step context budget |
 
 `--yes` is convenient in a disposable lab. It is a bad default on a production engagement.
 
@@ -304,6 +314,36 @@ Statuses: `open`, `running`, `covered`, `blocked`, `inconclusive`, `na`. The mod
 
 ---
 
+## Context management: DAG + RAG
+
+Long engagements cannot resend the whole transcript. RedLoop compiles a context bundle for every model step:
+
+1. **Recent window** — the last N messages, with tool-call/result pairing preserved.
+2. **BM25 retrieval** — the objective, current obligations, and last user message query historical events, graph nodes, and obligations. Deterministic, stdlib-only, no embedding service.
+3. **Graph slice** — one-hop neighbors of the current frontier subjects (endpoints, hosts, services, observations).
+4. **Coverage frontier** — the highest-priority open obligations with their test hints.
+5. **Provenance DAG** — retrieved sources and the bundle note are persisted as `context_nodes` with `SUMMARIZES`/`DERIVES_FROM` edges, so every compiled prompt is auditable and rebuildable.
+6. **Budget** — system prompt + tool schemas are reserved first; the note is capped, then the oldest messages are dropped, then content is truncated. The current task and last step survive.
+
+Modes:
+
+```bash
+--context-mode dag_rag   # default: graph + retrieval + budget
+--context-mode recent    # last N messages only
+--context-mode full      # full transcript (fallback)
+--context-budget 24000   # token budget
+```
+
+Inspect what the model actually saw:
+
+```bash
+python3 -m redloop context stats --scope <file>
+python3 -m redloop context bundles --scope <file> --limit 10
+python3 -m redloop context show --scope <file> --id <bundle-id>
+```
+
+---
+
 ## Sessions and storage
 
 ```text
@@ -317,6 +357,7 @@ Statuses: `open`, `running`, `covered`, `blocked`, `inconclusive`, `na`. The mod
     findings.db           # SQLite findings
     graph.db              # derived attack graph
     coverage.db           # coverage obligations
+    context.db            # context DAG + compiled bundles
     evidence/             # redacted evidence records + hashes
   logs/                   # MCP stderr logs
 ```
@@ -508,6 +549,7 @@ RedLoop borrows the harness shape, not the code. If you need sandboxed execution
 - [x] MCP tools and lazy skills
 - [x] Typed world graph with entity resolution and `redloop graph`
 - [x] Coverage obligations, gaps, and automatic frontier injection
+- [x] Hybrid BM25 + provenance DAG context compiler with budget
 - [x] Cross-platform CI (Linux, macOS, Windows)
 - [ ] Coverage lattice over principal/tenant/state/encoding
 - [ ] Capability contracts + VOI planner
@@ -545,6 +587,7 @@ redloop/
     skills.py         # skill discovery and loading
     world/            # typed attack graph, entities, projector
     coverage/         # obligations, generator, coverage tools
+    context/          # BM25 retrieval, context DAG, compiler
     tools/            # tool specs and handlers
   skills/             # built-in skill library
   tests/

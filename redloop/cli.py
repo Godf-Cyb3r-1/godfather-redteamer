@@ -10,6 +10,7 @@ from typing import Any
 
 from . import __version__
 from .config import Config, load_config
+from .context.store import ContextStore
 from .coverage.obligations import ObligationStore
 from .coverage.tools import build_coverage_tools
 from .evidence import EvidenceStore, build_evidence_tools
@@ -67,6 +68,10 @@ def _apply_overrides(cfg: Config, args: argparse.Namespace) -> Config:
         raw["shell_mode"] = args.shell_mode
     if getattr(args, "skills_dir", None):
         raw["skills_dirs"] = list(args.skills_dir) + list(raw.get("skills_dirs") or [])
+    if getattr(args, "context_mode", None):
+        raw["context_mode"] = args.context_mode
+    if getattr(args, "context_budget", None):
+        raw["context_budget_tokens"] = args.context_budget
     mode = getattr(args, "mode", None) or ("lab" if getattr(args, "autonomous", False) else None)
     if mode:
         raw["mode"] = mode
@@ -249,6 +254,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     eng_dir = engagement_dir(cfg.home, scope)
     registry, manager, skills, coverage = _registry(cfg, eng_dir)
     graph = GraphStore(eng_dir / "graph.db")
+    context_store = ContextStore(eng_dir / "context.db")
     coverage.generate_from_graph(graph, scope)
     mcp_summary = ", ".join(manager.summaries()) if manager else ""
     skills_index = skills.index_text()
@@ -312,6 +318,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         skills_index=skills_index,
         graph=graph,
         coverage=coverage,
+        context_store=context_store,
     )
     loop.printer = printer
     try:
@@ -621,6 +628,27 @@ def cmd_coverage(args: argparse.Namespace) -> int:
     return 1
 
 
+def cmd_context(args: argparse.Namespace) -> int:
+    cfg = load_config(args.config)
+    scope = Scope.from_file(args.scope)
+    eng_dir = engagement_dir(cfg.home, scope)
+    store = ContextStore(eng_dir / "context.db")
+    if args.action == "stats":
+        print(json_dumps(store.stats(), indent=2))
+        return 0
+    if args.action == "bundles":
+        print(json_dumps({"bundles": store.list_bundles(limit=args.limit)}, indent=2))
+        return 0
+    if args.action == "show":
+        bundle = store.get_bundle(args.id or "")
+        if not bundle:
+            print("bundle not found", file=sys.stderr)
+            return 1
+        print(json_dumps(bundle, indent=2))
+        return 0
+    return 1
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="redloop", description="Scope-gated red-team agent harness")
     parser.add_argument("--version", action="version", version=__version__)
@@ -652,6 +680,8 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--skills-dir", action="append", help="additional skill directory (repeatable)")
     run.add_argument("--mode", choices=["recon", "engagement", "lab"], help="operating preset")
     run.add_argument("--autonomous", action="store_true", help="alias for --mode lab: auto-approve in-scope work")
+    run.add_argument("--context-mode", choices=["full", "recent", "dag_rag"])
+    run.add_argument("--context-budget", type=int, help="context budget in tokens")
     run.set_defaults(func=cmd_run)
 
     scope = sub.add_parser("scope", help="inspect or check a scope")
@@ -708,6 +738,13 @@ def build_parser() -> argparse.ArgumentParser:
     coverage.add_argument("--limit", type=int, default=100)
     coverage.add_argument("--json", action="store_true")
     coverage.set_defaults(func=cmd_coverage)
+
+    context = sub.add_parser("context", help="inspect compiled context bundles")
+    context.add_argument("action", choices=["stats", "bundles", "show"])
+    context.add_argument("--scope", required=True)
+    context.add_argument("--id")
+    context.add_argument("--limit", type=int, default=30)
+    context.set_defaults(func=cmd_context)
 
     sessions = sub.add_parser("sessions", help="list, show, replay, or export sessions")
     sessions.add_argument("action", choices=["list", "show", "replay", "export"])

@@ -34,6 +34,7 @@ class ToolContext:
     skills_index: str = ""
     graph: Any = None
     coverage: Any = None
+    context_store: Any = None
 
 
 @dataclass

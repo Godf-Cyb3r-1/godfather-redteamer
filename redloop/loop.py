@@ -6,6 +6,8 @@ import time
 from typing import Any
 
 from .config import Config
+from .context.compiler import ContextCompiler
+from .context.store import ContextStore, estimate_tokens
 from .llm import Provider, build_tool_schemas
 from .policy import Policy
 from .redact import redact_args
@@ -31,6 +33,7 @@ class AgentLoop:
         skills_index: str = "",
         graph: Any = None,
         coverage: Any = None,
+        context_store: ContextStore | None = None,
     ):
         self.session = session
         self.provider = provider
@@ -45,6 +48,8 @@ class AgentLoop:
         self.printer = None
         self.graph = graph
         self.coverage = coverage
+        self.context_store = context_store
+        self.context = ContextCompiler(session, config, context_store) if context_store is not None or config.context_mode != "full" else None
         self.projector = None
         if graph is not None:
             from .world.projector import GraphProjector
@@ -64,6 +69,7 @@ class AgentLoop:
             skills_index=skills_index,
             graph=graph,
             coverage=coverage,
+            context_store=context_store,
         )
 
     def run(self, task: str, max_turns: int | None = None) -> str:
@@ -74,9 +80,24 @@ class AgentLoop:
         budget = max(1, int(max_turns or self.config.max_turns))
 
         for step in range(1, budget + 1):
-            messages = [{"role": "system", "content": self.system_prompt}] + self.session.messages()
+            tool_schemas = build_tool_schemas(self.registry.specs())
+            if self.context is not None:
+                reserved = estimate_tokens(self.system_prompt) + sum(
+                    estimate_tokens(json_dumps(schema)) for schema in tool_schemas
+                )
+                bundle = self.context.compile(
+                    objective=task,
+                    turn=turn,
+                    step=step,
+                    graph=self.graph,
+                    coverage=self.coverage,
+                    reserved_tokens=reserved,
+                )
+                messages = [{"role": "system", "content": self.system_prompt}] + bundle.messages
+            else:
+                messages = [{"role": "system", "content": self.system_prompt}] + self.session.messages()
             try:
-                response = self.provider.complete(messages, build_tool_schemas(self.registry.specs()))
+                response = self.provider.complete(messages, tool_schemas)
             except Exception as exc:  # noqa: BLE001 - provider failures are operational
                 self.session.append("error", {"message": str(exc), "phase": "provider", "step": step})
                 self.session.append("turn/end", {"turn": turn, "reason": "provider_error", "steps": step})

@@ -210,6 +210,27 @@ The model sees `next_obligations`/`update_obligation` tools, so the frontier is 
 
 Priority is a base value per property plus method/path/parameter weighting. Phase 2 replaces this heuristic with the VOI scorer.
 
+## 7.3 Context compiler: DAG + RAG
+
+`ContextCompiler` runs before every model step and returns a `ContextBundle`.
+
+Algorithm:
+
+1. Project `Session.messages()` and take the last N messages. Drop a leading `tool` message so the provider never sees a result without its assistant call.
+2. Build a BM25 index over:
+   - historical message events (excluding the recent window),
+   - graph nodes (type, key, props),
+   - open coverage obligations.
+3. Query with `objective + last user message + top obligation properties/subjects`.
+4. Select top retrieval hits, a one-hop graph slice around the current obligation subjects, and the highest-priority open obligations.
+5. Build one context note containing prior observations, graph facts, and the coverage frontier.
+6. Reserve tokens for the system prompt and tool schemas. Cap the note; trim the oldest recent messages; finally truncate content.
+7. Persist source nodes and a `bundle_note` summary with `SUMMARIZES` edges, then save the exact message list in `context_bundles`.
+
+Modes: `dag_rag` (default), `recent`, `full`. The compiler never mutates the event log; it is a read-only projection with an audit record.
+
+Why hybrid: BM25 gives recall over old evidence without embeddings or a server; the provenance DAG keeps the bundle explainable and deduplicable; the graph slice supplies the current attack surface; the budget makes long runs possible. Retrieval is not the reasoner — it only decides what enters working memory.
+
 ## 8. Findings and evidence
 
 Findings are SQLite rows, keyed by `id`, deduplicated by `(title, target)` while not fixed. Fields: severity, status, confidence, target, CWE, CVSS, description, impact, reproduction, evidence IDs, remediation, references, session, author.
@@ -285,6 +306,7 @@ Skills are guidance, not authorization. The scope gate, policy, and approvals st
   engagements/<slug>-<hash8>/findings.db
   engagements/<slug>-<hash8>/graph.db
   engagements/<slug>-<hash8>/coverage.db
+  engagements/<slug>-<hash8>/context.db
   engagements/<slug>-<hash8>/evidence/
   logs/
 ```
