@@ -1,0 +1,141 @@
+"""The agent loop: turn -> step -> model -> guarded tools."""
+
+from __future__ import annotations
+
+import time
+from typing import Any
+
+from .config import Config
+from .llm import Provider, build_tool_schemas
+from .policy import Policy
+from .redact import redact_args
+from .scope import Scope
+from .session import Session
+from .tools.base import ToolContext, ToolResult
+from .tools.registry import ToolRegistry
+from .util import json_dumps
+
+
+class AgentLoop:
+    def __init__(
+        self,
+        session: Session,
+        provider: Provider,
+        registry: ToolRegistry,
+        scope: Scope,
+        config: Config,
+        role: str,
+        policy: Policy,
+        system_prompt: str,
+        depth: int = 0,
+        skills_index: str = "",
+    ):
+        self.session = session
+        self.provider = provider
+        self.registry = registry
+        self.scope = scope
+        self.config = config
+        self.role = role
+        self.policy = policy
+        self.system_prompt = system_prompt
+        self.depth = depth
+        self.turn = sum(1 for ev in session.events() if ev.get("type") == "turn/start")
+        self.printer = None
+        self.ctx = ToolContext(
+            session=session,
+            scope=scope,
+            config=config,
+            registry=registry,
+            policy=policy,
+            provider=provider,
+            role=role,
+            depth=depth,
+            engagement_dir=session.engagement_dir,
+            approver=policy.approver,
+            skills_index=skills_index,
+        )
+
+    def run(self, task: str, max_turns: int | None = None) -> str:
+        self.turn += 1
+        turn = self.turn
+        self.session.append("turn/start", {"turn": turn, "task": task, "role": self.role})
+        self.session.append("user/message", {"content": task, "source": "user"})
+        budget = max(1, int(max_turns or self.config.max_turns))
+
+        for step in range(1, budget + 1):
+            messages = [{"role": "system", "content": self.system_prompt}] + self.session.messages()
+            try:
+                response = self.provider.complete(messages, build_tool_schemas(self.registry.specs()))
+            except Exception as exc:  # noqa: BLE001 - provider failures are operational
+                self.session.append("error", {"message": str(exc), "phase": "provider", "step": step})
+                self.session.append("turn/end", {"turn": turn, "reason": "provider_error", "steps": step})
+                return f"Provider error: {exc}"
+
+            self.session.append(
+                "assistant/message",
+                {
+                    "content": response.content,
+                    "tool_calls": [
+                        {"id": c.id, "name": c.name, "arguments": c.arguments} for c in response.tool_calls
+                    ],
+                    "usage": response.usage,
+                    "finish_reason": response.finish_reason,
+                    "model": response.model,
+                    "reasoning": response.reasoning,
+                },
+            )
+
+            if not response.tool_calls:
+                self.session.append("turn/end", {"turn": turn, "reason": "complete", "steps": step})
+                self.session.log.sync()
+                return response.content
+
+            for call in response.tool_calls:
+                self._say(f"\n[tool] {call.name} {json_dumps(redact_args(call.arguments))[:1200]}")
+                self.session.append(
+                    "tool/call",
+                    {"call_id": call.id, "name": call.name, "arguments": call.arguments, "step": step},
+                )
+                started = time.monotonic()
+                spec = self.registry.get(call.name)
+                if spec is None:
+                    result = ToolResult(
+                        f"Unknown tool: {call.name}. Available: {', '.join(self.registry.names())}",
+                        is_error=True,
+                    )
+                else:
+                    allowed, reason = self.policy.require(spec, call.arguments)
+                    if not allowed:
+                        result = ToolResult(f"DENIED: {reason}", is_error=True, meta={"denied": True})
+                    else:
+                        result = self.registry.execute(call.name, call.arguments, self.ctx)
+                elapsed = int((time.monotonic() - started) * 1000)
+                self.session.append(
+                    "tool/result",
+                    {
+                        "call_id": call.id,
+                        "name": call.name,
+                        "content": result.content,
+                        "is_error": result.is_error,
+                        "duration_ms": elapsed,
+                        "meta": result.meta or {},
+                        "evidence_id": result.evidence_id,
+                    },
+                )
+                self._say(
+                    f"[tool] {call.name} -> {'ERROR' if result.is_error else 'ok'} "
+                    f"({elapsed}ms, {len(result.content)} chars)"
+                )
+                if call.name == "finish" and not result.is_error:
+                    self.session.append("turn/end", {"turn": turn, "reason": "finished", "steps": step})
+                    self.session.log.sync()
+                    return result.content
+
+        self.session.append("error", {"message": f"step budget exhausted ({budget})", "phase": "loop"})
+        self.session.append("turn/end", {"turn": turn, "reason": "max_steps", "steps": budget})
+        self.session.log.sync()
+        return f"Stopped after {budget} steps without finishing."
+
+    def _say(self, line: str) -> None:
+        if self.printer:
+            self.printer(line)

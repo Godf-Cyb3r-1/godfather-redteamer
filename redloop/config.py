@@ -1,0 +1,160 @@
+"""Configuration loading and defaults."""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from .session import default_home
+from .util import read_json
+
+DEFAULTS: dict[str, Any] = {
+    "provider": "openai",
+    "model": "deepseek-chat",
+    "base_url": "https://api.deepseek.com/v1",
+    "api_key_env": "REDLOOP_API_KEY",
+    "api_key_file": "",
+    "temperature": 0.2,
+    "max_tokens": 4096,
+    "max_turns": 20,
+    "shell_mode": "ask",          # deny | ask | allow
+    "http_approval": "writes",    # never | writes | always
+    "allow_active": False,        # permit POST/PUT/PATCH/DELETE within scope
+    "allow_mcp": False,
+    "redact_evidence": True,
+    "max_evidence_bytes": 2_000_000,
+    "tool_output_limit": 20_000,
+    "max_subagent_depth": 1,
+    "workspace": ".",
+    "skills_dirs": ["skills", ".redloop/skills", "~/.config/redloop/skills", "~/.redloop/skills"],
+    "env_allow": [
+        "PATH", "HOME", "LANG", "LC_ALL", "TERM", "TMPDIR", "SHELL", "USER", "PWD",
+        "SYSTEMROOT", "COMSPEC", "PATHEXT", "WINDIR", "TEMP", "TMP",
+        "USERPROFILE", "APPDATA", "LOCALAPPDATA",
+    ],
+    "mcp_servers": {},
+    "mcp_allowed": {},
+    "role_tools": {},
+}
+
+
+@dataclass
+class Config:
+    provider: str
+    model: str
+    base_url: str
+    api_key_env: str
+    api_key_file: str
+    temperature: float
+    max_tokens: int
+    max_turns: int
+    shell_mode: str
+    http_approval: str
+    allow_active: bool
+    allow_mcp: bool
+    redact_evidence: bool
+    max_evidence_bytes: int
+    tool_output_limit: int
+    max_subagent_depth: int
+    workspace: Path
+    skills_dirs: list[str]
+    env_allow: list[str]
+    mcp_servers: dict[str, Any]
+    mcp_allowed: dict[str, Any]
+    role_tools: dict[str, Any]
+    home: Path
+    raw: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def api_key(self) -> str:
+        if self.api_key_file:
+            try:
+                return Path(self.api_key_file).read_text(encoding="utf-8").strip()
+            except OSError:
+                return ""
+        return os.environ.get(self.api_key_env, "")
+
+    @classmethod
+    def from_dict(cls, raw: dict[str, Any], home: Path | None = None) -> "Config":
+        merged = dict(DEFAULTS)
+        merged.update(raw or {})
+        return cls(
+            provider=str(merged["provider"]),
+            model=str(merged["model"]),
+            base_url=str(merged["base_url"]).rstrip("/"),
+            api_key_env=str(merged["api_key_env"]),
+            api_key_file=str(merged.get("api_key_file") or ""),
+            temperature=float(merged["temperature"]),
+            max_tokens=int(merged["max_tokens"]),
+            max_turns=int(merged["max_turns"]),
+            shell_mode=str(merged["shell_mode"]),
+            http_approval=str(merged["http_approval"]),
+            allow_active=bool(merged["allow_active"]),
+            allow_mcp=bool(merged["allow_mcp"]),
+            redact_evidence=bool(merged["redact_evidence"]),
+            max_evidence_bytes=int(merged["max_evidence_bytes"]),
+            tool_output_limit=int(merged["tool_output_limit"]),
+            max_subagent_depth=int(merged["max_subagent_depth"]),
+            workspace=Path(merged["workspace"]).expanduser(),
+            skills_dirs=[str(p) for p in (merged.get("skills_dirs") or [])],
+            env_allow=list(merged["env_allow"]),
+            mcp_servers=dict(merged.get("mcp_servers") or {}),
+            mcp_allowed=dict(merged.get("mcp_allowed") or {}),
+            role_tools=dict(merged.get("role_tools") or {}),
+            home=home or default_home(),
+            raw=merged,
+        )
+
+
+def load_config(path: str | Path | None = None) -> Config:
+    candidates: list[Path] = []
+    if path:
+        candidates.append(Path(path))
+    elif os.environ.get("REDLOOP_CONFIG"):
+        candidates.append(Path(os.environ["REDLOOP_CONFIG"]))
+    else:
+        candidates.append(Path("redloop.json"))
+        candidates.append(default_home() / "config.json")
+
+    raw: dict[str, Any] = {}
+    chosen = None
+    for candidate in candidates:
+        if candidate.exists():
+            raw = read_json(candidate)
+            chosen = candidate
+            break
+
+    if not raw:
+        mcp_file = Path("mcp.json")
+        if mcp_file.exists():
+            try:
+                raw = {"mcp_servers": read_json(mcp_file).get("servers", {})}
+            except Exception:
+                raw = {}
+
+    home = default_home()
+    if os.environ.get("REDLOOP_HOME"):
+        home = Path(os.environ["REDLOOP_HOME"]).expanduser()
+
+    # Environment overrides are intentionally small and explicit.
+    env_map = {
+        "REDLOOP_PROVIDER": "provider",
+        "REDLOOP_MODEL": "model",
+        "REDLOOP_BASE_URL": "base_url",
+        "REDLOOP_MAX_TURNS": "max_turns",
+        "REDLOOP_SHELL_MODE": "shell_mode",
+        "REDLOOP_HTTP_APPROVAL": "http_approval",
+    }
+    for env_name, key in env_map.items():
+        if os.environ.get(env_name):
+            raw[key] = os.environ[env_name]
+    if os.environ.get("REDLOOP_ALLOW_ACTIVE"):
+        raw["allow_active"] = os.environ["REDLOOP_ALLOW_ACTIVE"].lower() in {"1", "true", "yes"}
+    if os.environ.get("REDLOOP_ALLOW_MCP"):
+        raw["allow_mcp"] = os.environ["REDLOOP_ALLOW_MCP"].lower() in {"1", "true", "yes"}
+
+    cfg = Config.from_dict(raw, home=home)
+    cfg.raw["_config_path"] = str(chosen) if chosen else None
+    return cfg

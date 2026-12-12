@@ -1,0 +1,228 @@
+"""Minimal stdio MCP client (JSON-RPC 2.0) with no third-party dependencies."""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import threading
+import time
+from concurrent.futures import Future, TimeoutError as FutureTimeout
+from pathlib import Path
+from typing import Any
+
+from .util import ensure_dir, json_dumps
+
+PROTOCOL_VERSION = "2025-06-18"
+FALLBACK_PROTOCOL = "2024-11-05"
+
+
+class MCPError(RuntimeError):
+    pass
+
+
+class MCPClient:
+    def __init__(self, name: str, config: dict[str, Any], log_dir: Path | None = None):
+        self.name = name
+        if config.get("type") not in {None, "local", "stdio"}:
+            raise MCPError(f"{name}: only local/stdio MCP servers are supported")
+        raw_command = config.get("command")
+        if isinstance(raw_command, list):
+            parts = [str(part) for part in raw_command]
+            self.command = parts[0] if parts else ""
+            self.args = parts[1:] + [str(a) for a in (config.get("args") or [])]
+        else:
+            self.command = str(raw_command or "")
+            self.args = [str(a) for a in (config.get("args") or [])]
+        self.env_extra = {str(k): str(v) for k, v in (config.get("env") or {}).items()}
+        self.cwd = config.get("cwd")
+        self.log_dir = ensure_dir(log_dir or Path.home() / ".redloop" / "logs")
+        self.proc: subprocess.Popen[str] | None = None
+        self._lock = threading.Lock()
+        self._write_lock = threading.Lock()
+        self._next_id = 0
+        self._pending: dict[int, Future] = {}
+        self._stderr_lines: list[str] = []
+        self._closed = False
+
+    def start(self) -> None:
+        if self.proc:
+            return
+        if not self.command:
+            raise MCPError(f"MCP server {self.name!r} has no command")
+        env = os.environ.copy()
+        env.update(self.env_extra)
+        try:
+            self.proc = subprocess.Popen(
+                [self.command, *self.args],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                bufsize=1,
+                env=env,
+                cwd=self.cwd,
+            )
+        except OSError as exc:
+            raise MCPError(f"failed to start {self.name}: {exc}") from exc
+        threading.Thread(target=self._read_stdout, daemon=True).start()
+        threading.Thread(target=self._read_stderr, daemon=True).start()
+        try:
+            self.request(
+                "initialize",
+                {
+                    "protocolVersion": PROTOCOL_VERSION,
+                    "capabilities": {},
+                    "clientInfo": {"name": "redloop", "version": "0.1.0"},
+                },
+                timeout=15,
+            )
+        except MCPError:
+            self.request(
+                "initialize",
+                {
+                    "protocolVersion": FALLBACK_PROTOCOL,
+                    "capabilities": {},
+                    "clientInfo": {"name": "redloop", "version": "0.1.0"},
+                },
+                timeout=15,
+            )
+        self.notify("notifications/initialized", {})
+
+    def _read_stdout(self) -> None:
+        assert self.proc and self.proc.stdout
+        for line in self.proc.stdout:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                message = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            msg_id = message.get("id")
+            if msg_id is None:
+                continue
+            with self._lock:
+                future = self._pending.pop(int(msg_id), None)
+            if future is None:
+                continue
+            if "error" in message:
+                future.set_exception(MCPError(json_dumps(message["error"])))
+            else:
+                future.set_result(message.get("result"))
+
+    def _read_stderr(self) -> None:
+        assert self.proc and self.proc.stderr
+        log_path = self.log_dir / f"mcp-{self.name}.log"
+        with open(log_path, "a", encoding="utf-8") as log:
+            for line in self.proc.stderr:
+                self._stderr_lines.append(line.rstrip())
+                self._stderr_lines = self._stderr_lines[-200:]
+                log.write(line)
+                log.flush()
+
+    def _send(self, payload: dict[str, Any]) -> None:
+        if not self.proc or not self.proc.stdin or self.proc.poll() is not None:
+            raise MCPError(f"MCP server {self.name!r} is not running")
+        data = json.dumps(payload, ensure_ascii=False) + "\n"
+        with self._write_lock:
+            assert self.proc.stdin
+            self.proc.stdin.write(data)
+            self.proc.stdin.flush()
+
+    def notify(self, method: str, params: dict[str, Any]) -> None:
+        self._send({"jsonrpc": "2.0", "method": method, "params": params})
+
+    def request(self, method: str, params: dict[str, Any], timeout: float = 30) -> Any:
+        with self._lock:
+            self._next_id += 1
+            req_id = self._next_id
+            future: Future = Future()
+            self._pending[req_id] = future
+        self._send({"jsonrpc": "2.0", "id": req_id, "method": method, "params": params})
+        try:
+            return future.result(timeout=timeout)
+        except FutureTimeout as exc:
+            with self._lock:
+                self._pending.pop(req_id, None)
+            raise MCPError(f"MCP request {method} timed out after {timeout}s") from exc
+
+    def list_tools(self) -> list[dict[str, Any]]:
+        self.start()
+        tools: list[dict[str, Any]] = []
+        cursor = None
+        for _ in range(20):
+            params = {"cursor": cursor} if cursor else {}
+            result = self.request("tools/list", params, timeout=20) or {}
+            tools.extend(result.get("tools") or [])
+            cursor = result.get("nextCursor")
+            if not cursor:
+                break
+        return tools
+
+    def call_tool(self, name: str, arguments: dict[str, Any], timeout: float = 120) -> dict[str, Any]:
+        self.start()
+        result = self.request(
+            "tools/call",
+            {"name": name, "arguments": arguments or {}},
+            timeout=timeout,
+        )
+        return result or {}
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        if self.proc:
+            try:
+                self.proc.terminate()
+                self.proc.wait(timeout=3)
+            except Exception:
+                try:
+                    self.proc.kill()
+                except Exception:
+                    pass
+            for stream in (self.proc.stdin, self.proc.stdout, self.proc.stderr):
+                try:
+                    if stream:
+                        stream.close()
+                except Exception:
+                    pass
+
+
+class MCPManager:
+    def __init__(self, servers: dict[str, Any], log_dir: Path | None = None):
+        self.servers = servers
+        self.log_dir = log_dir
+        self._clients: dict[str, MCPClient] = {}
+
+    def enabled(self) -> list[str]:
+        return [name for name, cfg in self.servers.items() if (cfg or {}).get("enabled", True)]
+
+    def client(self, name: str) -> MCPClient:
+        if name not in self.servers:
+            raise MCPError(f"MCP server {name!r} is not configured")
+        cfg = self.servers[name] or {}
+        if not cfg.get("enabled", True):
+            raise MCPError(f"MCP server {name!r} is disabled")
+        if name not in self._clients:
+            self._clients[name] = MCPClient(name, cfg, log_dir=self.log_dir)
+        return self._clients[name]
+
+    def list_tools(self, name: str) -> list[dict[str, Any]]:
+        return self.client(name).list_tools()
+
+    def call(self, name: str, tool: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        return self.client(name).call_tool(tool, arguments)
+
+    def summaries(self) -> list[str]:
+        rows = []
+        for name in self.enabled():
+            cfg = self.servers[name]
+            rows.append(f"{name} ({cfg.get('command', '?')})")
+        return rows
+
+    def close_all(self) -> None:
+        for client in self._clients.values():
+            client.close()
+        self._clients.clear()

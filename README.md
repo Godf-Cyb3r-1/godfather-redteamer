@@ -1,0 +1,459 @@
+# RedLoop
+
+**A scope-gated agent harness for authorized red-team work.**
+
+RedLoop is a from-scratch harness in the shape of OpenCode and DeepSeek Harness: a durable session log, a model loop, a typed tool registry, permissions, subagents, and evidence. It is specialized for red teaming: every target action is checked against a written scope before the tool runs, evidence is captured with hashes, and findings live in a queryable store.
+
+> **Authorized use only.** RedLoop is a testing tool. Use it only against systems you own or have explicit written permission to test. The scope file is not decoration; keep it accurate and keep the engagement within it. No warranty; see `LICENSE`.
+
+---
+
+## What makes it a harness (not a script)
+
+| Layer | RedLoop implementation |
+|---|---|
+| Loop | `redloop/loop.py` — turn → step → model → tool calls → repeat |
+| Prompt | `redloop/prompts.py` — role + scope + hard rules + tool guidance |
+| Tools | `redloop/tools/` — typed specs, JSON Schema, guarded execution |
+| Context | Durable event log, projection, bounded tool output, artifacts |
+| Session | `redloop/session.py` + `events.py` — append-only JSONL |
+| Safety | `redloop/scope.py` + `policy.py` — scope, approvals, rate limits |
+| Extensibility | Tools, roles, MCP servers, OpenAI-compatible providers |
+
+The two design choices that matter most:
+
+1. **Scope is enforced in the tool layer.** `http_request`, `dns_lookup`, `port_check`, and `tls_info` call `scope.check_*` themselves. A prompt injection cannot talk its way past it.
+2. **The session is an event log.** Messages are derived, so resume, replay, audit, and subagent trajectories all read the same durable facts.
+
+---
+
+## Quickstart
+
+### 1. Initialize
+
+```bash
+cd redloop
+python3 -m redloop init
+```
+
+This creates:
+
+```text
+redloop.json                 # model, policy, MCP config
+scopes/example.scope.json    # replace targets with your authorization
+mcp.example.json             # optional MCP servers
+```
+
+### 2. Run the offline demo (no network, no API key)
+
+```bash
+REDLOOP_HOME="$PWD/.tmp/home" \
+python3 -m redloop run \
+  --scope scopes/example.scope.json \
+  --task "Run the offline demo" \
+  --provider mock --script demo/mock_script.json \
+  --yes
+```
+
+You should see a scope check, a finding written, and a `finish` summary.
+
+### 3. Run against a model
+
+```bash
+export REDLOOP_API_KEY="..."
+python3 -m redloop run \
+  --scope scopes/example.scope.json \
+  --task "Map the in-scope surface, then test the login flow for access-control gaps" \
+  --model deepseek-chat \
+  --base-url https://api.deepseek.com/v1
+```
+
+Provider examples:
+
+```bash
+# DeepSeek
+--model deepseek-chat --base-url https://api.deepseek.com/v1
+
+# OpenAI
+--model gpt-4.1 --base-url https://api.openai.com/v1
+
+# Ollama (local)
+--model qwen3 --base-url http://127.0.0.1:11434/v1
+
+# Any OpenAI-compatible gateway (opencode-go, LiteLLM, vLLM, ...)
+--model <id> --base-url <gateway>/v1
+```
+
+The API key is read from `REDLOOP_API_KEY` (configurable via `api_key_env`) or `api_key_file`. It is never passed to shell children.
+
+---
+
+## The scope file
+
+```json
+{
+  "engagement": "ACME-Q4",
+  "authorized_by": "Jane Doe, CISO (ticket SEC-1234)",
+  "expires": "2026-12-31T23:59:59Z",
+  "targets": [
+    { "kind": "domain", "value": "app.example.com", "include_subdomains": true, "ports": [443] },
+    { "kind": "cidr",   "value": "10.20.0.0/24", "ports": [80, 443, 8080] },
+    { "kind": "ip",     "value": "203.0.113.10", "ports": [443] },
+    { "kind": "url",    "value": "https://api.example.com/v1/*", "ports": [443] }
+  ],
+  "allowed_actions": ["recon", "http_get", "validate"],
+  "forbidden_actions": ["dos", "destructive", "exfiltration"],
+  "rate_limit": { "per_host_rps": 2, "max_requests": 500 },
+  "allow_private_networks": true,
+  "allow_metadata_endpoints": false
+}
+```
+
+Semantics:
+
+- `domain` grants the exact host, plus subdomains when `include_subdomains` is true. A trailing-dot or bracket variant is normalized.
+- `cidr` and `ip` require the resolved address to fall inside the range.
+- `url` grants only matching URLs (path pattern with `*`); a domain/ip/cidr target also grants the host.
+- `ports` restricts matching to those ports; omit to allow any port.
+- Metadata endpoints (`169.254.169.254`, `fd00:ec2::254`, etc.) are blocked unless `allow_metadata_endpoints` is true.
+- A domain that resolves to a private address is denied unless `allow_private_networks` is true. An explicit `ip`/`cidr` target is allowed.
+- Expiry is enforced on every check.
+- `allowed_actions` controls `http_get`, `write`, `exploit`, etc. Active methods need both `--allow-active` and a scope action.
+
+Check a target without touching it:
+
+```bash
+python3 -m redloop scope --scope scopes/example.scope.json https://app.example.com/login
+python3 -m redloop scope --scope scopes/example.scope.json 10.20.0.5:443
+```
+
+---
+
+## Commands
+
+```text
+python3 -m redloop init [dir]
+python3 -m redloop run --scope <file> --task "<text>" [options]
+python3 -m redloop scope --scope <file> [target]
+python3 -m redloop findings list --scope <file> [--severity ...] [--status ...]
+python3 -m redloop findings show --scope <file> --id <id>
+python3 -m redloop findings stats --scope <file>
+python3 -m redloop findings export --scope <file> --out findings.json
+python3 -m redloop report --scope <file> --out report.md
+python3 -m redloop serve --scope <file> [--host 127.0.0.1] [--port 8787]
+python3 -m redloop sessions list
+python3 -m redloop sessions replay <id>
+python3 -m redloop sessions export <id> --out session.json
+python3 -m redloop mcp list
+python3 -m redloop mcp tools <server>
+python3 -m redloop mcp call <server> <tool> --args '{"key":"value"}'
+```
+
+Useful `run` flags:
+
+| Flag | Meaning |
+|---|---|
+| `--role lead\|recon\|analyst\|exploit\|validator\|reporter` | Specialist prompt and tool scope |
+| `--yes` | Auto-approve every `ask` decision |
+| `--non-interactive` | Deny every `ask` decision |
+| `--read-only` | Disable shell and active testing |
+| `--allow-active` | Permit POST/PUT/PATCH/DELETE within an `exploit` scope |
+| `--allow-mcp` | Enable configured MCP tools |
+| `--mcp-config <file>` | Load MCP servers from a JSON file |
+| `--resume <session-id>` | Continue a durable session |
+| `--max-turns <n>` | Step budget |
+
+`--yes` is convenient in a disposable lab. It is a bad default on a production engagement.
+
+---
+
+## Tools
+
+| Tool | Action | What it does |
+|---|---|---|
+| `scope_status` | local | Authorization boundary, allowed actions, request budget |
+| `session_info` | local | Session id, role, parent, engagement dir |
+| `list_tools` | local | Tools available to this agent |
+| `http_request` | http | Scope-checked HTTP(S), redirect re-checks, rate limit, evidence capture |
+| `dns_lookup` | recon | Resolve a host; scope re-checked after resolution |
+| `port_check` | recon | Bounded TCP connect scan (max 200 ports) |
+| `tls_info` | recon | Certificate, issuer, SAN, cipher, validity |
+| `shell` | shell | Local shell command; approval by default |
+| `capture_evidence` | evidence | Text/HTTP/file capture with SHA-256 and redaction |
+| `list_evidence` / `read_evidence` | evidence | Inspect the evidence store |
+| `record_finding` | findings | Create/dedupe a finding (severity, status, evidence) |
+| `list_findings` / `get_finding` / `update_finding` / `finding_stats` | findings | Query and update findings |
+| `spawn_subagent` | subagent | Specialist child with a narrower tool set |
+| `skill` / `list_skills` | local | Load a skill's full instructions on demand |
+| `mcp_list_tools` / `mcp_call` | mcp | Reach configured MCP servers, gated by allowlists |
+| `finish` | local | End the run with a summary |
+
+Tool output is bounded and the full text is saved as a session artifact. The model sees a head/tail preview, not an unbounded dump.
+
+---
+
+## Safety model
+
+RedLoop is deliberately conservative:
+
+- **Scope gate in the tool**, not only the prompt.
+- **Approval** for shell and (by default) write requests; `--read-only` removes both.
+- **Rate limits** per host and per engagement.
+- **Redirect checks** on every hop, so an in-scope URL cannot bounce to an out-of-scope host.
+- **Metadata and private-network guards** by default.
+- **Evidence redaction** for `Authorization`, `Cookie`, `Set-Cookie`, API keys, tokens, passwords, and private keys. Raw capture is opt-in via config.
+- **No destructive defaults**: no DoS, persistence, lateral movement, or exfiltration tools ship with the harness.
+- **Durable audit log**: every model message, tool call, policy outcome, and result is in the session JSONL.
+
+Limits you should know:
+
+- `shell` runs with the operator's OS authority. The policy asks; it is not an OS sandbox. Run RedLoop in a disposable VM/container for untrusted targets. **A shell command can reach the network outside the scope gate**; `--yes` plus `shell_mode=allow` is effectively an unscoped shell.
+- Evidence redaction is best-effort. Review before sharing.
+- MCP servers run as separate processes with their own permissions. Allowlist them and read their code. **MCP tools are not automatically scope-checked.**
+- Scope matching is host/URL based; it cannot understand an application's tenant model. Human judgment still owns authorization.
+
+---
+
+## Sessions and storage
+
+```text
+~/.redloop/
+  sessions/<id>/
+    session.json          # metadata, scope hash, system prompt
+    events.jsonl          # append-only event log
+    artifacts/            # full tool output, tracebacks
+  engagements/<name>-<hash8>/
+    scope.json            # scope snapshot used for the engagement
+    findings.db           # SQLite findings
+    evidence/             # redacted evidence records + hashes
+  logs/                   # MCP stderr logs
+```
+
+Event types: `session/start`, `turn/start`, `user/message`, `assistant/message`, `tool/call`, `tool/result`, `error`, `turn/end`. The message history sent to the model is derived from this log.
+
+Reload a session:
+
+```bash
+python3 -m redloop sessions replay <id>
+python3 -m redloop run --resume <id> --scope scopes/example.scope.json --task "Continue"
+```
+
+Resuming refuses if the scope hash changed.
+
+---
+
+## Subagents
+
+`spawn_subagent` runs a child session with a role-specific tool set:
+
+| Role | Focus | Tool posture |
+|---|---|---|
+| `recon` | DNS, TLS, ports, read-only HTTP | No shell, no writes |
+| `analyst` | Hypothesis testing, evidence, findings | HTTP + findings |
+| `exploit` | Authorized active proof | HTTP + shell (approval) + findings |
+| `validator` | Independent reproduction | HTTP + read/update findings |
+| `reporter` | Synthesize the report | Findings read-only |
+
+Child sessions share the scope and engagement store. A child never prompts the parent's terminal: if the parent is interactive, child `ask` decisions are denied. Use `--yes` in a lab if you want autonomous children.
+
+Depth is limited by `max_subagent_depth` (default 1).
+
+---
+
+## MCP
+
+Add servers to `redloop.json`:
+
+```json
+{
+  "allow_mcp": true,
+  "mcp_servers": {
+    "payloads": {
+      "command": "python",
+      "args": ["-m", "payload_server"],
+      "enabled": true,
+      "env": {"API_KEY": "..."}
+    }
+  },
+  "mcp_allowed": {
+    "payloads": ["search_payloads", "get_payload"]
+  }
+}
+```
+
+Then:
+
+```bash
+python3 -m redloop mcp tools payloads
+python3 -m redloop run --scope ... --allow-mcp --task "Search for an XSS payload for an attribute context"
+```
+
+This repo also ships `mcp.local.json`, generated from the local OpenCode MCP configuration. It enables read-only servers (`aegis-scope`, `payload-gen-helper`, `skills-picker`, `tool-enforcer`, `graphicle`) and leaves active/expensive ones (`mitm-studio`, `instabox-pool`, `surrealdb`, browsers, report writer) disabled:
+
+```bash
+python3 -m redloop mcp list --mcp-config mcp.local.json
+python3 -m redloop mcp tools payload-gen-helper --mcp-config mcp.local.json
+python3 -m redloop run --scope scopes/example.scope.json \
+  --allow-mcp --mcp-config mcp.local.json \
+  --task "Use payload-gen-helper to suggest payloads for a JSON API injection test"
+```
+
+A server not in `mcp_allowed` triggers an approval; a tool not in the list is denied. MCP tools are not automatically scope-checked — the server may do anything — so treat each server as a trust boundary. `aegis-scope` is useful as a second, independent scope gate when its engagement file matches yours.
+
+---
+
+## Skills
+
+Skills are Markdown files with YAML frontmatter. Only the name and description are advertised in the system prompt; the body is loaded on demand with the `skill` tool. This keeps the working set small even with dozens of skills.
+
+```text
+skills/
+  authz-matrix/SKILL.md
+  state-machine/SKILL.md
+  recon-coverage/SKILL.md
+  evidence-discipline/SKILL.md
+  chain-analysis/SKILL.md
+```
+
+Frontmatter:
+
+```markdown
+---
+name: authz-matrix
+description: Test object, field, function, and tenant authorization as a matrix.
+tags: authorization, idor, tenant
+---
+
+# Authorization matrix
+...
+```
+
+Discovery order (first match wins):
+
+1. `skills/` in the working directory
+2. `.redloop/skills/`
+3. `~/.config/redloop/skills/`
+4. `~/.redloop/skills/`
+5. the repository's built-in `skills/`
+
+Add a project-specific skill:
+
+```bash
+mkdir -p skills/my-target
+cat > skills/my-target/SKILL.md <<'EOF'
+---
+name: my-target
+description: Target-specific authentication and tenant model.
+---
+
+# My target
+...
+EOF
+```
+
+The model can then call `list_skills` or `skill` with `my-target`. Use `--skills-dir <path>` (repeatable) for an extra root. Skills are guidance, not authorization: the scope gate still applies.
+
+---
+
+## Platforms
+
+RedLoop runs on Linux, macOS, Windows, and Termux. It uses only the Python standard library (3.11+).
+
+- **Linux / macOS / Termux:** `python3 -m redloop ...`
+- **Windows:** `python -m redloop ...` from PowerShell or `cmd.exe`
+- The `shell` tool uses `/bin/sh -c` on POSIX and `%COMSPEC% /c` on Windows. For PowerShell explicitly, pass `powershell -NoProfile -Command "..."` as the command.
+- `mcp.local.json` is a Termux-specific example; on another machine use `python -m redloop init`, which creates a portable `mcp.example.json`, or point `--mcp-config` at your own server file.
+- `make` targets are optional convenience; the `python -m redloop` commands work everywhere.
+
+
+
+Add a tool:
+
+1. Create `redloop/tools/my_tool.py`.
+2. Return a `ToolSpec` with a JSON Schema, handler, and action.
+3. Register it in `redloop/cli.py::_registry`.
+
+Add a role:
+
+1. Add the tool set in `redloop/roles.py`.
+2. Add the prompt in `redloop/prompts.py`.
+3. Add the choice to the CLI enum.
+
+Add a provider: implement `complete(messages, tools) -> LLMResponse` in `redloop/llm.py`; the loop only needs that contract.
+
+---
+
+## Tests
+
+```bash
+cd redloop
+python3 -m unittest discover -s tests -v
+```
+
+The suite covers scope matching, policy decisions, redaction, the loop with a mock model, and a real local HTTP request with evidence capture.
+
+---
+
+## How it compares
+
+| | RedLoop | OpenCode | DeepSeek Harness |
+|---|---|---|---|
+| Primary goal | Authorized red teaming | General coding | General agent runtime |
+| Scope gate | Yes, in the tool layer | No (permissions only) | No (sandbox + approvals) |
+| OS sandbox | No (run in a VM) | No | Yes (Landlock/Seatbelt/ACL) |
+| Findings/evidence | First-class | No | No |
+| Session log | JSONL events | SQLite events | Append-only typed events |
+| Extensibility | Tools/roles/MCP | Plugins/MCP | Everything is a plugin |
+| UI | CLI | TUI/desktop/web | Web/desktop/headless/ACP |
+
+RedLoop borrows the harness shape, not the code. If you need sandboxed execution, run it inside a container; if you need a GUI, the event log and SQLite store are ready for a local server.
+
+---
+
+## Roadmap
+
+- [x] `redloop serve` — read-only local dashboard over sessions/findings
+- [ ] `redloop run --server` / prompt API so the dashboard can start runs
+- [ ] ACP endpoint so an IDE can attach
+- [ ] Streaming model responses
+- [ ] Concurrent tool calls with per-tool concurrency flags
+- [ ] Attack-chain graph across findings
+- [ ] Scope editor/validator UI
+- [ ] More provider adapters (Anthropic, Gemini)
+- [ ] Pluggable report templates and CVSS calculator
+
+---
+
+## Layout
+
+```text
+redloop/
+  redloop/
+    cli.py            # commands and wiring
+    loop.py           # agent loop
+    session.py        # durable sessions
+    events.py         # JSONL event log
+    scope.py          # authorization boundary
+    policy.py         # allow/ask/deny + approvals
+    llm.py            # OpenAI-compatible + mock providers
+    prompts.py        # base and role prompts
+    roles.py          # role tool scopes
+    findings.py       # SQLite finding store + tools
+    evidence.py       # evidence store + tools
+    report.py         # Markdown report
+    mcp_client.py     # stdio MCP client
+    redact.py         # redaction
+    server.py         # read-only local dashboard
+    skills.py         # skill discovery and loading
+    tools/            # tool specs and handlers
+  skills/             # built-in skill library
+  tests/
+  demo/
+  scopes/
+```
+
+---
+
+## License
+
+MIT. See `LICENSE`.

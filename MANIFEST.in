@@ -1,0 +1,7 @@
+include README.md
+include ARCHITECTURE.md
+include LICENSE
+include pyproject.toml
+recursive-include skills *.md
+recursive-include demo *.json
+recursive-include scopes *.json

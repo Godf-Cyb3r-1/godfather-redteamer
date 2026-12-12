@@ -1,0 +1,25 @@
+[
+  {
+    "content": "I'll list the payload MCP tools, then finish.",
+    "tool_calls": [
+      {
+        "name": "mcp_list_tools",
+        "arguments": {
+          "server": "payload-gen-helper"
+        }
+      }
+    ]
+  },
+  {
+    "content": "MCP discovery worked.",
+    "tool_calls": [
+      {
+        "name": "finish",
+        "arguments": {
+          "summary": "MCP integration verified: payload-gen-helper tools listed.",
+          "status": "complete"
+        }
+      }
+    ]
+  }
+]

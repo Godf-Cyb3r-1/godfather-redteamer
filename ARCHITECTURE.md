@@ -1,0 +1,284 @@
+# RedLoop Architecture
+
+This document explains how the harness is put together and why. It is written to be read before changing the loop, the policy, or the scope matcher.
+
+## 1. Requirements
+
+RedLoop is optimized for five requirements:
+
+1. **Authorization is enforceable.** A tool call to an out-of-scope target must fail even if the model insists.
+2. **Every action is auditable.** The model's messages, tool calls, policy decisions, and results are durable.
+3. **Evidence is first-class.** A finding without a reproducible capture is a hypothesis, not a finding.
+4. **The operator stays in control.** Shell and active requests require approval by default.
+5. **The harness is portable.** Python stdlib only; runs on Termux, a laptop, or a jump box.
+
+Non-goals: OS-level sandboxing, a GUI, multi-tenant SaaS, and autonomous exploitation without a human.
+
+## 2. Layers
+
+```text
+┌─────────────────────────────────────────────────────────────┐
+│ CLI / future server                                         │
+│  run · scope · findings · report · sessions · mcp           │
+├─────────────────────────────────────────────────────────────┤
+│ AgentLoop                                                    │
+│  turn → step → model → policy → tool → result → next step   │
+├───────────────┬──────────────────────┬──────────────────────┤
+│ Prompt        │ Tool registry        │ Policy / approvals   │
+│ role + scope  │ JSON Schema + handler│ allow / ask / deny   │
+├───────────────┼──────────────────────┼──────────────────────┤
+│ Session log   │ Findings store       │ Evidence store       │
+│ JSONL events  │ SQLite               │ JSON + SHA-256       │
+├───────────────┴──────────────────────┴──────────────────────┤
+│ Scope matcher + rate limiter                                │
+│ domain · ip · cidr · url · ports · expiry · metadata guard  │
+└─────────────────────────────────────────────────────────────┘
+```
+
+## 3. The loop
+
+`AgentLoop.run(task)`:
+
+```text
+turn/start
+  user/message (task)
+  repeat until finish or budget:
+    messages = system + project(session log)
+    response = provider.complete(messages, tool schemas)
+    assistant/message (content, tool_calls, usage)
+    if no tool calls: turn/end (complete)
+    for each tool call:
+      tool/call
+      spec = registry.get(name)
+      decision = policy.evaluate(spec, args)
+      allow -> registry.execute
+      ask   -> approver -> allow or deny
+      deny  -> error result
+      tool/result
+      if name == finish: turn/end (finished)
+  turn/end (max_steps)
+```
+
+Why this shape:
+
+- **One model request per step.** Easy to log, retry, and reason about.
+- **Tool calls are sequential.** Deterministic audit order and simpler policy; concurrency can be added later behind a `concurrency_safe` flag.
+- **`finish` is a tool.** The model can end cleanly with a summary, and the summary is logged like any other result.
+- **The loop never trusts the provider.** Invalid tool JSON, unknown tools, and tool crashes become model-visible errors, not process crashes.
+
+## 4. Event model
+
+Every event has `seq`, `time`, `type`, `data`; the log is append-only JSONL.
+
+| Event | Produced when | Key data |
+|---|---|---|
+| `session/start` | Session creation | task, role, model, scope hash, system prompt, cwd, parent |
+| `turn/start` | A task begins | turn, task, role |
+| `user/message` | Task or steering input | content, source |
+| `assistant/message` | Model reply | content, tool_calls, usage, finish_reason, reasoning |
+| `tool/call` | Before policy | call_id, name, arguments, step |
+| `tool/result` | After execution | call_id, name, content, is_error, duration_ms, meta, evidence_id |
+| `error` | Operational failure | message, phase, step |
+| `turn/end` | Turn closes | turn, reason, steps |
+
+Projection to model messages:
+
+- `user/message` → `role: user`
+- `assistant/message` with tool calls → `role: assistant` + OpenAI `tool_calls`
+- `tool/result` → `role: tool` + `tool_call_id`
+- Structural events (`turn/*`, `session/start`, `error`) do not enter history.
+
+The system prompt is stored in `session/start` and in `session.json`, so a resume reproduces the exact prompt and role. The scope hash is stored beside it; a resume with a different scope is refused.
+
+## 5. Scope algorithm
+
+`Scope.check_url(url)`:
+
+1. Parse the URL; require `http` or `https`; default ports 80/443.
+2. Normalize the host (lowercase, strip brackets/trailing dot).
+3. Refuse expired scopes.
+4. Refuse metadata hosts and metadata IPs unless `allow_metadata_endpoints`.
+5. Match every target:
+   - `domain`: exact or `*.suffix` when `include_subdomains`.
+   - `ip`: exact.
+   - `cidr`: `ipaddress.ip_address(host) in network`.
+   - `url`: host match, then path pattern match.
+   - `ports`: if the target declares ports, the request port must be in the set.
+6. If the URL resolved, refuse any metadata IP; refuse private IPs unless `allow_private_networks` or an explicit `ip`/`cidr` target matched.
+7. A URL target is path-specific; a domain/ip/cidr target grants the whole host.
+
+`http_request` resolves the host before connecting and passes the addresses into `check_url`, so a DNS name that resolves into a private range is caught. Redirects are followed manually and each hop is re-checked. This blocks the classic "in-scope URL redirects to metadata" bypass.
+
+`dns_lookup` checks before and after resolution. `port_check` checks the host and every port. `tls_info` checks host:port.
+
+The rate limiter is a per-host sliding window plus a global request budget. `http_request` reserves before every hop.
+
+## 6. Policy matrix
+
+| Tool action | Default | Conditions |
+|---|---|---|
+| `local`, `evidence`, `findings` | allow | Local state only |
+| `recon` | allow | Host/port must be in scope |
+| `http` GET/HEAD/OPTIONS | allow | URL in scope; rate limit |
+| `http` POST/PUT/PATCH/DELETE | deny | Needs `--allow-active` **and** scope `exploit`/`write`; then `ask` unless `http_approval=never` |
+| `shell` | ask | `shell_mode=deny` disables; `allow` skips the prompt |
+| `mcp` | deny | Needs `--allow-mcp`, configured server, allowlisted tool; otherwise ask/deny |
+| `subagent` | allow | Depth < `max_subagent_depth` |
+
+Approvals have three effects: `allow`, `ask`, `deny`. The interactive approver offers once/session/deny; `--yes` auto-approves; `--non-interactive` denies all asks. A child subagent never prompts the parent terminal: it inherits auto-approval only if the parent has it, otherwise it denies asks.
+
+## 7. Tool registry
+
+A `ToolSpec` is:
+
+```python
+ToolSpec(
+    name="http_request",
+    description="...",
+    parameters={"type": "object", ...},   # JSON Schema subset
+    handler=fn,                            # (ToolContext, args) -> ToolResult
+    action="http",
+    active=True,
+)
+```
+
+Registry responsibilities:
+
+- Validate arguments against the schema (`required`, types, enums, nested objects/arrays, `additionalProperties: false`).
+- Execute the handler; convert exceptions to model-visible errors and save the traceback as an artifact.
+- Bound output to `tool_output_limit`; save the full text as an artifact and include the path.
+- Never let a tool failure crash the loop.
+
+Handlers receive a `ToolContext`: session, scope, config, registry, policy, provider, role, depth, engagement directory, approver.
+
+## 8. Findings and evidence
+
+Findings are SQLite rows, keyed by `id`, deduplicated by `(title, target)` while not fixed. Fields: severity, status, confidence, target, CWE, CVSS, description, impact, reproduction, evidence IDs, remediation, references, session, author.
+
+Status semantics:
+
+- `hypothesis` — unverified; default.
+- `confirmed` — reproduced with evidence.
+- `reported` — sent to the client.
+- `fixed` / `accepted` / `risk` — lifecycle states.
+
+Evidence is a JSON record with kind, label, SHA-256, size, redaction flag, and content (UTF-8 or base64). Text is redacted by default. A file larger than `max_evidence_bytes` is stored as a sidecar and marked truncated.
+
+HTTP evidence is a request/response transcript with headers redacted. The response body is bounded; the full body is not retained by default.
+
+## 9. Subagents
+
+`spawn_subagent(role, task)`:
+
+1. Validate role and depth.
+2. Take a subset of the parent registry based on `ROLE_TOOL_SETS`.
+3. Create a child session with the same scope and engagement directory, `parent` set.
+4. Build a role prompt with the same scope block.
+5. Run the child loop with its own policy. Child asks are denied unless the parent is auto-approving.
+6. Return the child's summary plus any findings created by that child.
+
+This is context isolation, not just parallelism: a recon child can read a lot and return a compact inventory.
+
+## 10. MCP
+
+`MCPClient` is a minimal stdio JSON-RPC client:
+
+- `initialize` with protocol `2025-06-18`, fallback `2024-11-05`.
+- `notifications/initialized`.
+- `tools/list` with cursor pagination.
+- `tools/call`.
+- stderr is drained to `~/.redloop/logs/mcp-<server>.log`.
+
+`MCPManager` lazily starts servers. `mcp_call` is gated by `allow_mcp`, the server config, and `mcp_allowed`. MCP tools are not automatically scope-checked; the server may do anything. Treat each server as a trust boundary.
+
+## 10.1 Skills
+
+A skill is a Markdown file with optional YAML frontmatter. `SkillRegistry` scans, in order:
+
+1. `skills/` in the working directory
+2. `.redloop/skills/`
+3. `~/.config/redloop/skills/`
+4. `~/.redloop/skills/`
+5. the repository's built-in `skills/`
+
+The first registration of a name wins. Only `name` and `description` enter the system prompt (`skills.index_text()`); the body is loaded by the `skill` tool on demand. `list_skills` returns the catalog without loading bodies.
+
+Why lazy loading: a dozen skills at 2–5 KB each would consume the context before any recon starts. The index costs a few lines; the body costs tokens only when relevant.
+
+Skills are guidance, not authorization. The scope gate, policy, and approvals still apply to every tool call.
+
+## 10.2 Platforms
+
+- POSIX: `shell` runs `/bin/sh -c`.
+- Windows: `shell` runs `%COMSPEC% /c` (`cmd.exe`).
+- Paths use `pathlib`; the event log, SQLite store, dashboard, and MCP stdio client are platform-neutral.
+- No POSIX-only modules, no compiled dependencies.
+
+
+## 11. Storage layout
+
+```text
+~/.redloop/
+  sessions/<id>/session.json
+  sessions/<id>/events.jsonl
+  sessions/<id>/artifacts/
+  engagements/<slug>-<hash8>/scope.json
+  engagements/<slug>-<hash8>/findings.db
+  engagements/<slug>-<hash8>/evidence/
+  logs/
+```
+
+The engagement directory is derived from `slug(engagement)` and the first 8 hex chars of the scope hash. Changing the scope creates a new engagement directory and a new finding store. This is intentional: a scope change is a new authorization.
+
+## 12. Threat model
+
+Assets: the operator host, the engagement data, the target systems, and the client's trust.
+
+Adversaries:
+
+- A confused or prompt-injected model that tries to exceed scope.
+- A malicious MCP server.
+- A target that redirects to an internal service.
+- A model provider that logs prompts.
+- An operator who runs with `--yes` in the wrong environment.
+
+Controls:
+
+- Scope checks in tools (not prompt).
+- Manual redirect re-checks.
+- Metadata/private-network guards.
+- Approval gate for shell and writes.
+- Evidence redaction.
+- Durable audit log.
+- Scope hash binding on resume.
+- No destructive tools by default.
+
+Residual risks:
+
+- Shell is not sandboxed. Use a disposable VM/container.
+- Scope cannot model application tenants or business rules.
+- Redaction is best-effort.
+- MCP servers are trusted code.
+- Provider-side logging is outside our control.
+
+## 13. Extension points
+
+| Want to... | Do this |
+|---|---|
+| Add a tool | Create a `ToolSpec`; register in `cli._registry` |
+| Add a role | Add to `ROLE_TOOL_SETS` and `ROLE_PROMPTS`; add CLI choice |
+| Add a provider | Implement `complete()` returning `LLMResponse` |
+| Add a storage backend | Replace `Session`/`EventLog` behind the same methods |
+| Add a report template | Extend `report.py` |
+| Add a UI | Read `events.jsonl` and `findings.db`; add `serve` |
+
+## 14. What comes next
+
+The event log and SQLite store are already the hard part of a local server. A `serve` command can expose:
+
+- `GET /sessions`, `GET /sessions/:id/events` (SSE for live)
+- `GET /findings`, `PATCH /findings/:id`
+- `POST /sessions/:id/prompt`
+- `GET /scope`, `POST /scope/check`
+
+That would make RedLoop a multi-client harness in the OpenCode sense, without changing the core loop.

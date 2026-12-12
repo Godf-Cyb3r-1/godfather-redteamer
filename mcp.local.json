@@ -1,0 +1,67 @@
+{
+  "_comment": "Local, read-only MCP servers used by this Termux workspace. Paths are machine-specific; edit before reuse.",
+  "servers": {
+    "aegis-scope": {
+      "type": "local",
+      "command": ["node", "/data/data/com.termux/files/home/projects/default/aegis-integration/mcp/scope-broker/server.mjs"],
+      "enabled": true
+    },
+    "payload-gen-helper": {
+      "type": "local",
+      "command": ["/data/data/com.termux/files/home/projects/default/payload-gen-helper/.venv/bin/python", "-m", "payload_gen_helper.mcp_server"],
+      "enabled": true
+    },
+    "skills-picker": {
+      "type": "local",
+      "command": ["/data/data/com.termux/files/home/projects/default/skills-picker/bin/skills-picker-mcp"],
+      "enabled": true
+    },
+    "tool-enforcer": {
+      "type": "local",
+      "command": ["/data/data/com.termux/files/home/projects/default/tool-enforcer-mcp/.venv/bin/python", "-m", "tool_enforcer_mcp"],
+      "enabled": true
+    },
+    "graphicle": {
+      "type": "local",
+      "command": ["/data/data/com.termux/files/home/.local/bin/graphicle", "mcp", "--data-dir", "/data/data/com.termux/files/home/.local/share/graphicle", "--project", ".", "--or-workspace"],
+      "enabled": true
+    },
+    "aegis-report": {
+      "type": "local",
+      "command": ["node", "/data/data/com.termux/files/home/projects/default/aegis-integration/mcp/bugbounty-report-mcp/dist/server.js"],
+      "enabled": false
+    },
+    "mitm-studio": {
+      "type": "local",
+      "command": ["/data/data/com.termux/files/home/bin/mitm-studio-mcp"],
+      "enabled": false
+    },
+    "instabox-pool": {
+      "type": "local",
+      "command": ["/data/data/com.termux/files/home/projects/default/instabox-pool-mcp/.venv/bin/python", "-m", "instabox_pool_mcp"],
+      "enabled": false
+    },
+    "surrealdb": {
+      "type": "local",
+      "command": ["/data/data/com.termux/files/home/.local/bin/surreal", "mcp", "--ns", "main", "--db", "main", "surrealkv:///data/data/com.termux/files/home/.local/share/surrealdb/data/mcp.db"],
+      "enabled": false
+    },
+    "playwright": {
+      "type": "local",
+      "command": ["/data/data/com.termux/files/home/mcp-browsers/bin/playwright-mcp"],
+      "enabled": false
+    },
+    "chrome-devtools": {
+      "type": "local",
+      "command": ["/data/data/com.termux/files/home/mcp-browsers/bin/chrome-devtools-mcp"],
+      "enabled": false
+    }
+  },
+  "mcp_allowed": {
+    "aegis-scope": ["*"],
+    "payload-gen-helper": ["*"],
+    "skills-picker": ["*"],
+    "tool-enforcer": ["*"],
+    "graphicle": ["*"]
+  }
+}

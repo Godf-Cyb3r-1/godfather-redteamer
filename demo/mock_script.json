@@ -1,0 +1,40 @@
+[
+  {
+    "content": "I'll confirm the authorization boundary first.",
+    "tool_calls": [
+      {
+        "name": "scope_status",
+        "arguments": {}
+      }
+    ]
+  },
+  {
+    "content": "Scope is valid. I'll record a low-confidence hypothesis to demonstrate the finding store, then finish.",
+    "tool_calls": [
+      {
+        "name": "record_finding",
+        "arguments": {
+          "title": "Demo hypothesis: stale debug endpoint",
+          "severity": "info",
+          "target": "example.com",
+          "description": "This is an offline harness demo, not a real finding.",
+          "impact": "None; demonstration only.",
+          "confidence": "low",
+          "status": "hypothesis"
+        }
+      }
+    ]
+  },
+  {
+    "content": "Demo complete. The harness ran a scope check, wrote a finding, and is ending the turn.",
+    "tool_calls": [
+      {
+        "name": "finish",
+        "arguments": {
+          "summary": "Offline demo: scope verified, one hypothesis recorded, no network traffic.",
+          "status": "complete"
+        }
+      }
+    ]
+  }
+]

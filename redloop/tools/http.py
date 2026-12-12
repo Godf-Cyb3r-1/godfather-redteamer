@@ -1,0 +1,239 @@
+"""Scope-enforced HTTP client with automatic evidence capture."""
+
+from __future__ import annotations
+
+import base64
+import http.client
+import json
+import socket
+import ssl
+import time
+from typing import Any
+from urllib.parse import urljoin, urlsplit
+
+from .base import ToolContext, ToolResult, ToolSpec
+from ..evidence import EvidenceStore
+from ..redact import redact_body, redact_headers, redact_url
+from ..util import json_dumps, truncate
+
+ALLOWED_METHODS = {"GET", "HEAD", "OPTIONS", "POST", "PUT", "PATCH", "DELETE"}
+
+
+def _resolve(host: str, port: int) -> list[str]:
+    try:
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except OSError:
+        return []
+    return sorted({info[4][0] for info in infos})
+
+
+def _decode_body(raw: bytes, content_type: str) -> tuple[str, str]:
+    if "text" in content_type or "json" in content_type or "xml" in content_type or "javascript" in content_type:
+        return raw.decode("utf-8", "replace"), "utf-8"
+    try:
+        text = raw.decode("utf-8")
+        if all(32 <= ord(ch) < 127 or ch in "\r\n\t" for ch in text[:2000]):
+            return text, "utf-8"
+    except Exception:
+        pass
+    return base64.b64encode(raw).decode("ascii"), "base64"
+
+
+def _transcript(
+    method: str,
+    url: str,
+    req_headers: dict[str, str],
+    req_body: bytes | None,
+    status: int,
+    resp_headers: list[tuple[str, str]],
+    resp_body: str,
+) -> str:
+    lines = [f"{method} {redact_url(url)} HTTP/1.1"]
+    for key, value in redact_headers(req_headers).items():
+        lines.append(f"{key}: {value}")
+    if req_body:
+        body_text = req_body.decode("utf-8", "replace")
+        lines.extend(["", redact_body(body_text, req_headers.get("Content-Type", ""))])
+    lines.extend(["", f"HTTP/1.1 {status}", "--- response headers ---"])
+    for key, value in redact_headers(resp_headers):
+        lines.append(f"{key}: {value}")
+    lines.extend(["", "--- response body (bounded) ---", resp_body])
+    return "\n".join(lines)
+
+
+def build_http_tool() -> ToolSpec:
+    def http_request(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
+        method = str(args.get("method") or "GET").upper()
+        if method not in ALLOWED_METHODS:
+            return ToolResult(f"method {method!r} is not allowed", is_error=True)
+        url = str(args.get("url") or "").strip()
+        if not url:
+            return ToolResult("url is required", is_error=True)
+
+        headers = {str(k): str(v) for k, v in (args.get("headers") or {}).items()}
+        headers = {k: v for k, v in headers.items() if k.lower() != "content-length"}
+        body = args.get("body")
+        if isinstance(body, (dict, list)):
+            body_bytes = json.dumps(body, ensure_ascii=False).encode("utf-8")
+            headers.setdefault("Content-Type", "application/json")
+        elif body is not None:
+            body_bytes = str(body).encode("utf-8")
+        else:
+            body_bytes = None
+
+        timeout = min(max(float(args.get("timeout") or 20), 1), 120)
+        follow = bool(args.get("follow_redirects", False))
+        verify_tls = bool(args.get("verify_tls", True))
+        max_bytes = min(max(int(args.get("max_bytes") or 1_000_000), 1024), ctx.config.max_evidence_bytes)
+        headers.setdefault("User-Agent", "redloop/0.1 (authorized-assessment)")
+        headers.setdefault("Accept", "*/*")
+
+        ssl_ctx = None
+        if not verify_tls:
+            ssl_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+            ssl_ctx.check_hostname = False
+            ssl_ctx.verify_mode = ssl.CERT_NONE
+
+        redirects: list[dict[str, Any]] = []
+        current_url = url
+        current_method = method
+        current_body = body_bytes
+        started = time.monotonic()
+
+        for hop in range(6):
+            parts = urlsplit(current_url)
+            if parts.scheme not in {"http", "https"} or not parts.hostname:
+                return ToolResult(f"invalid or unsupported URL: {current_url}", is_error=True)
+            host = parts.hostname
+            port = parts.port or (443 if parts.scheme == "https" else 80)
+            path = parts.path or "/"
+            if parts.query:
+                path += "?" + parts.query
+
+            resolved = _resolve(host, port)
+            decision = ctx.scope.check_url(current_url, resolved_ips=resolved)
+            if not decision.allowed:
+                return ToolResult(f"SCOPE DENIED: {decision.reason}", is_error=True, meta={"scope_denied": True})
+
+            try:
+                ctx.scope.rate_limiter.reserve(host)
+            except Exception as exc:
+                return ToolResult(f"RATE LIMIT: {exc}", is_error=True)
+
+            request_headers = dict(headers)
+            if current_body is None:
+                request_headers.pop("Content-Type", None)
+            conn: http.client.HTTPConnection | http.client.HTTPSConnection
+            if parts.scheme == "https":
+                conn = http.client.HTTPSConnection(
+                    host, port, timeout=timeout, context=ssl_ctx or ssl.create_default_context()
+                )
+            else:
+                conn = http.client.HTTPConnection(host, port, timeout=timeout)
+
+            tls_info: dict[str, Any] = {}
+            try:
+                conn.request(current_method, path, body=current_body, headers=request_headers)
+                resp = conn.getresponse()
+                raw = resp.read(max_bytes + 1)
+                truncated = len(raw) > max_bytes
+                raw = raw[:max_bytes]
+                resp_headers = resp.getheaders()
+                content_type = resp.getheader("Content-Type") or ""
+                body_text, encoding = _decode_body(raw, content_type)
+                body_preview = truncate(body_text, 40_000)
+                if truncated:
+                    body_preview += f"\n[... response truncated at {max_bytes} bytes ...]"
+                body_preview = redact_body(body_preview, content_type)
+                status = resp.status
+
+                if parts.scheme == "https" and getattr(conn, "sock", None):
+                    try:
+                        cert = conn.sock.getpeercert()  # type: ignore[attr-defined]
+                        if isinstance(cert, dict):
+                            tls_info = {
+                                "subject": cert.get("subject"),
+                                "issuer": cert.get("issuer"),
+                                "notAfter": cert.get("notAfter"),
+                            }
+                    except Exception:
+                        pass
+            except (OSError, ssl.SSLError, http.client.HTTPException) as exc:
+                return ToolResult(f"HTTP request failed: {type(exc).__name__}: {exc}", is_error=True)
+            finally:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+
+            location = dict((k.lower(), v) for k, v in resp_headers).get("location")
+            if follow and status in {301, 302, 303, 307, 308} and location:
+                nxt = urljoin(current_url, location)
+                redirects.append({"from": redact_url(current_url), "to": redact_url(nxt), "status": status})
+                if status == 303:
+                    current_method = "GET"
+                    current_body = None
+                current_url = nxt
+                continue
+
+            elapsed = int((time.monotonic() - started) * 1000)
+            transcript = _transcript(
+                current_method,
+                current_url,
+                request_headers,
+                current_body,
+                status,
+                resp_headers,
+                body_preview,
+            )
+            evidence = EvidenceStore(
+                ctx.engagement_dir,
+                redact=ctx.config.redact_evidence,
+                max_bytes=ctx.config.max_evidence_bytes,
+            ).save(
+                "http",
+                transcript,
+                f"{current_method} {redact_url(current_url)} -> {status}",
+                metadata={"status": status, "url": redact_url(current_url), "method": current_method},
+            )
+            payload = {
+                "status": status,
+                "url": redact_url(current_url),
+                "method": current_method,
+                "elapsed_ms": elapsed,
+                "content_type": content_type,
+                "headers": redact_headers(resp_headers),
+                "body_preview": body_preview,
+                "body_bytes": len(raw),
+                "body_encoding": encoding,
+                "truncated": truncated,
+                "redirects": redirects,
+                "evidence_id": evidence["id"],
+                "evidence_sha256": evidence["sha256"],
+                "tls": tls_info,
+            }
+            return ToolResult(json_dumps(payload), meta={"status": status, "evidence_id": evidence["id"]})
+
+        return ToolResult("too many redirects", is_error=True, meta={"redirects": redirects})
+
+    return ToolSpec(
+        name="http_request",
+        description="Make an HTTP(S) request to an in-scope target. Enforces scope on every redirect hop, rate-limits, and saves a redacted transcript as evidence.",
+        parameters={
+            "type": "object",
+            "properties": {
+                "method": {"type": "string", "enum": sorted(ALLOWED_METHODS)},
+                "url": {"type": "string"},
+                "headers": {"type": "object"},
+                "body": {},
+                "timeout": {"type": "number"},
+                "follow_redirects": {"type": "boolean"},
+                "verify_tls": {"type": "boolean"},
+                "max_bytes": {"type": "integer"},
+            },
+            "required": ["url"],
+        },
+        handler=http_request,
+        action="http",
+        active=True,
+    )

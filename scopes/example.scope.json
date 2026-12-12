@@ -1,0 +1,22 @@
+{
+  "engagement": "redloop-demo",
+  "authorized_by": "Replace with the named authorizing party",
+  "expires": "2026-12-31T23:59:59Z",
+  "targets": [
+    {
+      "kind": "domain",
+      "value": "example.com",
+      "include_subdomains": true,
+      "ports": [80, 443]
+    }
+  ],
+  "allowed_actions": ["recon", "http_get", "validate"],
+  "forbidden_actions": ["dos", "destructive", "exfiltration"],
+  "rate_limit": {
+    "per_host_rps": 1,
+    "max_requests": 50
+  },
+  "allow_private_networks": false,
+  "allow_metadata_endpoints": false,
+  "notes": "Offline demo scope. Replace before any real engagement."
+}
