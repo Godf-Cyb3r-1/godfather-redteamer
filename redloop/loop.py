@@ -34,6 +34,8 @@ class AgentLoop:
         graph: Any = None,
         coverage: Any = None,
         context_store: ContextStore | None = None,
+        controller: Any = None,
+        scheduler: Any = None,
     ):
         self.session = session
         self.provider = provider
@@ -49,6 +51,9 @@ class AgentLoop:
         self.graph = graph
         self.coverage = coverage
         self.context_store = context_store
+        self.controller = controller
+        self.scheduler = scheduler
+        self._planner_ran = False
         self.context = ContextCompiler(session, config, context_store) if context_store is not None or config.context_mode != "full" else None
         self.projector = None
         if graph is not None:
@@ -71,7 +76,6 @@ class AgentLoop:
             coverage=coverage,
             context_store=context_store,
         )
-
     def run(self, task: str, max_turns: int | None = None) -> str:
         self.turn += 1
         turn = self.turn
@@ -80,6 +84,18 @@ class AgentLoop:
         budget = max(1, int(max_turns or self.config.max_turns))
 
         for step in range(1, budget + 1):
+            if self.controller is not None and self.config.autonomy == "planner":
+                batch, deferred = self.controller.next_batch()
+                if batch:
+                    self._run_plan_batch(batch, turn, step)
+                    continue
+                if self._planner_ran and self.config.planner_auto_finish:
+                    return self._auto_finish(turn, step, deferred)
+            plan_note = ""
+            if self.controller is not None and self.config.autonomy == "hybrid":
+                batch, deferred = self.controller.next_batch()
+                if batch:
+                    plan_note = self._plan_text(batch, deferred)
             tool_schemas = build_tool_schemas(self.registry.specs())
             if self.context is not None:
                 reserved = estimate_tokens(self.system_prompt) + sum(
@@ -96,6 +112,8 @@ class AgentLoop:
                 messages = [{"role": "system", "content": self.system_prompt}] + bundle.messages
             else:
                 messages = [{"role": "system", "content": self.system_prompt}] + self.session.messages()
+            if plan_note:
+                messages = [messages[0], {"role": "user", "content": plan_note}] + messages[1:]
             try:
                 response = self.provider.complete(messages, tool_schemas)
             except Exception as exc:  # noqa: BLE001 - provider failures are operational
@@ -172,7 +190,7 @@ class AgentLoop:
                         )
                     if self.coverage is not None and self.graph is not None:
                         try:
-                            update = self.coverage.generate_from_graph(self.graph, self.scope)
+                            update = self.coverage.generate_from_graph(self.graph, self.scope, self.config)
                             if update.get("new") and self.config.coverage_inject:
                                 self._inject_coverage(update)
                         except Exception as exc:  # noqa: BLE001
@@ -193,6 +211,146 @@ class AgentLoop:
         self.session.append("turn/end", {"turn": turn, "reason": "max_steps", "steps": budget})
         self.session.log.sync()
         return f"Stopped after {budget} steps without finishing."
+
+    def _plan_text(self, batch: list[Any], deferred: list[dict[str, Any]]) -> str:
+        lines = ["[PLANNER] Highest-value executable actions:"]
+        for action in batch:
+            lines.append(
+                f"- {action.capability}: {action.tool} {json_dumps(action.args)} "
+                f"for {action.property} on {action.subject} (VOI {action.metadata.get('voi')})"
+            )
+        if deferred:
+            lines.append("Deferred obligations needing judgment:")
+            for item in deferred[:5]:
+                obligation = item["obligation"]
+                lines.append(f"- {obligation['property']} on {obligation['subject']} — {item['reason']}")
+        lines.append("Execute the actions or explain why a different next step is better.")
+        return "\n".join(lines)
+
+    def _run_plan_batch(self, batch: list[Any], turn: int, step: int) -> None:
+        from .exec.scheduler import HealthMonitor, Scheduler
+
+        self._planner_ran = True
+        scheduler = self.scheduler or Scheduler(HealthMonitor())
+        calls = []
+        action_calls: dict[int, str] = {}
+        lines = ["Autonomous planner batch:"]
+        for idx, action in enumerate(batch):
+            call_id = f"plan_{turn}_{step}_{idx}"
+            calls.append({"id": call_id, "name": action.tool, "arguments": action.args})
+            action_calls[id(action)] = call_id
+            lines.append(f"- {action.capability}: {action.rationale}")
+        self.session.append(
+            "assistant/message",
+            {
+                "content": "\n".join(lines),
+                "tool_calls": calls,
+                "usage": {},
+                "finish_reason": "tool_calls",
+                "model": "planner",
+            },
+        )
+        for call in calls:
+            self.session.append(
+                "tool/call",
+                {"call_id": call["id"], "name": call["name"], "arguments": call["arguments"], "step": step},
+            )
+        results = scheduler.run(batch, self.ctx)
+        by_action = {id(item["action"]): item for item in results}
+        for action in batch:
+            item = by_action.get(id(action))
+            result = item["result"] if item else ToolResult("planner action was not executed", is_error=True)
+            elapsed = int(item["duration_ms"]) if item else 0
+            call_id = action_calls[id(action)]
+            result_event = self.session.append(
+                "tool/result",
+                {
+                    "call_id": call_id,
+                    "name": action.tool,
+                    "content": result.content,
+                    "is_error": result.is_error,
+                    "duration_ms": elapsed,
+                    "meta": result.meta or {},
+                    "evidence_id": result.evidence_id,
+                },
+            )
+            if self.projector is not None:
+                try:
+                    self.projector.project_tool(
+                        self.session,
+                        action.tool,
+                        action.args,
+                        result.content,
+                        result.meta or {},
+                        seq=result_event.get("seq"),
+                        ref=call_id,
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    self.session.append(
+                        "error",
+                        {"message": f"graph projection failed: {type(exc).__name__}: {exc}", "phase": "graph"},
+                    )
+            if self.coverage is not None and self.graph is not None:
+                try:
+                    update = self.coverage.generate_from_graph(self.graph, self.scope, self.config)
+                    if update.get("new") and self.config.coverage_inject:
+                        self._inject_coverage(update)
+                except Exception as exc:  # noqa: BLE001
+                    self.session.append(
+                        "error",
+                        {"message": f"coverage generation failed: {type(exc).__name__}: {exc}", "phase": "coverage"},
+                    )
+            self.controller.record(action, result)
+            self._say(
+                f"[planner] {action.tool} {json_dumps(action.args)[:240]} -> "
+                f"{'ERROR' if result.is_error else 'ok'} ({elapsed}ms)"
+            )
+        self.session.log.sync()
+
+    def _auto_finish(self, turn: int, step: int, deferred: list[dict[str, Any]]) -> str:
+        summary = self.controller.summary()
+        if deferred:
+            names = ", ".join(
+                sorted({str(item["obligation"].get("property")) for item in deferred[:20]})
+            )
+            summary += f" Deferred obligations: {names}."
+        call_id = f"plan_finish_{turn}_{step}"
+        self.session.append(
+            "assistant/message",
+            {
+                "content": "Autonomous coverage pass complete; closing the turn.",
+                "tool_calls": [
+                    {
+                        "id": call_id,
+                        "name": "finish",
+                        "arguments": {"summary": summary[:4000], "status": "complete"},
+                    }
+                ],
+                "usage": {},
+                "finish_reason": "tool_calls",
+                "model": "planner",
+            },
+        )
+        self.session.append(
+            "tool/call",
+            {"call_id": call_id, "name": "finish", "arguments": {"summary": summary[:4000]}, "step": step},
+        )
+        result = self.registry.execute("finish", {"summary": summary[:4000], "status": "complete"}, self.ctx)
+        self.session.append(
+            "tool/result",
+            {
+                "call_id": call_id,
+                "name": "finish",
+                "content": result.content,
+                "is_error": result.is_error,
+                "duration_ms": 0,
+                "meta": result.meta or {},
+                "evidence_id": result.evidence_id,
+            },
+        )
+        self.session.append("turn/end", {"turn": turn, "reason": "finished", "steps": step})
+        self.session.log.sync()
+        return result.content
 
     def _say(self, line: str) -> None:
         if self.printer:

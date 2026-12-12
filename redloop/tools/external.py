@@ -81,7 +81,7 @@ def _project(ctx: ToolContext, url: str, result: ToolResult) -> None:
     )
     if ctx.coverage is not None:
         try:
-            ctx.coverage.generate_from_graph(ctx.graph, ctx.scope)
+            ctx.coverage.generate_from_graph(ctx.graph, ctx.scope, ctx.config)
         except Exception:
             pass
 

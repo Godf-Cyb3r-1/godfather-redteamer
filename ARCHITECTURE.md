@@ -243,6 +243,40 @@ The external tools are not separate network stacks. `subdomain_enum`, `crawl`, `
 
 All are GET-only. Active methods remain on the normal `http_request` path with policy and `--allow-active`.
 
+## 7.5 Planner, VOI, and scheduler
+
+`coverage/lattice.py` generates identity-aware contexts. With configured identities, `authz.object` and `tenant.isolation` are emitted per identity/tenant pair instead of one generic context.
+
+`plan/capabilities.py` is a capability contract table. Each capability declares the tool, covered properties, cost, risk, and a deterministic argument builder. `build_action()` returns an executable action only when preconditions are met (URL, identity pair, host/port, scope-visible services). Properties such as injection or state transitions return `None` and become deferred work for the LLM.
+
+`plan/voi.py` scores open obligations:
+
+```text
+priority*0.55 + impact*0.45 + subject_fanout_gain - cost*0.15 - risk*0.4 - recent_attempts*1.5
+```
+
+An attempt ledger in `plan.db` prevents repeats within an hour. `plan/planner.py` merges duplicate actions (same tool + args) so one `auth_compare` covers object, field, and tenant obligations for the same URL and identity pair.
+
+`plan/controller.py` selects a batch, caps two actions per host, executes, records status, and marks outcomes:
+
+- deterministic recon/TLS/authz checks → `covered`
+- a differential in `auth_compare` → `inconclusive` (needs validation)
+- scope/policy denial or operational failure → `blocked`/`inconclusive`
+
+`exec/scheduler.py` executes batches with a per-host concurrency limit derived from an EWMA health monitor and a circuit breaker. The loop appends one synthetic assistant message with all tool calls, executes the batch, then writes results serially so the event log and graph projections stay consistent.
+
+When no executable action remains, planner mode calls `finish` with a coverage summary and the deferred property list. `hybrid` mode injects the same plan into the LLM prompt instead.
+
+## 7.6 MCP integration
+
+`integrations/mcp_tools.py` wraps the local servers through the existing `mcp_call` allowlist:
+
+- graphicle: `recall_project`, `shortest_path`, `get_neighbors`
+- skills-picker: `plan_skills`
+- tool-enforcer: `recommend_tools`, `check_tools`
+
+The wrappers require `allow_mcp`, a configured server, and an allowlist entry. They do not bypass policy by opening a new transport; they use the same stdio MCP client and log stream.
+
 ## 8. Findings and evidence
 
 Findings are SQLite rows, keyed by `id`, deduplicated by `(title, target)` while not fixed. Fields: severity, status, confidence, target, CWE, CVSS, description, impact, reproduction, evidence IDs, remediation, references, session, author.
@@ -319,6 +353,7 @@ Skills are guidance, not authorization. The scope gate, policy, and approvals st
   engagements/<slug>-<hash8>/graph.db
   engagements/<slug>-<hash8>/coverage.db
   engagements/<slug>-<hash8>/context.db
+  engagements/<slug>-<hash8>/plan.db
   engagements/<slug>-<hash8>/evidence/
   logs/
 ```

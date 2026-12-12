@@ -14,10 +14,14 @@ from .context.store import ContextStore
 from .coverage.obligations import ObligationStore
 from .coverage.tools import build_coverage_tools
 from .evidence import EvidenceStore, build_evidence_tools
+from .exec.scheduler import HealthMonitor, Scheduler
 from .findings import FindingStore, build_finding_tools
+from .integrations.mcp_tools import build_mcp_integration_tools
 from .llm import MockProvider, OpenAICompatProvider
 from .loop import AgentLoop
 from .mcp_client import MCPManager
+from .plan.controller import AutonomousController
+from .plan.voi import AttemptLedger
 from .policy import AutoApprover, DenyApprover, InteractiveApprover, Policy
 from .prompts import build_system_prompt
 from .redact import redact_args
@@ -32,6 +36,7 @@ from .tools.external import build_external_tools
 from .tools.mcp import build_mcp_tools
 from .tools.misc import build_misc_tools
 from .tools.network import build_network_tools
+from .tools.planning import build_planning_tools
 from .tools.registry import ToolRegistry
 from .tools.shell import build_shell_tool
 from .tools.subagent import build_subagent_tool
@@ -85,6 +90,11 @@ def _apply_overrides(cfg: Config, args: argparse.Namespace) -> Config:
             raw["allow_active"] = True
             raw["allow_mcp"] = True
             raw["http_approval"] = "never"
+            raw["autonomy"] = "planner"
+        elif mode == "recon":
+            raw["autonomy"] = "planner"
+    if getattr(args, "autonomy", None):
+        raw["autonomy"] = args.autonomy
     return Config.from_dict(raw, home=cfg.home)
 
 
@@ -128,6 +138,7 @@ def _registry(config: Config, eng_dir: Path, with_mcp: bool = True) -> tuple[Too
     if with_mcp and config.allow_mcp and config.mcp_servers:
         manager = MCPManager(config.mcp_servers, log_dir=config.home / "logs")
         specs.extend(build_mcp_tools(manager))
+        specs.extend(build_mcp_integration_tools(manager, config))
     return ToolRegistry(specs), manager, skills, coverage
 
 
@@ -260,7 +271,12 @@ def cmd_run(args: argparse.Namespace) -> int:
     registry, manager, skills, coverage = _registry(cfg, eng_dir)
     graph = GraphStore(eng_dir / "graph.db")
     context_store = ContextStore(eng_dir / "context.db")
-    coverage.generate_from_graph(graph, scope)
+    ledger = AttemptLedger(eng_dir)
+    controller = AutonomousController(graph, coverage, cfg, ledger)
+    scheduler = Scheduler(HealthMonitor())
+    for spec in build_planning_tools(controller):
+        registry.register(spec)
+    coverage.generate_from_graph(graph, scope, cfg)
     mcp_summary = ", ".join(manager.summaries()) if manager else ""
     skills_index = skills.index_text()
     coverage_summary = coverage.summary()
@@ -300,6 +316,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     print(f"coverage   : {coverage.summary()}")
     mode = getattr(args, "mode", None) or ("lab" if getattr(args, "autonomous", False) else "engagement")
     print(f"mode       : {mode}")
+    print(f"autonomy   : {cfg.autonomy}")
     if mode == "lab":
         print("[lab] in-scope actions are auto-approved; the scope gate is still enforced.")
     if args.yes and cfg.shell_mode != "deny":
@@ -324,6 +341,8 @@ def cmd_run(args: argparse.Namespace) -> int:
         graph=graph,
         coverage=coverage,
         context_store=context_store,
+        controller=controller,
+        scheduler=scheduler,
     )
     loop.printer = printer
     try:
@@ -570,12 +589,14 @@ def cmd_graph(args: argparse.Namespace) -> int:
 def cmd_coverage(args: argparse.Namespace) -> int:
     cfg = load_config(args.config)
     scope = Scope.from_file(args.scope)
+    if not cfg.identities and isinstance(scope.raw.get("identities"), dict):
+        cfg = Config.from_dict({**cfg.raw, "identities": scope.raw["identities"]}, home=cfg.home)
     eng_dir = engagement_dir(cfg.home, scope)
     store = ObligationStore(eng_dir)
 
     if args.action == "generate":
         graph = GraphStore(eng_dir / "graph.db")
-        result = store.generate_from_graph(graph, scope)
+        result = store.generate_from_graph(graph, scope, cfg)
         print(json_dumps(result, indent=2))
         return 0
 
@@ -654,6 +675,53 @@ def cmd_context(args: argparse.Namespace) -> int:
     return 1
 
 
+def cmd_plan(args: argparse.Namespace) -> int:
+    cfg = load_config(args.config)
+    scope = Scope.from_file(args.scope)
+    if not cfg.identities and isinstance(scope.raw.get("identities"), dict):
+        cfg = Config.from_dict({**cfg.raw, "identities": scope.raw["identities"]}, home=cfg.home)
+    eng_dir = engagement_dir(cfg.home, scope)
+    graph = GraphStore(eng_dir / "graph.db")
+    coverage = ObligationStore(eng_dir)
+    ledger = AttemptLedger(eng_dir)
+    controller = AutonomousController(graph, coverage, cfg, ledger)
+    if args.action == "next":
+        actions, deferred = controller.next_batch(limit=args.limit)
+        print(
+            json_dumps(
+                {
+                    "actions": [
+                        {
+                            "tool": action.tool,
+                            "args": action.args,
+                            "obligation_ids": action.obligation_ids,
+                            "property": action.property,
+                            "voi": action.metadata.get("voi"),
+                        }
+                        for action in actions
+                    ],
+                    "deferred": [
+                        {
+                            "property": item["obligation"]["property"],
+                            "subject": item["obligation"]["subject"],
+                            "reason": item["reason"],
+                        }
+                        for item in deferred[:10]
+                    ],
+                },
+                indent=2,
+            )
+        )
+        return 0
+    if args.action == "stats":
+        print(json_dumps({"controller": controller.summary(), "attempts": ledger.stats(), "coverage": coverage.stats()}, indent=2))
+        return 0
+    if args.action == "attempts":
+        print(json_dumps({"attempts": ledger.list(limit=args.limit)}, indent=2))
+        return 0
+    return 1
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="redloop", description="Scope-gated red-team agent harness")
     parser.add_argument("--version", action="version", version=__version__)
@@ -687,6 +755,7 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--autonomous", action="store_true", help="alias for --mode lab: auto-approve in-scope work")
     run.add_argument("--context-mode", choices=["full", "recent", "dag_rag"])
     run.add_argument("--context-budget", type=int, help="context budget in tokens")
+    run.add_argument("--autonomy", choices=["llm", "hybrid", "planner"], help="who chooses the next tool")
     run.set_defaults(func=cmd_run)
 
     scope = sub.add_parser("scope", help="inspect or check a scope")
@@ -750,6 +819,12 @@ def build_parser() -> argparse.ArgumentParser:
     context.add_argument("--id")
     context.add_argument("--limit", type=int, default=30)
     context.set_defaults(func=cmd_context)
+
+    plan = sub.add_parser("plan", help="inspect the autonomous planner")
+    plan.add_argument("action", choices=["next", "stats", "attempts"])
+    plan.add_argument("--scope", required=True)
+    plan.add_argument("--limit", type=int, default=10)
+    plan.set_defaults(func=cmd_plan)
 
     sessions = sub.add_parser("sessions", help="list, show, replay, or export sessions")
     sessions.add_argument("action", choices=["list", "show", "replay", "export"])

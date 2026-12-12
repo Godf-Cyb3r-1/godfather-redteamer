@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from . import properties
+from . import lattice
 from ..util import ensure_dir, iso_ts, json_dumps
 from ..world import schema
 
@@ -170,10 +171,13 @@ class ObligationStore:
             by_status = conn.execute("SELECT status, COUNT(*) n FROM obligations GROUP BY status").fetchall()
             by_prop = conn.execute("SELECT property, COUNT(*) n FROM obligations GROUP BY property").fetchall()
             total = conn.execute("SELECT COUNT(*) n FROM obligations").fetchone()["n"]
+        obligations = self.list(limit=10000)
         return {
             "total": total,
             "by_status": {row["status"]: row["n"] for row in by_status},
             "by_property": {row["property"]: row["n"] for row in by_prop},
+            "dimensions": lattice.dimension_summary(obligations),
+            "coverage_ratio": lattice.coverage_ratio(obligations),
         }
 
     def gaps(self, limit: int = 50) -> list[dict[str, Any]]:
@@ -197,8 +201,8 @@ class ObligationStore:
             f"By property: {top_text}. Call list_obligations for the frontier."
         )
 
-    def generate_from_graph(self, graph: Any, scope: Any = None) -> dict[str, Any]:
-        generated = generate_obligations(graph)
+    def generate_from_graph(self, graph: Any, scope: Any = None, config: Any = None) -> dict[str, Any]:
+        generated = generate_obligations(graph, config)
         created = 0
         for item in generated:
             _, is_new = self.upsert(
@@ -217,7 +221,7 @@ class ObligationStore:
         }
 
 
-def generate_obligations(graph: Any) -> list[dict[str, Any]]:
+def generate_obligations(graph: Any, config: Any = None) -> list[dict[str, Any]]:
     """Derive obligations from Endpoint, Parameter, Service, and Host nodes."""
     out: list[dict[str, Any]] = []
     endpoints = graph.list_nodes(schema.ENDPOINT, limit=10000)
@@ -248,6 +252,8 @@ def generate_obligations(graph: Any) -> list[dict[str, Any]]:
             priority += 1
         if any(hint in path.lower() for hint in properties.HIGH_VALUE_PATH_HINTS):
             priority += 1
+        if context.get("tenant") and context.get("peer_tenant") and context["tenant"] != context["peer_tenant"]:
+            priority += 2
         base["reason"] = definition.test_hint
         out.append(
             {
@@ -264,19 +270,24 @@ def generate_obligations(graph: Any) -> list[dict[str, Any]]:
         path = str(props.get("path") or "")
         params = params_by_endpoint.get(endpoint["id"], [])
 
-        add(endpoint, "authz.object", {"principal": "unknown", "ownership": "unknown", "tenant": "unknown"})
-        add(endpoint, "authz.field", {"principal": "unknown"})
-        add(endpoint, "tenant.isolation", {"tenant": "unknown", "ownership": "unknown"})
+        for context in lattice.identity_contexts(config, "authz.object"):
+            add(endpoint, "authz.object", context)
+        for context in lattice.identity_contexts(config, "authz.field"):
+            add(endpoint, "authz.field", context)
+        for context in lattice.identity_contexts(config, "tenant.isolation"):
+            add(endpoint, "tenant.isolation", context)
         add(endpoint, "http.method", {"method": method})
         if method in {"GET", "HEAD"}:
-            add(endpoint, "data.exposure", {"principal": "unknown"})
+            for context in lattice.identity_contexts(config, "authz.field"):
+                add(endpoint, "data.exposure", {"principal": context.get("principal", "unknown")})
             add(endpoint, "cache.deception", {"principal": "unknown"})
         if method in properties.WRITE_METHODS:
             add(endpoint, "state.idempotency", {"state": "unknown"})
             add(endpoint, "race.condition", {"concurrency": "parallel"})
             add(endpoint, "business.invariant", {"state": "unknown", "role": "unknown"})
         if any(hint in path.lower() for hint in properties.HIGH_VALUE_PATH_HINTS):
-            add(endpoint, "authz.function", {"principal": "unknown", "role": "unknown"})
+            for context in lattice.identity_contexts(config, "authz.function"):
+                add(endpoint, "authz.function", context)
         for param in params:
             pprops = param["props"]
             add(

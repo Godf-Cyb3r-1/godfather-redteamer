@@ -33,6 +33,7 @@ class ModeTests(unittest.TestCase):
         self.assertTrue(cfg.allow_active)
         self.assertTrue(cfg.allow_mcp)
         self.assertEqual(cfg.http_approval, "never")
+        self.assertEqual(cfg.autonomy, "planner")
         self.assertIsInstance(_approver(self.args(mode="lab")), AutoApprover)
 
     def test_autonomous_alias(self):

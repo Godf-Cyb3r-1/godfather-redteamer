@@ -207,6 +207,9 @@ python3 -m redloop coverage update --scope <file> --id <obl> --status covered --
 python3 -m redloop context stats --scope <file>
 python3 -m redloop context bundles --scope <file>
 python3 -m redloop context show --scope <file> --id <bundle-id>
+python3 -m redloop plan next --scope <file>
+python3 -m redloop plan stats --scope <file>
+python3 -m redloop plan attempts --scope <file>
 python3 -m redloop serve --scope <file> [--host 127.0.0.1] [--port 8787]
 python3 -m redloop sessions list
 python3 -m redloop sessions replay <id>
@@ -233,6 +236,7 @@ Useful `run` flags:
 | `--autonomous` | Alias for `--mode lab` |
 | `--context-mode full\|recent\|dag_rag` | Context compilation strategy |
 | `--context-budget <tokens>` | Per-step context budget |
+| `--autonomy llm\|hybrid\|planner` | Who chooses the next tool; `lab` defaults to `planner` |
 
 `--yes` is convenient in a disposable lab. It is a bad default on a production engagement.
 
@@ -263,6 +267,10 @@ Useful `run` flags:
 | `skill` / `list_skills` | local | Load a skill's full instructions on demand |
 | `list_obligations` / `next_obligations` / `update_obligation` / `coverage_stats` | coverage | Query and update the coverage frontier |
 | `mcp_list_tools` / `mcp_call` | mcp | Reach configured MCP servers, gated by allowlists |
+| `next_actions` / `plan_stats` | local | VOI-ranked planner actions and attempt ledger |
+| `knowledge_recall` / `knowledge_chain` / `knowledge_neighbors` | local | Graphicle source evidence, chain paths, and neighbors |
+| `skills_plan` | local | Skills-picker phased skill plan |
+| `tools_recommend` / `tools_check` | local | Tool-enforcer capability and install checks |
 | `finish` | local | End the run with a summary |
 
 Tool output is bounded and the full text is saved as a session artifact. The model sees a head/tail preview, not an unbounded dump.
@@ -388,6 +396,51 @@ python3 -m redloop context show --scope <file> --id <bundle-id>
 
 ---
 
+## Autonomous planner (Phase 3)
+
+`--autonomy planner` (default in `--mode lab`) runs the coverage loop without asking the LLM to pick obvious tools:
+
+```text
+coverage gaps
+  -> VOI score (impact, subject fan-out, cost, risk, recent attempts)
+  -> capability contract match (preconditions + exact args)
+  -> merge duplicate requests (one auth_compare covers object/field/tenant)
+  -> health-aware parallel scheduler (per-host limit, circuit breaker)
+  -> tool execution through policy + scope
+  -> coverage status update + attempt ledger
+  -> repeat; auto-finish when no executable action remains
+```
+
+Capability contracts currently cover:
+
+- `auth_compare` for `authz.object`, `authz.field`, `authz.function`, `tenant.isolation`
+- `http_request` GET/HEAD for `data.exposure`, `http.method`
+- `tls_info` for `transport.tls`
+- `subdomain_enum`, `port_check` for `recon.coverage`
+
+Properties that need identity semantics, payloads, state transitions, or business context are marked **deferred** and handed to the LLM; `--autonomy hybrid` puts the planner suggestions in the prompt, `--autonomy llm` disables planning.
+
+```bash
+python3 -m redloop run --mode lab --autonomy planner ...
+python3 -m redloop plan next --scope <file>
+python3 -m redloop plan stats --scope <file>
+python3 -m redloop plan attempts --scope <file>
+```
+
+Coverage contexts are identity-aware. With `identities` configured, `authz.object` and `tenant.isolation` are generated per identity pair and per tenant pair, not as a single generic obligation.
+
+### MCP integration
+
+When MCP is enabled, the planner/agent gets wrappers around the local servers:
+
+- `knowledge_recall`, `knowledge_chain`, `knowledge_neighbors` → **graphicle** source evidence, shortest paths, neighbors
+- `skills_plan` → **skills-picker** phased plan and cards to load
+- `tools_recommend`, `tools_check` → **tool-enforcer** external tool mapping and installation checks
+
+These are allowlisted through `mcp_allowed`; the wrappers never bypass it.
+
+---
+
 ## Sessions and storage
 
 ```text
@@ -402,6 +455,7 @@ python3 -m redloop context show --scope <file> --id <bundle-id>
     graph.db              # derived attack graph
     coverage.db           # coverage obligations
     context.db            # context DAG + compiled bundles
+    plan.db               # planner attempt ledger
     evidence/             # redacted evidence records + hashes
   logs/                   # MCP stderr logs
 ```
@@ -595,9 +649,11 @@ RedLoop borrows the harness shape, not the code. If you need sandboxed execution
 - [x] Coverage obligations, gaps, and automatic frontier injection
 - [x] Hybrid BM25 + provenance DAG context compiler with budget
 - [x] External recon: crawl, JS extraction, API discovery, auth diff
+- [x] Identity-aware coverage lattice, VOI planner, health-aware scheduler
+- [x] Graphicle / skills-picker / tool-enforcer MCP wrappers
 - [x] Cross-platform CI (Linux, macOS, Windows)
-- [ ] Coverage lattice over principal/tenant/state/encoding
-- [ ] Capability contracts + VOI planner
+- [ ] Chain search over capability gains (A*)
+- [ ] Active exploit capability contracts + state-machine inference
 - [ ] `redloop serve` prompt API and ACP endpoint
 - [ ] Compaction / token budgeting
 - [ ] Streaming model responses
@@ -633,6 +689,9 @@ redloop/
     world/            # typed attack graph, entities, projector
     coverage/         # obligations, generator, coverage tools
     context/          # BM25 retrieval, context DAG, compiler
+    plan/             # capabilities, VOI, planner, controller
+    exec/             # health-aware parallel scheduler
+    integrations/     # graphicle, skills-picker, tool-enforcer wrappers
     tools/            # tool specs and handlers
   skills/             # built-in skill library
   tests/
