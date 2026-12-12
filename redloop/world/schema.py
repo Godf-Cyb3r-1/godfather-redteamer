@@ -1,0 +1,71 @@
+"""Node and edge vocabulary for the world graph."""
+
+from __future__ import annotations
+
+SCHEMA_VERSION = 1
+
+# Node types
+ENGAGEMENT = "Engagement"
+SCOPE_TARGET = "ScopeTarget"
+SESSION = "Session"
+HOST = "Host"
+IP = "IP"
+SERVICE = "Service"
+ENDPOINT = "Endpoint"
+PARAMETER = "Parameter"
+CERTIFICATE = "Certificate"
+OBSERVATION = "Observation"
+EVIDENCE = "Evidence"
+FINDING = "Finding"
+ASSET = "Asset"
+
+NODE_TYPES = {
+    ENGAGEMENT,
+    SCOPE_TARGET,
+    SESSION,
+    HOST,
+    IP,
+    SERVICE,
+    ENDPOINT,
+    PARAMETER,
+    CERTIFICATE,
+    OBSERVATION,
+    EVIDENCE,
+    FINDING,
+    ASSET,
+}
+
+# Edge types
+COVERS = "COVERS"
+HAS_SESSION = "HAS_SESSION"
+HAS_SERVICE = "HAS_SERVICE"
+HAS_ENDPOINT = "HAS_ENDPOINT"
+HAS_PARAMETER = "HAS_PARAMETER"
+RESOLVES_TO = "RESOLVES_TO"
+EXPOSES = "EXPOSES"
+PRESENTS = "PRESENTS"
+RETURNS = "RETURNS"
+SUPPORTED_BY = "SUPPORTED_BY"
+AFFECTS = "AFFECTS"
+SPAWNED = "SPAWNED"
+PRODUCED = "PRODUCED"
+USED_MCP = "USED_MCP"
+REFERENCES = "REFERENCES"
+
+EDGE_TYPES = {
+    COVERS,
+    HAS_SESSION,
+    HAS_SERVICE,
+    HAS_ENDPOINT,
+    HAS_PARAMETER,
+    RESOLVES_TO,
+    EXPOSES,
+    PRESENTS,
+    RETURNS,
+    SUPPORTED_BY,
+    AFFECTS,
+    SPAWNED,
+    PRODUCED,
+    USED_MCP,
+    REFERENCES,
+}

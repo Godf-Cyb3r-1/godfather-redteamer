@@ -140,6 +140,14 @@ python3 -m redloop findings show --scope <file> --id <id>
 python3 -m redloop findings stats --scope <file>
 python3 -m redloop findings export --scope <file> --out findings.json
 python3 -m redloop report --scope <file> --out report.md
+python3 -m redloop graph stats --scope <file>
+python3 -m redloop graph rebuild --scope <file> [--reset]
+python3 -m redloop graph nodes --scope <file> [--type Finding] [--query ...]
+python3 -m redloop graph edges --scope <file> [--type RETURNS]
+python3 -m redloop graph show --scope <file> --id <node-id>
+python3 -m redloop graph neighbors --scope <file> --id <node-id> --depth 2
+python3 -m redloop graph path --scope <file> --src <node-id> --dst <node-id>
+python3 -m redloop graph export --scope <file> --out graph.json
 python3 -m redloop serve --scope <file> [--host 127.0.0.1] [--port 8787]
 python3 -m redloop sessions list
 python3 -m redloop sessions replay <id>
@@ -214,6 +222,45 @@ Limits you should know:
 
 ---
 
+## World graph
+
+Every live session projects its observations into a SQLite property graph at `engagements/<slug>-<hash8>/graph.db`. The event log remains the source of truth; the graph is a derived view that can be rebuilt.
+
+Nodes include `Engagement`, `ScopeTarget`, `Session`, `Host`, `IP`, `Service`, `Endpoint`, `Parameter`, `Certificate`, `Observation`, `Evidence`, `Finding`, and `Asset`.
+
+Edges include `COVERS`, `HAS_SESSION`, `HAS_SERVICE`, `HAS_ENDPOINT`, `HAS_PARAMETER`, `RESOLVES_TO`, `EXPOSES`, `PRESENTS`, `RETURNS`, `SUPPORTED_BY`, `AFFECTS`, `SPAWNED`, `PRODUCED`, `USED_MCP`, and `REFERENCES`.
+
+Projection is automatic after:
+
+- `http_request` → host, service, endpoint, parameters, observation, evidence, in-scope links
+- `dns_lookup` → host and IP nodes, `RESOLVES_TO`
+- `port_check` → open services, `EXPOSES`
+- `tls_info` → certificate, `PRESENTS`
+- `capture_evidence` → evidence node
+- `record_finding`/`update_finding` → finding node, `AFFECTS`, evidence links
+- `spawn_subagent` → child session, `SPAWNED`
+- `mcp_call` → MCP observation
+
+Inspect it:
+
+```bash
+python3 -m redloop graph stats --scope scopes/example.scope.json
+python3 -m redloop graph nodes --scope scopes/example.scope.json --type Endpoint
+python3 -m redloop graph show --scope scopes/example.scope.json --id host:example.com
+python3 -m redloop graph path --scope scopes/example.scope.json \
+  --src finding:find_... --dst host:example.com
+```
+
+Rebuild after changing the projector or resuming an old session:
+
+```bash
+python3 -m redloop graph rebuild --scope scopes/example.scope.json --reset
+```
+
+Node IDs are canonical (`host:example.com`, `endpoint:GET:example.com:/login`, `service:example.com:443/tcp`), so repeated observations merge instead of duplicating.
+
+---
+
 ## Sessions and storage
 
 ```text
@@ -225,6 +272,7 @@ Limits you should know:
   engagements/<name>-<hash8>/
     scope.json            # scope snapshot used for the engagement
     findings.db           # SQLite findings
+    graph.db              # derived attack graph
     evidence/             # redacted evidence records + hashes
   logs/                   # MCP stderr logs
 ```
@@ -412,9 +460,14 @@ RedLoop borrows the harness shape, not the code. If you need sandboxed execution
 
 ## Roadmap
 
-- [x] `redloop serve` — read-only local dashboard over sessions/findings
-- [ ] `redloop run --server` / prompt API so the dashboard can start runs
-- [ ] ACP endpoint so an IDE can attach
+- [x] Durable event log, scope gate, policy, tools, findings, evidence
+- [x] MCP tools and lazy skills
+- [x] Typed world graph with entity resolution and `redloop graph`
+- [x] Cross-platform CI (Linux, macOS, Windows)
+- [ ] Coverage obligations and gap tracking
+- [ ] Capability contracts + VOI planner
+- [ ] `redloop serve` prompt API and ACP endpoint
+- [ ] Compaction / token budgeting
 - [ ] Streaming model responses
 - [ ] Concurrent tool calls with per-tool concurrency flags
 - [ ] Attack-chain graph across findings
@@ -445,6 +498,7 @@ redloop/
     redact.py         # redaction
     server.py         # read-only local dashboard
     skills.py         # skill discovery and loading
+    world/            # typed attack graph, entities, projector
     tools/            # tool specs and handlers
   skills/             # built-in skill library
   tests/

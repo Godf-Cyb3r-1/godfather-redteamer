@@ -69,6 +69,7 @@ def build_subagent_tool() -> ToolSpec:
             system_prompt=child_prompt,
             depth=ctx.depth + 1,
             skills_index=ctx.skills_index,
+            graph=ctx.graph,
         )
         try:
             summary = loop.run(task, max_turns=max_turns)

@@ -29,6 +29,7 @@ class AgentLoop:
         system_prompt: str,
         depth: int = 0,
         skills_index: str = "",
+        graph: Any = None,
     ):
         self.session = session
         self.provider = provider
@@ -41,6 +42,12 @@ class AgentLoop:
         self.depth = depth
         self.turn = sum(1 for ev in session.events() if ev.get("type") == "turn/start")
         self.printer = None
+        self.graph = graph
+        self.projector = None
+        if graph is not None:
+            from .world.projector import GraphProjector
+            self.projector = GraphProjector(graph, scope)
+            self.projector.project_scope(session)
         self.ctx = ToolContext(
             session=session,
             scope=scope,
@@ -53,6 +60,7 @@ class AgentLoop:
             engagement_dir=session.engagement_dir,
             approver=policy.approver,
             skills_index=skills_index,
+            graph=graph,
         )
 
     def run(self, task: str, max_turns: int | None = None) -> str:
@@ -110,7 +118,7 @@ class AgentLoop:
                     else:
                         result = self.registry.execute(call.name, call.arguments, self.ctx)
                 elapsed = int((time.monotonic() - started) * 1000)
-                self.session.append(
+                result_event = self.session.append(
                     "tool/result",
                     {
                         "call_id": call.id,
@@ -122,6 +130,22 @@ class AgentLoop:
                         "evidence_id": result.evidence_id,
                     },
                 )
+                if self.projector is not None:
+                    try:
+                        self.projector.project_tool(
+                            self.session,
+                            call.name,
+                            call.arguments,
+                            result.content,
+                            result.meta or {},
+                            seq=result_event.get("seq"),
+                            ref=call.id,
+                        )
+                    except Exception as exc:  # noqa: BLE001 - graph is a projection
+                        self.session.append(
+                            "error",
+                            {"message": f"graph projection failed: {type(exc).__name__}: {exc}", "phase": "graph"},
+                        )
                 self._say(
                     f"[tool] {call.name} -> {'ERROR' if result.is_error else 'ok'} "
                     f"({elapsed}ms, {len(result.content)} chars)"

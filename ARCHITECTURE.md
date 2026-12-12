@@ -151,6 +151,41 @@ Registry responsibilities:
 
 Handlers receive a `ToolContext`: session, scope, config, registry, policy, provider, role, depth, engagement directory, approver.
 
+## 7.1 World graph
+
+The graph is a projection of the event log into SQLite, not a second source of truth. `GraphProjector` consumes tool results and writes canonical nodes and edges.
+
+Canonical IDs:
+
+```text
+host:example.com
+ip:203.0.113.10
+service:example.com:443/tcp
+endpoint:GET:example.com:/login
+parameter:<sha256(endpoint|location|name)[:12]>
+certificate:<sha256(serial|subject|issuer|notAfter)[:16]>
+observation:http:<call-id>
+evidence:<evidence-id>
+finding:<finding-id>
+session:<session-id>
+engagement:<scope-hash[:16]>
+```
+
+Edges are unique by `(src, dst, type)`, so repeated observations merge props and provenance instead of duplicating. Every node and edge carries `confidence` and `provenance` (event sequence or `event:scope`).
+
+Projection sources:
+
+- `http_request` → `HOST HAS_SERVICE SERVICE`, `SERVICE HAS_ENDPOINT ENDPOINT`, `ENDPOINT HAS_PARAMETER PARAMETER`, `ENDPOINT RETURNS OBSERVATION`, `OBSERVATION SUPPORTED_BY EVIDENCE`, in-scope `ENDPOINT REFERENCES HOST`
+- `dns_lookup` → `HOST RESOLVES_TO IP`
+- `port_check` → `HOST EXPOSES SERVICE`
+- `tls_info` → `SERVICE PRESENTS CERTIFICATE`
+- `capture_evidence` → `EVIDENCE`
+- `record_finding` → `FINDING AFFECTS target`, `FINDING SUPPORTED_BY EVIDENCE`
+- `spawn_subagent` → `SESSION SPAWNED SESSION`
+- `mcp_call` → `SESSION PRODUCED/USED_MCP OBSERVATION`
+
+`graph rebuild --reset` replays every session whose `engagement_dir` matches the scope. This is deterministic because node IDs and edge uniqueness are canonical.
+
 ## 8. Findings and evidence
 
 Findings are SQLite rows, keyed by `id`, deduplicated by `(title, target)` while not fixed. Fields: severity, status, confidence, target, CWE, CVSS, description, impact, reproduction, evidence IDs, remediation, references, session, author.
@@ -224,6 +259,7 @@ Skills are guidance, not authorization. The scope gate, policy, and approvals st
   sessions/<id>/artifacts/
   engagements/<slug>-<hash8>/scope.json
   engagements/<slug>-<hash8>/findings.db
+  engagements/<slug>-<hash8>/graph.db
   engagements/<slug>-<hash8>/evidence/
   logs/
 ```

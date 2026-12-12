@@ -21,7 +21,7 @@ from .redact import redact_args
 from .report import write_report
 from .scope import Scope
 from .server import serve
-from .session import Session, default_home, engagement_dir
+from .session import Session, default_home, engagement_dir, sessions_root
 from .skills import SkillRegistry, build_skill_tools
 from .tools.base import ToolSpec
 from .tools.http import build_http_tool
@@ -32,6 +32,8 @@ from .tools.registry import ToolRegistry
 from .tools.shell import build_shell_tool
 from .tools.subagent import build_subagent_tool
 from .util import json_dumps, read_json, write_json
+from .world.graph import GraphStore
+from .world.projector import GraphProjector
 
 BANNER = "RedLoop {version} — authorized red-team use only"
 
@@ -230,6 +232,7 @@ def cmd_run(args: argparse.Namespace) -> int:
 
     eng_dir = engagement_dir(cfg.home, scope)
     registry, manager, skills = _registry(cfg, eng_dir)
+    graph = GraphStore(eng_dir / "graph.db")
     mcp_summary = ", ".join(manager.summaries()) if manager else ""
     skills_index = skills.index_text()
     if not system_prompt:
@@ -283,6 +286,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         policy=policy,
         system_prompt=system_prompt,
         skills_index=skills_index,
+        graph=graph,
     )
     loop.printer = printer
     try:
@@ -434,6 +438,98 @@ def cmd_mcp(args: argparse.Namespace) -> int:
     return 1
 
 
+def cmd_graph(args: argparse.Namespace) -> int:
+    cfg = load_config(args.config)
+    scope = Scope.from_file(args.scope)
+    eng_dir = engagement_dir(cfg.home, scope)
+    graph = GraphStore(eng_dir / "graph.db")
+
+    if args.action == "rebuild":
+        if args.reset:
+            graph.reset()
+        projector = GraphProjector(graph, scope)
+        count = 0
+        root = sessions_root(cfg.home)
+        if root.exists():
+            for path in sorted(root.iterdir()):
+                meta_path = path / "session.json"
+                if not meta_path.exists():
+                    continue
+                try:
+                    meta = read_json(meta_path)
+                except Exception:
+                    continue
+                if str(meta.get("engagement_dir")) != str(eng_dir):
+                    continue
+                session = Session.load(cfg.home, meta["id"])
+                projector.project_session_events(session)
+                count += 1
+        print(json_dumps({"sessions": count, **graph.stats()}, indent=2))
+        return 0
+
+    if args.action == "stats":
+        print(json_dumps(graph.stats(), indent=2))
+        return 0
+
+    if args.action == "nodes":
+        rows = graph.list_nodes(args.type, args.query, args.limit)
+        if args.json:
+            print(json_dumps({"count": len(rows), "nodes": rows}, indent=2))
+        else:
+            for node in rows:
+                print(f"{node['type']:12} {node['id']:60} {node['key']}")
+            print(f"\n{len(rows)} node(s)")
+        return 0
+
+    if args.action == "edges":
+        rows = graph.list_edges(args.type, args.src, args.dst, args.limit)
+        if args.json:
+            print(json_dumps({"count": len(rows), "edges": rows}, indent=2))
+        else:
+            for edge in rows:
+                print(f"{edge['src']}  -[{edge['type']}]->  {edge['dst']}")
+            print(f"\n{len(rows)} edge(s)")
+        return 0
+
+    if args.action == "show":
+        node = graph.get_node(args.id or "")
+        if not node:
+            print(f"node not found: {args.id}", file=sys.stderr)
+            return 1
+        payload = graph.neighbors(node["id"], depth=1)
+        print(json_dumps({"node": node, **payload}, indent=2))
+        return 0
+
+    if args.action == "neighbors":
+        payload = graph.neighbors(args.id or "", depth=args.depth)
+        print(json_dumps(payload, indent=2))
+        return 0
+
+    if args.action == "path":
+        if not args.src or not args.dst:
+            print("--src and --dst are required for path", file=sys.stderr)
+            return 1
+        payload = graph.path(args.src, args.dst, max_depth=max(args.depth, 8))
+        if not payload:
+            print("no path found", file=sys.stderr)
+            return 1
+        print(json_dumps(payload, indent=2))
+        return 0
+
+    if args.action == "export":
+        payload = graph.export()
+        if args.out:
+            out = Path(args.out).expanduser()
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_text(json_dumps(payload, indent=2), encoding="utf-8")
+            print(f"wrote {out}")
+        else:
+            print(json_dumps(payload, indent=2))
+        return 0
+
+    return 1
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="redloop", description="Scope-gated red-team agent harness")
     parser.add_argument("--version", action="version", version=__version__)
@@ -492,6 +588,21 @@ def build_parser() -> argparse.ArgumentParser:
     serve.add_argument("--host", default="127.0.0.1")
     serve.add_argument("--port", type=int, default=8787)
     serve.set_defaults(func=cmd_serve)
+
+    graph = sub.add_parser("graph", help="inspect or rebuild the world graph")
+    graph.add_argument("action", choices=["stats", "nodes", "edges", "show", "neighbors", "path", "rebuild", "export"])
+    graph.add_argument("--scope", required=True)
+    graph.add_argument("--id")
+    graph.add_argument("--type")
+    graph.add_argument("--query")
+    graph.add_argument("--src")
+    graph.add_argument("--dst")
+    graph.add_argument("--depth", type=int, default=1)
+    graph.add_argument("--limit", type=int, default=100)
+    graph.add_argument("--reset", action="store_true")
+    graph.add_argument("--out")
+    graph.add_argument("--json", action="store_true")
+    graph.set_defaults(func=cmd_graph)
 
     sessions = sub.add_parser("sessions", help="list, show, replay, or export sessions")
     sessions.add_argument("action", choices=["list", "show", "replay", "export"])

@@ -32,6 +32,7 @@ class ToolContext:
     engagement_dir: Path
     approver: Any = None
     skills_index: str = ""
+    graph: Any = None
 
 
 @dataclass
