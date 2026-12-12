@@ -1,0 +1,31 @@
+# Security policy
+
+RedLoop is a testing tool for **authorized** security work. Using it against systems without explicit written permission may be illegal and is not supported.
+
+## Scope is not a sandbox
+
+The scope gate prevents the harness's HTTP, DNS, port, and TLS tools from touching out-of-scope targets. It does **not** sandbox the operator host:
+
+- `shell` runs with the operator's OS authority and can reach the network outside the scope gate.
+- MCP servers are separate trusted processes and are not automatically scope-checked.
+- Evidence redaction is best-effort, not a guarantee.
+
+Run RedLoop in a disposable VM or container for untrusted targets, and keep backups.
+
+## Reporting a harness vulnerability
+
+If you find a security issue in RedLoop itself, do not open a public issue with exploit details. Contact the maintainer privately through the repository's security advisory feature or the contact listed on the GitHub profile.
+
+Include:
+
+- affected version/commit
+- a minimal reproduction
+- impact
+- suggested fix, if known
+
+## Token and credential hygiene
+
+- Never commit API keys, session cookies, or provider tokens.
+- Use `REDLOOP_API_KEY`, `api_key_file`, or your OS keychain.
+- Review evidence before sharing; redaction is best-effort.
+- Rotate any token that has been pasted into a chat, issue, or log.

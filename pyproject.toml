@@ -22,5 +22,10 @@ classifiers = [
 [project.scripts]
 redloop = "redloop.cli:main"
 
+[project.urls]
+Homepage = "https://github.com/Godf-Cyb3r-1/redloop"
+Repository = "https://github.com/Godf-Cyb3r-1/redloop"
+Issues = "https://github.com/Godf-Cyb3r-1/redloop/issues"
+
 [tool.setuptools.packages.find]
 include = ["redloop*"]
