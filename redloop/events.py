@@ -45,8 +45,13 @@ class EventLog:
     def sync(self) -> None:
         if not self.path.exists():
             return
-        with open(self.path, "rb") as fh:
-            os.fsync(fh.fileno())
+        try:
+            with open(self.path, "r+b") as fh:
+                os.fsync(fh.fileno())
+        except (OSError, ValueError):
+            # Windows can reject fsync on a read handle; durability is still
+            # provided by the flushed append, so do not fail the turn.
+            return
 
     def read(self) -> Iterator[dict[str, Any]]:
         if not self.path.exists():
