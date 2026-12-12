@@ -1,0 +1,80 @@
+import tempfile
+import unittest
+from pathlib import Path
+
+from redloop.coverage.obligations import ObligationStore, generate_obligations
+from redloop.world import schema
+from redloop.world.graph import GraphStore
+
+
+def make_graph(path: Path) -> GraphStore:
+    graph = GraphStore(path)
+    graph.upsert_node(
+        "endpoint:GET:example.com:/admin/users",
+        schema.ENDPOINT,
+        "GET /admin/users",
+        props={"host": "example.com", "port": 443, "method": "GET", "path": "/admin/users"},
+    )
+    graph.upsert_node(
+        "endpoint:POST:example.com:/users",
+        schema.ENDPOINT,
+        "POST /users",
+        props={"host": "example.com", "port": 443, "method": "POST", "path": "/users"},
+    )
+    graph.upsert_node(
+        "parameter:abc",
+        schema.PARAMETER,
+        "role",
+        props={"endpoint": "endpoint:POST:example.com:/users", "location": "body", "name": "role"},
+    )
+    graph.upsert_edge("endpoint:POST:example.com:/users", "parameter:abc", schema.HAS_PARAMETER)
+    graph.upsert_node("service:example.com:443/tcp", schema.SERVICE, "example.com:443", props={"host": "example.com", "port": 443})
+    graph.upsert_node("host:example.com", schema.HOST, "example.com")
+    return graph
+
+
+class CoverageTests(unittest.TestCase):
+    def test_generate(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            graph = make_graph(Path(tmp) / "graph.db")
+            items = generate_obligations(graph)
+            props = {item["property"] for item in items}
+            self.assertIn("authz.object", props)
+            self.assertIn("authz.function", props)
+            self.assertIn("input.mass_assignment", props)
+            self.assertIn("transport.tls", props)
+            self.assertIn("recon.coverage", props)
+            self.assertTrue(
+                any(
+                    item["property"] == "authz.object"
+                    and item["subject"] == "endpoint:GET:example.com:/admin/users"
+                    for item in items
+                )
+            )
+
+    def test_store_idempotent_and_update(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            graph = make_graph(Path(tmp) / "graph.db")
+            store = ObligationStore(Path(tmp))
+            first = store.generate_from_graph(graph)
+            self.assertGreater(first["new"], 0)
+            second = store.generate_from_graph(graph)
+            self.assertEqual(second["new"], 0)
+            self.assertEqual(store.stats()["total"], first["total"])
+            gap = store.gaps(limit=1)[0]
+            updated = store.update(gap["id"], status="covered", evidence=["ev_1"], note="done")
+            self.assertEqual(updated["status"], "covered")
+            self.assertEqual(updated["evidence"], ["ev_1"])
+            self.assertGreaterEqual(store.stats()["by_status"].get("covered", 0), 1)
+
+    def test_summary(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            graph = make_graph(Path(tmp) / "graph.db")
+            store = ObligationStore(Path(tmp))
+            store.generate_from_graph(graph)
+            self.assertIn("Open obligations", store.summary())
+            self.assertIn("authz.object", store.summary())
+
+
+if __name__ == "__main__":
+    unittest.main()

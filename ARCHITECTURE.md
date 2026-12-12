@@ -186,6 +186,30 @@ Projection sources:
 
 `graph rebuild --reset` replays every session whose `engagement_dir` matches the scope. This is deterministic because node IDs and edge uniqueness are canonical.
 
+## 7.2 Coverage obligations
+
+`ObligationStore` (SQLite, `coverage.db`) derives test obligations from graph nodes. A fingerprint of `(subject, property, canonical context)` makes generation idempotent.
+
+Statuses: `open`, `running`, `covered`, `blocked`, `inconclusive`, `na`.
+
+Property generation:
+
+- `Endpoint` → `authz.object`, `authz.field`, `tenant.isolation`, `http.method`, plus `data.exposure`/`cache.deception` for reads and `state.idempotency`/`race.condition`/`business.invariant` for writes.
+- High-value paths (`admin`, `export`, `billing`, `invoice`, `invite`, `transfer`, `role`, ...) → `authz.function`.
+- `Parameter` → `input.injection`; body parameters also get `input.mass_assignment`.
+- `Service` on 443/8443 → `transport.tls`.
+- `Host` → `recon.coverage`.
+
+After every tool result the loop:
+
+1. projects the result into the graph,
+2. regenerates obligations,
+3. injects a `user/message` with source `coverage` when new obligations appear, listing the top five.
+
+The model sees `next_obligations`/`update_obligation` tools, so the frontier is actionable without a human re-prompting it.
+
+Priority is a base value per property plus method/path/parameter weighting. Phase 2 replaces this heuristic with the VOI scorer.
+
 ## 8. Findings and evidence
 
 Findings are SQLite rows, keyed by `id`, deduplicated by `(title, target)` while not fixed. Fields: severity, status, confidence, target, CWE, CVSS, description, impact, reproduction, evidence IDs, remediation, references, session, author.
@@ -260,6 +284,7 @@ Skills are guidance, not authorization. The scope gate, policy, and approvals st
   engagements/<slug>-<hash8>/scope.json
   engagements/<slug>-<hash8>/findings.db
   engagements/<slug>-<hash8>/graph.db
+  engagements/<slug>-<hash8>/coverage.db
   engagements/<slug>-<hash8>/evidence/
   logs/
 ```

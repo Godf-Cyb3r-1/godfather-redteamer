@@ -10,6 +10,8 @@ from typing import Any
 
 from . import __version__
 from .config import Config, load_config
+from .coverage.obligations import ObligationStore
+from .coverage.tools import build_coverage_tools
 from .evidence import EvidenceStore, build_evidence_tools
 from .findings import FindingStore, build_finding_tools
 from .llm import MockProvider, OpenAICompatProvider
@@ -65,6 +67,18 @@ def _apply_overrides(cfg: Config, args: argparse.Namespace) -> Config:
         raw["shell_mode"] = args.shell_mode
     if getattr(args, "skills_dir", None):
         raw["skills_dirs"] = list(args.skills_dir) + list(raw.get("skills_dirs") or [])
+    mode = getattr(args, "mode", None) or ("lab" if getattr(args, "autonomous", False) else None)
+    if mode:
+        raw["mode"] = mode
+        if mode == "recon":
+            raw["shell_mode"] = "deny"
+            raw["allow_active"] = False
+            raw["http_approval"] = "never"
+        elif mode == "lab":
+            raw["shell_mode"] = "allow"
+            raw["allow_active"] = True
+            raw["allow_mcp"] = True
+            raw["http_approval"] = "never"
     return Config.from_dict(raw, home=cfg.home)
 
 
@@ -83,7 +97,7 @@ def _provider(config: Config, args: argparse.Namespace):
     )
 
 
-def _registry(config: Config, eng_dir: Path, with_mcp: bool = True) -> tuple[ToolRegistry, MCPManager | None, SkillRegistry]:
+def _registry(config: Config, eng_dir: Path, with_mcp: bool = True) -> tuple[ToolRegistry, MCPManager | None, SkillRegistry, ObligationStore]:
     specs: list[ToolSpec] = []
     specs.extend(build_misc_tools())
     specs.append(build_shell_tool())
@@ -101,15 +115,17 @@ def _registry(config: Config, eng_dir: Path, with_mcp: bool = True) -> tuple[Too
     roots.append(Path(__file__).resolve().parent.parent / "skills")
     skills = SkillRegistry(roots)
     specs.extend(build_skill_tools(skills))
+    coverage = ObligationStore(eng_dir)
+    specs.extend(build_coverage_tools(coverage))
     manager = None
     if with_mcp and config.allow_mcp and config.mcp_servers:
         manager = MCPManager(config.mcp_servers, log_dir=config.home / "logs")
         specs.extend(build_mcp_tools(manager))
-    return ToolRegistry(specs), manager, skills
+    return ToolRegistry(specs), manager, skills, coverage
 
 
 def _approver(args: argparse.Namespace):
-    if getattr(args, "yes", False):
+    if getattr(args, "yes", False) or getattr(args, "autonomous", False) or getattr(args, "mode", None) == "lab":
         return AutoApprover(True)
     if getattr(args, "non_interactive", False):
         return DenyApprover()
@@ -231,10 +247,12 @@ def cmd_run(args: argparse.Namespace) -> int:
         system_prompt = ""
 
     eng_dir = engagement_dir(cfg.home, scope)
-    registry, manager, skills = _registry(cfg, eng_dir)
+    registry, manager, skills, coverage = _registry(cfg, eng_dir)
     graph = GraphStore(eng_dir / "graph.db")
+    coverage.generate_from_graph(graph, scope)
     mcp_summary = ", ".join(manager.summaries()) if manager else ""
     skills_index = skills.index_text()
+    coverage_summary = coverage.summary()
     if not system_prompt:
         system_prompt = build_system_prompt(
             role,
@@ -243,6 +261,7 @@ def cmd_run(args: argparse.Namespace) -> int:
             registry.names(),
             mcp_summary=mcp_summary,
             skills_index=skills_index,
+            coverage_summary=coverage_summary,
         )
 
     if session is None:
@@ -267,6 +286,11 @@ def cmd_run(args: argparse.Namespace) -> int:
     print(f"model      : {cfg.provider}/{cfg.model}")
     print(f"session    : {session.id}  ({session.dir})")
     print(f"findings   : {eng_dir / 'findings.db'}")
+    print(f"coverage   : {coverage.summary()}")
+    mode = getattr(args, "mode", None) or ("lab" if getattr(args, "autonomous", False) else "engagement")
+    print(f"mode       : {mode}")
+    if mode == "lab":
+        print("[lab] in-scope actions are auto-approved; the scope gate is still enforced.")
     if args.yes and cfg.shell_mode != "deny":
         print("[warning] --yes auto-approves shell; shell can reach the network outside the scope gate.")
     if cfg.allow_mcp:
@@ -287,6 +311,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         system_prompt=system_prompt,
         skills_index=skills_index,
         graph=graph,
+        coverage=coverage,
     )
     loop.printer = printer
     try:
@@ -530,6 +555,72 @@ def cmd_graph(args: argparse.Namespace) -> int:
     return 1
 
 
+def cmd_coverage(args: argparse.Namespace) -> int:
+    cfg = load_config(args.config)
+    scope = Scope.from_file(args.scope)
+    eng_dir = engagement_dir(cfg.home, scope)
+    store = ObligationStore(eng_dir)
+
+    if args.action == "generate":
+        graph = GraphStore(eng_dir / "graph.db")
+        result = store.generate_from_graph(graph, scope)
+        print(json_dumps(result, indent=2))
+        return 0
+
+    if args.action == "stats":
+        print(json_dumps(store.stats(), indent=2))
+        return 0
+
+    if args.action == "summary":
+        print(store.summary())
+        return 0
+
+    if args.action == "list":
+        rows = store.list(status=args.status, prop=args.property, limit=args.limit)
+        if args.json:
+            print(json_dumps({"count": len(rows), "obligations": rows}, indent=2))
+        else:
+            for row in rows:
+                print(
+                    f"{row['priority']:4.1f} {row['status']:12} {row['property']:20} "
+                    f"{row['subject']}  {row['id']}"
+                )
+            print(f"\n{len(rows)} obligation(s)")
+        return 0
+
+    if args.action == "gaps":
+        rows = store.gaps(limit=args.limit)
+        print(json_dumps({"count": len(rows), "obligations": rows}, indent=2))
+        return 0
+
+    if args.action == "show":
+        row = store.get(args.id or "")
+        if not row:
+            print("obligation not found", file=sys.stderr)
+            return 1
+        print(json_dumps(row, indent=2))
+        return 0
+
+    if args.action == "update":
+        try:
+            row = store.update(
+                args.id or "",
+                status=args.status,
+                evidence=args.evidence,
+                note=args.note,
+            )
+        except ValueError as exc:
+            print(str(exc), file=sys.stderr)
+            return 1
+        if not row:
+            print("obligation not found", file=sys.stderr)
+            return 1
+        print(json_dumps(row, indent=2))
+        return 0
+
+    return 1
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="redloop", description="Scope-gated red-team agent harness")
     parser.add_argument("--version", action="version", version=__version__)
@@ -559,6 +650,8 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--mcp-config")
     run.add_argument("--shell-mode", choices=["deny", "ask", "allow"])
     run.add_argument("--skills-dir", action="append", help="additional skill directory (repeatable)")
+    run.add_argument("--mode", choices=["recon", "engagement", "lab"], help="operating preset")
+    run.add_argument("--autonomous", action="store_true", help="alias for --mode lab: auto-approve in-scope work")
     run.set_defaults(func=cmd_run)
 
     scope = sub.add_parser("scope", help="inspect or check a scope")
@@ -603,6 +696,18 @@ def build_parser() -> argparse.ArgumentParser:
     graph.add_argument("--out")
     graph.add_argument("--json", action="store_true")
     graph.set_defaults(func=cmd_graph)
+
+    coverage = sub.add_parser("coverage", help="inspect or generate coverage obligations")
+    coverage.add_argument("action", choices=["generate", "stats", "summary", "list", "gaps", "show", "update"])
+    coverage.add_argument("--scope", required=True)
+    coverage.add_argument("--status", choices=["open", "running", "covered", "blocked", "inconclusive", "na"])
+    coverage.add_argument("--property")
+    coverage.add_argument("--id")
+    coverage.add_argument("--note")
+    coverage.add_argument("--evidence", action="append")
+    coverage.add_argument("--limit", type=int, default=100)
+    coverage.add_argument("--json", action="store_true")
+    coverage.set_defaults(func=cmd_coverage)
 
     sessions = sub.add_parser("sessions", help="list, show, replay, or export sessions")
     sessions.add_argument("action", choices=["list", "show", "replay", "export"])

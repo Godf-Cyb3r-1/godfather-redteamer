@@ -70,6 +70,7 @@ def build_subagent_tool() -> ToolSpec:
             depth=ctx.depth + 1,
             skills_index=ctx.skills_index,
             graph=ctx.graph,
+            coverage=ctx.coverage,
         )
         try:
             summary = loop.run(task, max_turns=max_turns)

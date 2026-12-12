@@ -65,6 +65,7 @@ def build_system_prompt(
     tool_names: list[str],
     mcp_summary: str = "",
     skills_index: str = "",
+    coverage_summary: str = "",
 ) -> str:
     scope_block = "\n".join("  " + line for line in scope.summary_lines())
     role_block = ROLE_PROMPTS.get(role, ROLE_PROMPTS["lead"])
@@ -79,6 +80,13 @@ def build_system_prompt(
         if skills_index
         else ""
     )
+    coverage_block = (
+        f"\n\nCOVERAGE FRONTIER: {coverage_summary}\n"
+        "Pick the highest-value open obligation with next_obligations; "
+        "record the outcome with update_obligation and evidence."
+        if coverage_summary
+        else ""
+    )
     return (
         BASE.format(scope=scope_block)
         + "\n\n"
@@ -86,6 +94,7 @@ def build_system_prompt(
         + f"\n\nAVAILABLE TOOLS: {tools_block}"
         + mcp_block
         + skills_block
+        + coverage_block
         + f"\n\nACTIVE TESTING ENABLED: {'yes' if config.allow_active else 'no'}"
         + f"\nSHELL MODE: {config.shell_mode}"
     )

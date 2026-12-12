@@ -86,6 +86,18 @@ Provider examples:
 
 The API key is read from `REDLOOP_API_KEY` (configurable via `api_key_env`) or `api_key_file`. It is never passed to shell children.
 
+### Operating modes
+
+| Mode | Behavior |
+|---|---|
+| `--mode recon` | Read-only: shell disabled, active methods disabled |
+| `--mode engagement` | Default: shell asks, writes need `--allow-active` |
+| `--mode lab` / `--autonomous` | In-scope actions auto-approved, active testing, shell, MCP enabled |
+
+`lab` mode is for owned labs or disposable environments. The scope gate is still enforced; it does not auto-approve out-of-scope targets.
+
+The `--provider mock` path exists only for deterministic tests and offline smoke runs. The real path is the same loop with an OpenAI-compatible provider, real tools, real MCP servers, and the real graph.
+
 ---
 
 ## The scope file
@@ -170,6 +182,8 @@ Useful `run` flags:
 | `--mcp-config <file>` | Load MCP servers from a JSON file |
 | `--resume <session-id>` | Continue a durable session |
 | `--max-turns <n>` | Step budget |
+| `--mode recon\|engagement\|lab` | `recon` read-only; `engagement` approvals; `lab` auto-approve in-scope work |
+| `--autonomous` | Alias for `--mode lab` |
 
 `--yes` is convenient in a disposable lab. It is a bad default on a production engagement.
 
@@ -193,6 +207,7 @@ Useful `run` flags:
 | `list_findings` / `get_finding` / `update_finding` / `finding_stats` | findings | Query and update findings |
 | `spawn_subagent` | subagent | Specialist child with a narrower tool set |
 | `skill` / `list_skills` | local | Load a skill's full instructions on demand |
+| `list_obligations` / `next_obligations` / `update_obligation` / `coverage_stats` | coverage | Query and update the coverage frontier |
 | `mcp_list_tools` / `mcp_call` | mcp | Reach configured MCP servers, gated by allowlists |
 | `finish` | local | End the run with a summary |
 
@@ -261,6 +276,34 @@ Node IDs are canonical (`host:example.com`, `endpoint:GET:example.com:/login`, `
 
 ---
 
+## Coverage obligations
+
+The graph is not the deliverable; **coverage is**. For every observed endpoint, parameter, service, and host, the harness generates test obligations such as:
+
+- `authz.object` — can another principal/tenant read or mutate this object?
+- `authz.field` — does the response expose fields the caller should not see?
+- `tenant.isolation` — does an object from tenant B work with tenant A's session?
+- `input.mass_assignment` — can `role`, `tenant_id`, `owner_id`, `price`, `status` be injected?
+- `input.injection` — does this parameter reach a sink in its actual context?
+- `state.idempotency` / `race.condition` / `business.invariant` — writes, replays, and conservation
+- `cache.deception` / `data.exposure` / `http.method` — read-side and protocol gaps
+- `transport.tls` / `recon.coverage` — infrastructure and surface completeness
+
+Obligations are persisted in `coverage.db`, deduplicated by a stable fingerprint, and ranked by priority. They are generated automatically after tool results and injected into the next model step as a coverage update.
+
+```bash
+python3 -m redloop coverage generate --scope scopes/example.scope.json
+python3 -m redloop coverage summary --scope scopes/example.scope.json
+python3 -m redloop coverage gaps --scope scopes/example.scope.json
+python3 -m redloop coverage list --scope scopes/example.scope.json --status open
+python3 -m redloop coverage update --scope scopes/example.scope.json \
+  --id obl_... --status covered --evidence ev_...
+```
+
+Statuses: `open`, `running`, `covered`, `blocked`, `inconclusive`, `na`. The model can call `next_obligations` to pick the highest-value test and `update_obligation` to record the outcome.
+
+---
+
 ## Sessions and storage
 
 ```text
@@ -273,6 +316,7 @@ Node IDs are canonical (`host:example.com`, `endpoint:GET:example.com:/login`, `
     scope.json            # scope snapshot used for the engagement
     findings.db           # SQLite findings
     graph.db              # derived attack graph
+    coverage.db           # coverage obligations
     evidence/             # redacted evidence records + hashes
   logs/                   # MCP stderr logs
 ```
@@ -463,8 +507,9 @@ RedLoop borrows the harness shape, not the code. If you need sandboxed execution
 - [x] Durable event log, scope gate, policy, tools, findings, evidence
 - [x] MCP tools and lazy skills
 - [x] Typed world graph with entity resolution and `redloop graph`
+- [x] Coverage obligations, gaps, and automatic frontier injection
 - [x] Cross-platform CI (Linux, macOS, Windows)
-- [ ] Coverage obligations and gap tracking
+- [ ] Coverage lattice over principal/tenant/state/encoding
 - [ ] Capability contracts + VOI planner
 - [ ] `redloop serve` prompt API and ACP endpoint
 - [ ] Compaction / token budgeting
@@ -499,6 +544,7 @@ redloop/
     server.py         # read-only local dashboard
     skills.py         # skill discovery and loading
     world/            # typed attack graph, entities, projector
+    coverage/         # obligations, generator, coverage tools
     tools/            # tool specs and handlers
   skills/             # built-in skill library
   tests/

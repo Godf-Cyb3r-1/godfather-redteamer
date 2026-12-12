@@ -28,6 +28,7 @@ DEFAULTS: dict[str, Any] = {
     "tool_output_limit": 20_000,
     "max_subagent_depth": 1,
     "workspace": ".",
+    "coverage_inject": True,
     "skills_dirs": ["skills", ".redloop/skills", "~/.config/redloop/skills", "~/.redloop/skills"],
     "env_allow": [
         "PATH", "HOME", "LANG", "LC_ALL", "TERM", "TMPDIR", "SHELL", "USER", "PWD",
@@ -59,6 +60,7 @@ class Config:
     tool_output_limit: int
     max_subagent_depth: int
     workspace: Path
+    coverage_inject: bool
     skills_dirs: list[str]
     env_allow: list[str]
     mcp_servers: dict[str, Any]
@@ -98,6 +100,7 @@ class Config:
             tool_output_limit=int(merged["tool_output_limit"]),
             max_subagent_depth=int(merged["max_subagent_depth"]),
             workspace=Path(merged["workspace"]).expanduser(),
+            coverage_inject=bool(merged["coverage_inject"]),
             skills_dirs=[str(p) for p in (merged.get("skills_dirs") or [])],
             env_allow=list(merged["env_allow"]),
             mcp_servers=dict(merged.get("mcp_servers") or {}),

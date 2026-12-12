@@ -1,0 +1,320 @@
+"""Obligation store and generation from the world graph."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import secrets
+import sqlite3
+import time
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Any
+
+from . import properties
+from ..util import ensure_dir, iso_ts, json_dumps
+from ..world import schema
+
+STATUSES = ["open", "running", "covered", "blocked", "inconclusive", "na"]
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS obligations (
+  id TEXT PRIMARY KEY,
+  fingerprint TEXT NOT NULL UNIQUE,
+  subject TEXT NOT NULL,
+  property TEXT NOT NULL,
+  context TEXT NOT NULL DEFAULT '{}',
+  status TEXT NOT NULL DEFAULT 'open',
+  priority REAL NOT NULL DEFAULT 5,
+  evidence TEXT NOT NULL DEFAULT '[]',
+  note TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_obl_status ON obligations(status);
+CREATE INDEX IF NOT EXISTS idx_obl_property ON obligations(property);
+CREATE INDEX IF NOT EXISTS idx_obl_subject ON obligations(subject);
+"""
+
+
+def _fingerprint(subject: str, prop: str, context: dict[str, Any]) -> str:
+    material = subject + "|" + prop + "|" + json.dumps(context, sort_keys=True, ensure_ascii=False)
+    return hashlib.sha256(material.encode()).hexdigest()
+
+
+class ObligationStore:
+    def __init__(self, engagement_dir: str | Path):
+        self.dir = ensure_dir(Path(engagement_dir))
+        self.db_path = self.dir / "coverage.db"
+        with self._conn() as conn:
+            conn.executescript(SCHEMA)
+
+    @contextmanager
+    def _conn(self):
+        conn = sqlite3.connect(str(self.db_path), timeout=30)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode=WAL")
+        try:
+            yield conn
+            conn.commit()
+        finally:
+            conn.close()
+
+    @staticmethod
+    def _row(row: sqlite3.Row) -> dict[str, Any]:
+        item = dict(row)
+        for key in ("context", "evidence"):
+            try:
+                item[key] = json.loads(item.get(key) or "{}")
+            except Exception:
+                item[key] = {} if key == "context" else []
+        return item
+
+    def upsert(
+        self,
+        subject: str,
+        prop: str,
+        context: dict[str, Any],
+        priority: float = 5.0,
+    ) -> tuple[dict[str, Any], bool]:
+        fingerprint = _fingerprint(subject, prop, context)
+        now = iso_ts()
+        with self._conn() as conn:
+            existing = conn.execute("SELECT * FROM obligations WHERE fingerprint = ?", (fingerprint,)).fetchone()
+            if existing:
+                conn.execute(
+                    "UPDATE obligations SET priority = MAX(priority, ?), updated_at = ? WHERE id = ?",
+                    (float(priority), now, existing["id"]),
+                )
+                row = conn.execute("SELECT * FROM obligations WHERE id = ?", (existing["id"],)).fetchone()
+                return self._row(row), False
+            obligation_id = f"obl_{int(time.time())}_{secrets.token_hex(3)}"
+            conn.execute(
+                "INSERT INTO obligations(id, fingerprint, subject, property, context, status, priority, "
+                "evidence, note, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                (
+                    obligation_id,
+                    fingerprint,
+                    subject,
+                    prop,
+                    json.dumps(context, ensure_ascii=False, sort_keys=True),
+                    "open",
+                    float(priority),
+                    "[]",
+                    "",
+                    now,
+                    now,
+                ),
+            )
+            row = conn.execute("SELECT * FROM obligations WHERE id = ?", (obligation_id,)).fetchone()
+            return self._row(row), True
+
+    def list(
+        self,
+        status: str | None = None,
+        prop: str | None = None,
+        limit: int = 200,
+    ) -> list[dict[str, Any]]:
+        clauses = []
+        params: list[Any] = []
+        if status:
+            clauses.append("status = ?")
+            params.append(status)
+        if prop:
+            clauses.append("property = ?")
+            params.append(prop)
+        where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
+        with self._conn() as conn:
+            rows = conn.execute(
+                f"SELECT * FROM obligations {where} ORDER BY priority DESC, created_at ASC LIMIT ?",
+                (*params, int(limit)),
+            ).fetchall()
+        return [self._row(row) for row in rows]
+
+    def get(self, obligation_id: str) -> dict[str, Any] | None:
+        with self._conn() as conn:
+            row = conn.execute("SELECT * FROM obligations WHERE id = ?", (obligation_id,)).fetchone()
+        return self._row(row) if row else None
+
+    def update(
+        self,
+        obligation_id: str,
+        status: str | None = None,
+        evidence: list[str] | None = None,
+        note: str | None = None,
+    ) -> dict[str, Any] | None:
+        if status is not None and status not in STATUSES:
+            raise ValueError(f"status must be one of {STATUSES}")
+        sets = []
+        values: list[Any] = []
+        if status:
+            sets.append("status = ?")
+            values.append(status)
+        if evidence is not None:
+            sets.append("evidence = ?")
+            values.append(json.dumps(evidence))
+        if note is not None:
+            sets.append("note = ?")
+            values.append(note)
+        if not sets:
+            return self.get(obligation_id)
+        sets.append("updated_at = ?")
+        values.append(iso_ts())
+        values.append(obligation_id)
+        with self._conn() as conn:
+            conn.execute(f"UPDATE obligations SET {', '.join(sets)} WHERE id = ?", values)
+        return self.get(obligation_id)
+
+    def stats(self) -> dict[str, Any]:
+        with self._conn() as conn:
+            by_status = conn.execute("SELECT status, COUNT(*) n FROM obligations GROUP BY status").fetchall()
+            by_prop = conn.execute("SELECT property, COUNT(*) n FROM obligations GROUP BY property").fetchall()
+            total = conn.execute("SELECT COUNT(*) n FROM obligations").fetchone()["n"]
+        return {
+            "total": total,
+            "by_status": {row["status"]: row["n"] for row in by_status},
+            "by_property": {row["property"]: row["n"] for row in by_prop},
+        }
+
+    def gaps(self, limit: int = 50) -> list[dict[str, Any]]:
+        with self._conn() as conn:
+            rows = conn.execute(
+                "SELECT * FROM obligations WHERE status IN ('open','inconclusive') "
+                "ORDER BY priority DESC, created_at ASC LIMIT ?",
+                (int(limit),),
+            ).fetchall()
+        return [self._row(row) for row in rows]
+
+    def summary(self, limit: int = 8) -> str:
+        stats = self.stats()
+        if not stats["total"]:
+            return "No coverage obligations yet. Generate them with `coverage generate`."
+        open_count = stats["by_status"].get("open", 0) + stats["by_status"].get("inconclusive", 0)
+        top = sorted(stats["by_property"].items(), key=lambda kv: kv[1], reverse=True)[:limit]
+        top_text = ", ".join(f"{name}={count}" for name, count in top)
+        return (
+            f"Open obligations: {open_count}/{stats['total']}. "
+            f"By property: {top_text}. Call list_obligations for the frontier."
+        )
+
+    def generate_from_graph(self, graph: Any, scope: Any = None) -> dict[str, Any]:
+        generated = generate_obligations(graph)
+        created = 0
+        for item in generated:
+            _, is_new = self.upsert(
+                item["subject"],
+                item["property"],
+                item["context"],
+                item["priority"],
+            )
+            if is_new:
+                created += 1
+        return {
+            "generated": len(generated),
+            "new": created,
+            "total": self.stats()["total"],
+            "top": self.gaps(limit=8),
+        }
+
+
+def generate_obligations(graph: Any) -> list[dict[str, Any]]:
+    """Derive obligations from Endpoint, Parameter, Service, and Host nodes."""
+    out: list[dict[str, Any]] = []
+    endpoints = graph.list_nodes(schema.ENDPOINT, limit=10000)
+    parameters = graph.list_nodes(schema.PARAMETER, limit=10000)
+    services = graph.list_nodes(schema.SERVICE, limit=10000)
+    hosts = graph.list_nodes(schema.HOST, limit=10000)
+
+    params_by_endpoint: dict[str, list[dict[str, Any]]] = {}
+    for param in parameters:
+        endpoint = str(param["props"].get("endpoint") or "")
+        if endpoint:
+            params_by_endpoint.setdefault(endpoint, []).append(param)
+
+    def add(endpoint: dict[str, Any], prop: str, context: dict[str, Any]) -> None:
+        props = endpoint["props"]
+        path = str(props.get("path") or "")
+        method = str(props.get("method") or "GET").upper()
+        base = {
+            "endpoint": endpoint["id"],
+            "host": props.get("host"),
+            "path": path,
+            "method": method,
+        }
+        base.update(context)
+        definition = properties.PROPERTIES[prop]
+        priority = definition.base_priority
+        if method in properties.WRITE_METHODS:
+            priority += 1
+        if any(hint in path.lower() for hint in properties.HIGH_VALUE_PATH_HINTS):
+            priority += 1
+        base["reason"] = definition.test_hint
+        out.append(
+            {
+                "subject": endpoint["id"],
+                "property": prop,
+                "context": base,
+                "priority": min(10.0, max(1.0, priority)),
+            }
+        )
+
+    for endpoint in endpoints:
+        props = endpoint["props"]
+        method = str(props.get("method") or "GET").upper()
+        path = str(props.get("path") or "")
+        params = params_by_endpoint.get(endpoint["id"], [])
+
+        add(endpoint, "authz.object", {"principal": "unknown", "ownership": "unknown", "tenant": "unknown"})
+        add(endpoint, "authz.field", {"principal": "unknown"})
+        add(endpoint, "tenant.isolation", {"tenant": "unknown", "ownership": "unknown"})
+        add(endpoint, "http.method", {"method": method})
+        if method in {"GET", "HEAD"}:
+            add(endpoint, "data.exposure", {"principal": "unknown"})
+            add(endpoint, "cache.deception", {"principal": "unknown"})
+        if method in properties.WRITE_METHODS:
+            add(endpoint, "state.idempotency", {"state": "unknown"})
+            add(endpoint, "race.condition", {"concurrency": "parallel"})
+            add(endpoint, "business.invariant", {"state": "unknown", "role": "unknown"})
+        if any(hint in path.lower() for hint in properties.HIGH_VALUE_PATH_HINTS):
+            add(endpoint, "authz.function", {"principal": "unknown", "role": "unknown"})
+        for param in params:
+            pprops = param["props"]
+            add(
+                endpoint,
+                "input.injection",
+                {
+                    "parameter": pprops.get("name"),
+                    "location": pprops.get("location"),
+                    "encoding": "unknown",
+                },
+            )
+            if pprops.get("location") == "body":
+                add(
+                    endpoint,
+                    "input.mass_assignment",
+                    {"parameter": pprops.get("name"), "field": pprops.get("name"), "principal": "unknown"},
+                )
+
+    for service in services:
+        port = int(service["props"].get("port") or 0)
+        if port in {443, 8443}:
+            out.append(
+                {
+                    "subject": service["id"],
+                    "property": "transport.tls",
+                    "context": {"host": service["props"].get("host"), "port": port},
+                    "priority": properties.PROPERTIES["transport.tls"].base_priority,
+                }
+            )
+
+    for host in hosts:
+        out.append(
+            {
+                "subject": host["id"],
+                "property": "recon.coverage",
+                "context": {"host": host["key"], "surface": "unknown"},
+                "priority": properties.PROPERTIES["recon.coverage"].base_priority,
+            }
+        )
+
+    return out

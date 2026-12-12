@@ -30,6 +30,7 @@ class AgentLoop:
         depth: int = 0,
         skills_index: str = "",
         graph: Any = None,
+        coverage: Any = None,
     ):
         self.session = session
         self.provider = provider
@@ -43,6 +44,7 @@ class AgentLoop:
         self.turn = sum(1 for ev in session.events() if ev.get("type") == "turn/start")
         self.printer = None
         self.graph = graph
+        self.coverage = coverage
         self.projector = None
         if graph is not None:
             from .world.projector import GraphProjector
@@ -61,6 +63,7 @@ class AgentLoop:
             approver=policy.approver,
             skills_index=skills_index,
             graph=graph,
+            coverage=coverage,
         )
 
     def run(self, task: str, max_turns: int | None = None) -> str:
@@ -146,6 +149,16 @@ class AgentLoop:
                             "error",
                             {"message": f"graph projection failed: {type(exc).__name__}: {exc}", "phase": "graph"},
                         )
+                    if self.coverage is not None and self.graph is not None:
+                        try:
+                            update = self.coverage.generate_from_graph(self.graph, self.scope)
+                            if update.get("new") and self.config.coverage_inject:
+                                self._inject_coverage(update)
+                        except Exception as exc:  # noqa: BLE001
+                            self.session.append(
+                                "error",
+                                {"message": f"coverage generation failed: {type(exc).__name__}: {exc}", "phase": "coverage"},
+                            )
                 self._say(
                     f"[tool] {call.name} -> {'ERROR' if result.is_error else 'ok'} "
                     f"({elapsed}ms, {len(result.content)} chars)"
@@ -163,3 +176,15 @@ class AgentLoop:
     def _say(self, line: str) -> None:
         if self.printer:
             self.printer(line)
+
+    def _inject_coverage(self, update: dict[str, Any]) -> None:
+        top = update.get("top") or []
+        lines = [f"- {item.get('property')} on {item.get('subject')} (priority {item.get('priority')})" for item in top[:5]]
+        content = (
+            f"Coverage update: {update.get('new')} new obligation(s). "
+            f"Total: {update.get('total')}.\n"
+            + "\n".join(lines)
+            + "\nUse next_obligations to pick the highest-value test; mark outcomes with update_obligation."
+        )
+        self.session.append("user/message", {"content": content, "source": "coverage"})
+        self._say(f"[coverage] {update.get('new')} new obligation(s), total {update.get('total')}")

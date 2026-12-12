@@ -33,6 +33,7 @@ class ToolContext:
     approver: Any = None
     skills_index: str = ""
     graph: Any = None
+    coverage: Any = None
 
 
 @dataclass
