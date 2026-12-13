@@ -281,7 +281,8 @@ Useful `run` flags:
 | `knowledge_ingest` | local | Store graphicle source evidence as a Knowledge node |
 | `spawn_workers` | subagent | Run up to `parallel_workers` specialist children concurrently |
 | `tool_status` / `tool_plan` / `tool_ensure` | local/shell | Detect, plan, and dynamically install CLI tools |
-| `sandbox_backends` / `sandboxed_shell` | local/shell | Bubblewrap/firejail/Docker execution |
+| `sandbox_backends` / `sandboxed_shell` | local/shell | InstaBox, bubblewrap, firejail, or Docker execution |
+| `instabox_shell` | shell | Run a command on a configured InstaBox machine (no local Docker needed) |
 | `browser_open` / `browser_action` / `proxy_control` | recon | Playwright/Chrome DevTools + MITM Studio |
 | `shell` | shell | Local shell command; approval by default |
 | `capture_evidence` | evidence | Text/HTTP/file capture with SHA-256 and redaction |
@@ -570,6 +571,31 @@ sso_probe {"url": "https://app.example.com/saml/metadata", "metadata_url": "http
 ```
 
 `csrf_probe` extracts a form/meta token and compares a form-encoded submit with and without it. `session_fixation_probe` learns the session cookie, plants an attacker-chosen value, logs in with a configured identity recipe, and checks whether the planted value survives. `oauth_redirect_probe` tries host, userinfo, suffix, and scheme-relative redirect variants. `mfa_probe` sends empty/placeholder codes and can replay a valid code. `sso_probe` reads metadata and submits an unsigned marker assertion to the ACS to test signature enforcement. All are scope-checked and write methods require active mode.
+
+### Tool routing and workflow
+
+The prompt now enforces a routing table instead of leaving tool choice to chance:
+
+- Target HTTP -> `http_request` (never `shell`/`curl`)
+- Form login -> `http_request` with `body_format: "form"`
+- Identity diffs -> `auth_compare` / `auth_matrix` (login recipes are bootstrapped automatically)
+- ID/object sweeps -> `id_enumerate`
+- Remote CLI -> `instabox_shell`; local analysis -> `shell`
+- Evidence -> `capture_evidence`; finding -> `record_finding`
+
+Every exploit cycle is expected to follow: objective -> one hypothesis -> smallest test -> evidence -> finding or explicit kill -> validation -> next action. The planner also falls back to `id_enumerate` for object-ID obligations when only one identity is configured.
+
+InstaBox is configured as a sandbox backend without Docker:
+
+```json
+"instabox": {
+  "python": "/path/to/instabox-pool-mcp/.venv/bin/python",
+  "accounts_file": "/path/to/accounts.json",
+  "machine": "box-name"
+}
+```
+
+`instabox_shell` drives that machine directly. The bridge passes an integer timeout because the current InstaBox MCP wrapper sends a float that the API rejects.
 
 ### Identity sessions and closure discipline
 
@@ -907,6 +933,7 @@ RedLoop borrows the harness shape, not the code. If you need sandboxed execution
 - [x] Source maps, HTTP/2, APK analysis, cloud buckets, and passive DNS
 - [x] Continuous coverage driver with closure and no-progress stop conditions
 - [x] Login-backed identity sessions, form bodies, ID enumeration, objective signals, coverage hygiene, closure gate
+- [x] Enforced tool routing/workflow and InstaBox remote sandbox backend
 - [x] Cross-platform CI (Linux, macOS, Windows)
 - [ ] `redloop serve` prompt API and ACP endpoint
 - [ ] Compaction / token budgeting

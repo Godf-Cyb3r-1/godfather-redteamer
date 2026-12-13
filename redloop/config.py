@@ -59,6 +59,7 @@ DEFAULTS: dict[str, Any] = {
     ],
     "mcp_servers": {},
     "mcp_allowed": {},
+    "instabox": {},
     "role_tools": {},
 }
 
@@ -109,6 +110,7 @@ class Config:
     env_allow: list[str]
     mcp_servers: dict[str, Any]
     mcp_allowed: dict[str, Any]
+    instabox: dict[str, Any]
     role_tools: dict[str, Any]
     home: Path
     raw: dict[str, Any] = field(default_factory=dict)
@@ -176,6 +178,7 @@ class Config:
             env_allow=list(merged["env_allow"]),
             mcp_servers=dict(merged.get("mcp_servers") or {}),
             mcp_allowed=dict(merged.get("mcp_allowed") or {}),
+            instabox=dict(merged.get("instabox") or {}),
             role_tools=dict(merged.get("role_tools") or {}),
             home=home or default_home(),
             raw=merged,

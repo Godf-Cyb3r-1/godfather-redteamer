@@ -353,7 +353,9 @@ Every network call goes through `http_request`, so scope, redirects, rate limits
 
 `id_enumerate` walks a URL template across an ID range/list, records evidence, and reports status/length differences plus objective-like matches. `reason/signals.py` scans every tool result for `FLAG{}` / `CTF{}` / `SECRET{}` and emits `objective_candidate`.
 
-Coverage generation skips static assets and non-dynamic pages for authorization/tenant obligations, keeping the frontier meaningful. The `finish` tool has a closure gate: exploit/validator sessions with evidence but no finding must record one or force with a reason. Shell commands that mention an in-scope target are denied unless `allow_shell_network` is enabled.
+Coverage generation skips static assets and non-dynamic pages for authorization/tenant obligations, keeping the frontier meaningful. For object-ID endpoints, the planner falls back to `id_enumerate` when only one identity is configured, rather than deferring the obligation. The `finish` tool has a closure gate: exploit/validator sessions with evidence but no finding must record one or force with a reason. Shell commands that mention an in-scope target are denied unless `allow_shell_network` is enabled.
+
+The system prompt includes a mandatory tool-routing table and a six-step workflow (objective, one hypothesis, smallest test, evidence, finding/kill, validation). `instabox_shell` runs CLI tooling on a configured InstaBox machine through a native bridge; this is the preferred sandbox on hosts that cannot run Docker.
 
 ## 7.17 Scope and approvals remain mandatory
 

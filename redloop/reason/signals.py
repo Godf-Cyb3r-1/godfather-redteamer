@@ -118,6 +118,9 @@ def observe_tool(
         diff = payload.get("status_diff") or payload.get("diff_count") or payload.get("keys_only_a") or payload.get("keys_only_b")
         if diff:
             store.record("authorization_differential", target, json_dumps(payload)[:2000], "high", evidence_id)
+    elif tool == "id_enumerate":
+        if payload.get("differential") or payload.get("hits"):
+            store.record("idor_enumeration", target, json_dumps(payload)[:2000], "high", evidence_id)
     elif tool in {"input_probe", "mass_assignment_probe", "state_probe", "ssrf_probe", "xxe_probe", "upload_probe", "deserialization_probe"}:
         if payload.get("differential"):
             store.record("active_differential", target, json_dumps(payload)[:2000], "high", evidence_id)

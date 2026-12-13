@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import ipaddress
 import os
+import re
 from dataclasses import dataclass, field
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, urlunsplit
 
 from ..config import Config
 from ..coverage import properties
@@ -89,6 +90,10 @@ CAPABILITIES: dict[str, Capability] = {
     "deser.probe": Capability(
         "deser.probe", "deserialization_probe", ("input.deserialization",), 2.0, 0.45,
         "language-specific serialized markers and parser-error inspection",
+    ),
+    "id.enumerate": Capability(
+        "id.enumerate", "id_enumerate", ("authz.object", "tenant.isolation"), 3.0, 0.35,
+        "sweep an object-ID URL template, compare responses, and surface objective hits",
     ),
     "state.transition": Capability(
         "state.transition", "fsm_probe", ("state.transition",), 4.0, 0.55,
@@ -204,6 +209,18 @@ def _protected_url(graph: Any, host: str, fallback: str) -> str:
     return fallback
 
 
+def _id_template(url: str) -> str | None:
+    parts = urlsplit(url)
+    path = parts.path or "/"
+    if "{id}" in path:
+        return urlunsplit((parts.scheme, parts.netloc, path, parts.query, parts.fragment))
+    match = re.search(r"/\d+(?=/|$)", path)
+    if not match:
+        return None
+    template = path[: match.start()] + "/{id}" + path[match.end():]
+    return urlunsplit((parts.scheme, parts.netloc, template, parts.query, parts.fragment))
+
+
 def _object_from_path(path: str) -> str:
     for segment in reversed(str(path or "").strip("/").split("/")):
         raw = segment
@@ -254,23 +271,43 @@ def build_action(obligation: dict[str, Any], graph: Any, config: Config) -> Plan
         principal = str(context.get("principal") or "")
         peer = str(context.get("peer") or "")
         identities = list((config.identities or {}).keys())
-        if not url or not identities:
+        if not url:
+            return None
+        if not identities:
+            template = _id_template(url)
+            if template and prop in {"authz.object", "tenant.isolation"}:
+                return _action(
+                    CAPABILITIES["id.enumerate"],
+                    {"url": template, "ids": "1-100", "max_ids": 100},
+                    obligation,
+                    f"enumerate object IDs on {template} (no identities configured)",
+                )
             return None
         if not principal or principal == "unknown":
             principal = identities[0]
         if not peer or peer == "unknown":
             candidates = [name for name in identities if name != principal]
             if not candidates:
+                template = _id_template(url)
+                if template and prop in {"authz.object", "tenant.isolation"}:
+                    return _action(
+                        CAPABILITIES["id.enumerate"],
+                        {"url": template, "ids": "1-100", "max_ids": 100},
+                        obligation,
+                        f"enumerate object IDs on {template} (only one identity configured)",
+                    )
                 return None
             peer = candidates[0]
         if principal not in identities or peer not in identities:
             return None
-        return _action(
-            CAPABILITIES["auth.compare"],
-            {"url": url, "identity_a": principal, "identity_b": peer},
-            obligation,
-            f"compare {principal} vs {peer} on {url}",
-        )
+        if len(identities) >= 2:
+            return _action(
+                CAPABILITIES["auth.compare"],
+                {"url": url, "identity_a": principal, "identity_b": peer},
+                obligation,
+                f"compare {principal} vs {peer} on {url}",
+            )
+        return None
 
     if prop == "data.exposure":
         url = endpoint_url(graph, subject)

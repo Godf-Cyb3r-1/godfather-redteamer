@@ -18,6 +18,7 @@ from redloop.tools.base import ToolContext
 from redloop.tools.external import build_external_tools
 from redloop.tools.http import build_http_tool
 from redloop.tools.misc import build_misc_tools
+from redloop.tools.sandbox import build_sandbox_tools
 from redloop.tools.registry import ToolRegistry
 from redloop.world import schema
 from redloop.world.graph import GraphStore
@@ -108,7 +109,13 @@ class EffectivenessTests(unittest.TestCase):
             cwd=home,
         )
         registry = ToolRegistry(
-            [build_http_tool(), *build_external_tools(), *build_active_tools(), *build_misc_tools()]
+            [
+                build_http_tool(),
+                *build_external_tools(),
+                *build_active_tools(),
+                *build_misc_tools(),
+                *build_sandbox_tools(),
+            ]
         )
         ctx = ToolContext(
             session=session,
@@ -224,6 +231,40 @@ class EffectivenessTests(unittest.TestCase):
                 "ev_test",
             )
             self.assertIn("objective_candidate", store.stats()["by_kind"])
+
+    def test_id_enumerate_planner_fallback_without_identities(self):
+        from redloop.plan.capabilities import build_action
+
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            graph = GraphStore(home / "graph.db")
+            graph.upsert_node(
+                "endpoint:GET:127.0.0.1:/orders/1/receipt",
+                schema.ENDPOINT,
+                "GET /orders/1/receipt",
+                props={
+                    "host": "127.0.0.1",
+                    "port": self.port,
+                    "method": "GET",
+                    "path": "/orders/1/receipt",
+                    "url": self.base("/orders/1/receipt"),
+                },
+            )
+            config = Config.from_dict({"workspace": tmp}, home=home)
+            obligations = generate_obligations(graph, config)
+            obligation = next(item for item in obligations if item["property"] == "authz.object")
+            obligation["id"] = "obl_test"
+            action = build_action(obligation, graph, config)
+            self.assertIsNotNone(action)
+            self.assertEqual(action.tool, "id_enumerate")
+            self.assertIn("{id}", action.args["url"])
+
+    def test_instabox_unconfigured_is_clear(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ctx, registry = self.context(Path(tmp))
+            result = registry.execute("instabox_shell", {"command": "id"}, ctx)
+            self.assertTrue(result.is_error)
+            self.assertIn("not configured", result.content.lower())
 
     def test_closure_gate_requires_finding_or_force(self):
         with tempfile.TemporaryDirectory() as tmp:

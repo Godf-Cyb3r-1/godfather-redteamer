@@ -9,6 +9,7 @@ The scope gate prevents the harness's HTTP, DNS, port, and TLS tools from touchi
 - `shell` runs with the operator's OS authority. Commands mentioning an in-scope target are denied by default (`--allow-shell-network` overrides), but the shell is still not a network sandbox.
 - MCP servers are separate trusted processes and are not automatically scope-checked.
 - Auth-flow, FSM, protocol, bucket, source-map, and APK tools still honor the scope gate; APK URL downloads re-check redirects, and direct socket/HTTP2 probe paths re-check resolved IPs. They are active probes against a target, not a sandbox.
+- `instabox_shell` runs commands on a remote InstaBox machine. That machine is outside the local scope gate and filesystem sandbox; treat it as an isolated lab host and keep its API key out of the repo.
 - Evidence redaction is best-effort, not a guarantee.
 
 Run RedLoop in a disposable VM or container for untrusted targets, and keep backups.

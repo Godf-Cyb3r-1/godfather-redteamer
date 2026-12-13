@@ -85,6 +85,17 @@ class AutonomousController:
             else:
                 status = "covered"
                 note += " | no differential observed"
+        elif action.tool == "id_enumerate":
+            try:
+                payload = json.loads(content)
+            except json.JSONDecodeError:
+                payload = {}
+            if payload.get("differential") or payload.get("hits"):
+                status = "inconclusive"
+                note += " | ID enumeration produced hits/differentials; validate before reporting"
+            else:
+                status = "covered"
+                note += " | no ID enumeration differential"
         elif action.tool == "state_probe":
             try:
                 payload = json.loads(content)
