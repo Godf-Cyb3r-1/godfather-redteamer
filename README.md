@@ -191,6 +191,8 @@ python3 -m redloop findings show --scope <file> --id <id>
 python3 -m redloop findings stats --scope <file>
 python3 -m redloop findings export --scope <file> --out findings.json
 python3 -m redloop report --scope <file> --out report.md
+python3 -m redloop report --scope <file> --format html --out report.html
+python3 -m redloop report --scope <file> --format latex --out report.tex
 python3 -m redloop graph stats --scope <file>
 python3 -m redloop graph rebuild --scope <file> [--reset]
 python3 -m redloop graph nodes --scope <file> [--type Finding] [--query ...]
@@ -205,6 +207,7 @@ python3 -m redloop coverage gaps --scope <file>
 python3 -m redloop coverage list --scope <file> --status open
 python3 -m redloop coverage analyze --scope <file> --t 2
 python3 -m redloop coverage update --scope <file> --id <obl> --status covered --evidence <ev>
+python3 -m redloop coverage analyze --scope <file> --t 2
 python3 -m redloop context stats --scope <file>
 python3 -m redloop context bundles --scope <file>
 python3 -m redloop context show --scope <file> --id <bundle-id>
@@ -270,7 +273,8 @@ Useful `run` flags:
 | `list_findings` / `get_finding` / `update_finding` / `finding_stats` | findings | Query and update findings |
 | `spawn_subagent` | subagent | Specialist child with a narrower tool set |
 | `skill` / `list_skills` | local | Load a skill's full instructions on demand |
-| `list_obligations` / `next_obligations` / `update_obligation` / `coverage_stats` | coverage | Query and update the coverage frontier |
+| `list_obligations` / `next_obligations` / `update_obligation` / `coverage_stats` / `coverage_audit` | coverage | Query, audit, and update the coverage frontier |
+| `proof_frame` | evidence | Annotated screenshot proof with redaction boxes |
 | `mcp_list_tools` / `mcp_call` | mcp | Reach configured MCP servers, gated by allowlists |
 | `next_actions` / `plan_stats` | local | VOI-ranked planner actions and attempt ledger |
 | `knowledge_recall` / `knowledge_chain` / `knowledge_neighbors` | local | Graphicle source evidence, chain paths, and neighbors |
@@ -504,12 +508,29 @@ Role presets:
 
 | Role | Responsibility |
 |---|---|
-| `lead` | Plans, delegates, records findings, closes the engagement |
-| `recon` | Surface mapping, DNS/TLS, crawl, JS/API discovery |
-| `analyst` | Hypothesis testing, auth matrix, evidence-backed findings |
-| `exploit` | Authorized active proof with minimal impact |
-| `validator` | Independent reproduction and severity check |
-| `reporter` | Report synthesis, no new testing |
+| `lead` | Socratic quality gate: asks what/how/why/how effective, pushes children until evidence and gaps are complete |
+| `recon` | Exhaustive in-scope surface mapping: passive, DNS, transport, web, JS/API, browser, infrastructure |
+| `analyst` | Drives observations to evidence-backed findings and closes every applicable coverage dimension |
+| `exploit` | Authorized red-team exploitation to the strongest demonstrable impact within scope |
+| `validator` | Independent reproduction, annotated proof frames, CVSS, severity, and OWASP mapping |
+| `reporter` | Human-toned HTML/LaTeX report with cover, executive summary, OWASP matrix, and detailed findings |
+
+Every child response must end with `WHAT / HOW / WHY / EVIDENCE / GAPS`. The delegation tool checks those sections, tool use, evidence IDs, and findings; if incomplete, it re-delegates with the exact missing questions. `delegation_qa_rounds` controls how many times.
+
+The validator can turn a screenshot into an annotated proof frame:
+
+```bash
+proof_frame {"image_path": "shot.png", "title": "...", "finding_id": "find_...", "annotations": [...]}
+```
+
+The reporter exports:
+
+```bash
+redloop report --scope <file> --format html  --out report.html
+redloop report --scope <file> --format latex --out report.tex
+```
+
+The HTML/LaTeX output includes a cover page, engagement context, executive summary, severity bar chart, OWASP Top 10 failure matrix, coverage table, detailed findings (CVSS vector + score + severity + OWASP rank, observation, impact, reproduction, PoC, affected component, remediation, references), and an evidence index.
 
 There are **six role presets**. In a normal run there is one lead and at most one child active. `spawn_workers` runs multiple specialist children concurrently, up to `parallel_workers` (default 3), each with its own session, prompt, and restricted tool set.
 
@@ -737,6 +758,7 @@ RedLoop borrows the harness shape, not the code. If you need sandboxed execution
 - [x] Graphicle / skills-picker / tool-enforcer MCP wrappers
 - [x] Dynamic toolchain, browser/proxy profiles, sandboxed shell
 - [x] Parallel specialist workers and planner batch execution
+- [x] Delegation QA, annotated proof frames, HTML/LaTeX reports with OWASP matrix
 - [x] Cross-platform CI (Linux, macOS, Windows)
 - [ ] Chain search over capability gains (A*)
 - [ ] Active exploit capability contracts + state-machine inference

@@ -13,7 +13,7 @@ from .config import Config, load_config
 from .context.store import ContextStore
 from .coverage.analyze import analyze as analyze_coverage
 from .coverage.obligations import ObligationStore
-from .coverage.tools import build_coverage_tools
+from .coverage.tools import build_coverage_audit_tool, build_coverage_tools
 from .evidence import EvidenceStore, build_evidence_tools
 from .exec.scheduler import HealthMonitor, Scheduler
 from .findings import FindingStore, build_finding_tools
@@ -28,6 +28,7 @@ from .policy import AutoApprover, DenyApprover, InteractiveApprover, Policy
 from .prompts import build_system_prompt
 from .redact import redact_args
 from .report import write_report
+from .report_export import export_report
 from .scope import Scope
 from .server import serve
 from .session import Session, default_home, engagement_dir, sessions_root
@@ -39,6 +40,7 @@ from .tools.mcp import build_mcp_tools
 from .tools.misc import build_misc_tools
 from .tools.network import build_network_tools
 from .tools.planning import build_planning_tools
+from .tools.proof import build_proof_tools
 from .tools.registry import ToolRegistry
 from .tools.shell import build_shell_tool
 from .tools.sandbox import build_sandbox_tools
@@ -97,6 +99,9 @@ def _apply_overrides(cfg: Config, args: argparse.Namespace) -> Config:
             raw["allow_install"] = True
             if mode == "auto":
                 raw["autonomy"] = "planner"
+                raw["redteam"] = True
+    if getattr(args, "redteam", False):
+        raw["redteam"] = True
     if getattr(args, "autonomy", None):
         raw["autonomy"] = args.autonomy
     return Config.from_dict(raw, home=cfg.home)
@@ -127,6 +132,7 @@ def _registry(config: Config, eng_dir: Path, with_mcp: bool = True) -> tuple[Too
     specs.extend(build_toolchain_tools())
     specs.extend(build_sandbox_tools())
     specs.extend(build_browser_tools())
+    specs.extend(build_proof_tools())
     specs.extend(build_evidence_tools(EvidenceStore(eng_dir, redact=config.redact_evidence, max_bytes=config.max_evidence_bytes)))
     specs.extend(build_finding_tools(FindingStore(eng_dir)))
     specs.append(build_subagent_tool())
@@ -291,6 +297,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     scheduler = Scheduler(HealthMonitor())
     for spec in build_planning_tools(controller):
         registry.register(spec)
+    registry.register(build_coverage_audit_tool(coverage, graph, cfg))
     coverage.generate_from_graph(graph, scope, cfg)
     mcp_summary = ", ".join(manager.summaries()) if manager else ""
     skills_index = skills.index_text()
@@ -332,6 +339,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     mode = getattr(args, "mode", None) or ("auto" if getattr(args, "autonomous", False) else "engagement")
     print(f"mode       : {mode}")
     print(f"autonomy   : {cfg.autonomy}")
+    print(f"redteam    : {'yes' if cfg.redteam else 'no'}")
     if mode in {"lab", "auto"}:
         print(f"[{mode}] in-scope actions are auto-approved; the scope gate is still enforced.")
     if args.yes and cfg.shell_mode != "deny":
@@ -425,8 +433,9 @@ def cmd_report(args: argparse.Namespace) -> int:
     cfg = load_config(args.config)
     scope = Scope.from_file(args.scope)
     eng_dir = engagement_dir(cfg.home, scope)
-    out = write_report(scope, eng_dir, args.out, title=args.title)
-    print(f"wrote {out}")
+    out = Path(args.out or f"report.{args.format}")
+    path = export_report(scope, eng_dir, out, format=args.format, title=args.title)
+    print(f"wrote {path}")
     return 0
 
 
@@ -777,6 +786,7 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--context-mode", choices=["full", "recent", "dag_rag"])
     run.add_argument("--context-budget", type=int, help="context budget in tokens")
     run.add_argument("--autonomy", choices=["llm", "hybrid", "planner"], help="who chooses the next tool")
+    run.add_argument("--redteam", action="store_true", help="maximum-impact exploitation within scope")
     run.set_defaults(func=cmd_run)
 
     scope = sub.add_parser("scope", help="inspect or check a scope")
@@ -795,9 +805,10 @@ def build_parser() -> argparse.ArgumentParser:
     findings.add_argument("--json", action="store_true")
     findings.set_defaults(func=cmd_findings)
 
-    report = sub.add_parser("report", help="render a Markdown report")
+    report = sub.add_parser("report", help="render a report")
     report.add_argument("--scope", required=True)
-    report.add_argument("--out", default="report.md")
+    report.add_argument("--out")
+    report.add_argument("--format", choices=["md", "html", "latex"], default="md")
     report.add_argument("--title")
     report.set_defaults(func=cmd_report)
 

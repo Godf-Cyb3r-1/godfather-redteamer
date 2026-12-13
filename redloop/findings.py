@@ -29,6 +29,7 @@ CREATE TABLE IF NOT EXISTS findings (
     confidence TEXT NOT NULL,
     cwe TEXT,
     cvss REAL,
+    cvss_vector TEXT,
     description TEXT NOT NULL,
     impact TEXT,
     reproduction TEXT,
@@ -49,6 +50,10 @@ class FindingStore:
         self.db_path = self.dir / "findings.db"
         with self._conn() as conn:
             conn.executescript(SCHEMA)
+            try:
+                conn.execute("ALTER TABLE findings ADD COLUMN cvss_vector TEXT")
+            except sqlite3.OperationalError:
+                pass
 
     @contextmanager
     def _conn(self):
@@ -86,6 +91,7 @@ class FindingStore:
         confidence: str = "medium",
         cwe: str = "",
         cvss: float | None = None,
+        cvss_vector: str = "",
         remediation: str = "",
         references: list[str] | None = None,
         status: str = "hypothesis",
@@ -115,9 +121,9 @@ class FindingStore:
             now = iso_ts()
             conn.execute(
                 "INSERT INTO findings (id, created_at, updated_at, title, severity, status, target, "
-                "confidence, cwe, cvss, description, impact, reproduction, evidence_ids, remediation, "
+                "confidence, cwe, cvss, cvss_vector, description, impact, reproduction, evidence_ids, remediation, "
                 "references_json, session_id, created_by) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (
                     finding_id,
                     now,
@@ -129,6 +135,7 @@ class FindingStore:
                     confidence,
                     cwe,
                     cvss,
+                    cvss_vector,
                     description,
                     impact,
                     reproduction,
@@ -181,6 +188,7 @@ class FindingStore:
             "confidence",
             "cwe",
             "cvss",
+            "cvss_vector",
             "description",
             "impact",
             "reproduction",
@@ -239,6 +247,7 @@ def build_finding_tools(store: FindingStore) -> list[ToolSpec]:
                 confidence=str(args.get("confidence") or "medium"),
                 cwe=str(args.get("cwe") or ""),
                 cvss=float(args["cvss"]) if args.get("cvss") is not None else None,
+                cvss_vector=str(args.get("cvss_vector") or ""),
                 remediation=str(args.get("remediation") or ""),
                 references=list(args.get("references") or []),
                 status=str(args.get("status") or "hypothesis"),
@@ -297,6 +306,7 @@ def build_finding_tools(store: FindingStore) -> list[ToolSpec]:
                     "confidence": {"type": "string", "enum": CONFIDENCES},
                     "cwe": {"type": "string"},
                     "cvss": {"type": "number"},
+                    "cvss_vector": {"type": "string"},
                     "remediation": {"type": "string"},
                     "references": {"type": "array", "items": {"type": "string"}},
                     "status": {"type": "string", "enum": STATUSES},
@@ -341,6 +351,7 @@ def build_finding_tools(store: FindingStore) -> list[ToolSpec]:
                     "confidence": {"type": "string", "enum": CONFIDENCES},
                     "cwe": {"type": "string"},
                     "cvss": {"type": "number"},
+                    "cvss_vector": {"type": "string"},
                     "description": {"type": "string"},
                     "impact": {"type": "string"},
                     "reproduction": {"type": "string"},

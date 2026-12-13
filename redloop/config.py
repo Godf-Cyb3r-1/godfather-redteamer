@@ -39,6 +39,8 @@ DEFAULTS: dict[str, Any] = {
     "planner_auto_finish": True,
     "allow_install": False,
     "parallel_workers": 3,
+    "redteam": False,
+    "delegation_qa_rounds": 2,
     "skills_dirs": ["skills", ".redloop/skills", "~/.config/redloop/skills", "~/.redloop/skills"],
     "env_allow": [
         "PATH", "HOME", "LANG", "LC_ALL", "TERM", "TMPDIR", "SHELL", "USER", "PWD",
@@ -81,6 +83,8 @@ class Config:
     planner_auto_finish: bool
     allow_install: bool
     parallel_workers: int
+    redteam: bool
+    delegation_qa_rounds: int
     skills_dirs: list[str]
     env_allow: list[str]
     mcp_servers: dict[str, Any]
@@ -131,6 +135,8 @@ class Config:
             planner_auto_finish=bool(merged["planner_auto_finish"]),
             allow_install=bool(merged["allow_install"]),
             parallel_workers=int(merged["parallel_workers"]),
+            redteam=bool(merged["redteam"]),
+            delegation_qa_rounds=int(merged["delegation_qa_rounds"]),
             skills_dirs=[str(p) for p in (merged.get("skills_dirs") or [])],
             env_allow=list(merged["env_allow"]),
             mcp_servers=dict(merged.get("mcp_servers") or {}),

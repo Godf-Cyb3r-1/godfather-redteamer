@@ -321,6 +321,27 @@ HTTP evidence is a request/response transcript with headers redacted. The respon
 
 This is context isolation, not just parallelism: a recon child can read a lot and return a compact inventory.
 
+### Delegation QA
+
+Child prompts require a final `WHAT / HOW / WHY / EVIDENCE / GAPS` contract. After the child runs, `tools/subagent.py` checks:
+
+- all five sections are present
+- the summary is substantive
+- at least one tool call occurred
+- evidence IDs, finding IDs, or findings exist
+
+If the check fails, the child is re-run with the exact missing questions, up to `delegation_qa_rounds`. This is the lead's Socratic gate implemented as a tool-level check, not just prompt advice.
+
+`spawn_workers` applies the same QA loop to multiple children concurrently.
+
+### Proof frames
+
+`proof_frame` uses Pillow to add a header, target, finding ID, callouts, and redaction boxes to a screenshot. It writes PNG + HTML and stores the PNG as evidence. Validators attach the evidence ID to the finding; reporters embed the PNG in HTML/LaTeX.
+
+### Report export
+
+`report_export.py` generates HTML and LaTeX from the same finding/evidence/coverage stores. Both formats include a cover page, engagement context, executive summary, severity bar chart, OWASP Top 10 matrix, coverage table, detailed findings with CVSS vector/score/severity/OWASP rank, reproduction, PoC, affected component, remediation, and references. The prose style is human-oriented (short sentences, no agent narration).
+
 ## 10. MCP
 
 `MCPClient` is a minimal stdio JSON-RPC client:

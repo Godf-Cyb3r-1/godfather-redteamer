@@ -14,6 +14,35 @@ from ..roles import ROLE_DESCRIPTIONS, ROLE_TOOL_SETS
 from ..session import Session
 from ..util import json_dumps
 
+QA_LABELS = ("WHAT:", "HOW:", "WHY:", "EVIDENCE:", "GAPS:")
+
+
+def _qa_gaps(summary: str, child: Session, findings: list[dict[str, Any]]) -> list[str]:
+    gaps = []
+    upper = (summary or "").upper()
+    for label in QA_LABELS:
+        if label not in upper:
+            gaps.append(f"missing section {label}")
+    if len(summary or "") < 80:
+        gaps.append("summary is too short to explain the work")
+    if not findings and "EV_" not in upper and "FIND_" not in upper:
+        gaps.append("no evidence IDs, finding IDs, or recorded findings")
+    calls = sum(1 for event in child.events() if event.get("type") == "tool/call")
+    if calls == 0:
+        gaps.append("no tool calls were made")
+    return gaps
+
+
+def _qa_feedback(task: str, gaps: list[str]) -> str:
+    lines = [
+        "DELEGATION QA FAILED. Your previous answer did not satisfy the lead.",
+        f"Original objective: {task}",
+        "Fix these gaps:",
+        *[f"- {gap}" for gap in gaps],
+        "Continue the work with tools. Do not just describe it. End with WHAT/HOW/WHY/EVIDENCE/GAPS.",
+    ]
+    return "\n".join(lines)
+
 
 def build_subagent_tool() -> ToolSpec:
     def spawn(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
@@ -80,12 +109,21 @@ def build_subagent_tool() -> ToolSpec:
             return ToolResult(f"subagent {role} failed: {type(exc).__name__}: {exc}", is_error=True)
 
         findings = [f for f in FindingStore(ctx.engagement_dir).list(limit=500) if f.get("session_id") == child.id]
+        qa_rounds = 0
+        qa_gaps = _qa_gaps(summary, child, findings)
+        while qa_gaps and qa_rounds < max(0, int(ctx.config.delegation_qa_rounds)):
+            qa_rounds += 1
+            summary = loop.run(_qa_feedback(task, qa_gaps), max_turns=max_turns)
+            findings = [f for f in FindingStore(ctx.engagement_dir).list(limit=500) if f.get("session_id") == child.id]
+            qa_gaps = _qa_gaps(summary, child, findings)
         return ToolResult(
             json_dumps(
                 {
                     "role": role,
                     "session_id": child.id,
                     "summary": summary,
+                    "qa_rounds": qa_rounds,
+                    "qa_gaps": qa_gaps,
                     "findings": [
                         {
                             "id": f["id"],
@@ -97,7 +135,7 @@ def build_subagent_tool() -> ToolSpec:
                     ],
                 }
             ),
-            meta={"child_session": child.id, "role": role},
+            meta={"child_session": child.id, "role": role, "qa_rounds": qa_rounds},
         )
 
     return ToolSpec(
@@ -165,10 +203,19 @@ def build_parallel_subagent_tool() -> ToolSpec:
         )
         summary = loop.run(task, max_turns=max_turns)
         findings = [f for f in FindingStore(ctx.engagement_dir).list(limit=500) if f.get("session_id") == child.id]
+        qa_rounds = 0
+        qa_gaps = _qa_gaps(summary, child, findings)
+        while qa_gaps and qa_rounds < max(0, int(ctx.config.delegation_qa_rounds)):
+            qa_rounds += 1
+            summary = loop.run(_qa_feedback(task, qa_gaps), max_turns=max_turns)
+            findings = [f for f in FindingStore(ctx.engagement_dir).list(limit=500) if f.get("session_id") == child.id]
+            qa_gaps = _qa_gaps(summary, child, findings)
         return {
             "role": role,
             "session_id": child.id,
             "summary": summary,
+            "qa_rounds": qa_rounds,
+            "qa_gaps": qa_gaps,
             "findings": [
                 {"id": f["id"], "title": f["title"], "severity": f["severity"], "status": f["status"]}
                 for f in findings

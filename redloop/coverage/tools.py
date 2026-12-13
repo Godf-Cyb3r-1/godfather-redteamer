@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from .obligations import STATUSES, ObligationStore
+from .analyze import analyze
 from ..tools.base import ToolContext, ToolResult, ToolSpec
 from ..util import json_dumps
 
@@ -85,3 +86,20 @@ def build_coverage_tools(store: ObligationStore) -> list[ToolSpec]:
             action="coverage",
         ),
     ]
+
+
+def build_coverage_audit_tool(store: ObligationStore, graph: Any, config: Any) -> ToolSpec:
+    def coverage_audit(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
+        report = analyze(graph, config, store.list(limit=10000), t=int(args.get("t") or 2))
+        return ToolResult(json_dumps(report))
+
+    return ToolSpec(
+        name="coverage_audit",
+        description="Algorithmic pairwise coverage audit over observed principals, tenants, ownership, methods, and content types. Use before finishing.",
+        parameters={
+            "type": "object",
+            "properties": {"t": {"type": "integer"}},
+        },
+        handler=coverage_audit,
+        action="coverage",
+    )
