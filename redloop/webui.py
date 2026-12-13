@@ -507,6 +507,11 @@ def make_handler(home: Path, base_config: Config):
                 if path == "/api/status":
                     self._json(200, manager.status())
                     return
+                if path.startswith("/api/sessions/") and path.endswith("/events"):
+                    session_id = path[len("/api/sessions/") : -len("/events")].strip("/")
+                    session = Session.load(home, session_id)
+                    self._json(200, {"meta": session.meta, "events": list(session.events())})
+                    return
                 if path.startswith("/session/"):
                     session_id = path[len("/session/") :].strip("/")
                     session = Session.load(home, session_id)
