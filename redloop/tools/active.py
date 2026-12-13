@@ -148,6 +148,8 @@ def build_active_tools() -> list[ToolSpec]:
         concurrent = min(max(int(args.get("concurrent") or 2), 1), 8)
         baseline_error, baseline = _fetch(ctx, url, method, body)
         if baseline_error:
+            baseline_error, baseline = _fetch(ctx, url, method, body)
+        if baseline_error:
             return ToolResult(f"baseline failed: {baseline_error}", is_error=True)
 
         def attempt() -> dict[str, Any]:

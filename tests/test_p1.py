@@ -111,10 +111,12 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if self.path.startswith("/state"):
             Handler.state_counter += 1
+            body = json.dumps({"count": Handler.state_counter}).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
             self.end_headers()
-            self.wfile.write(json.dumps({"count": Handler.state_counter}).encode())
+            self.wfile.write(body)
             return
         length = int(self.headers.get("Content-Length") or 0)
         body = self.rfile.read(length).decode("utf-8", "replace")
