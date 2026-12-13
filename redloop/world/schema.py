@@ -18,6 +18,7 @@ OBSERVATION = "Observation"
 EVIDENCE = "Evidence"
 FINDING = "Finding"
 ASSET = "Asset"
+ROLE = "Role"
 
 NODE_TYPES = {
     ENGAGEMENT,
@@ -33,6 +34,7 @@ NODE_TYPES = {
     EVIDENCE,
     FINDING,
     ASSET,
+    ROLE,
 }
 
 # Edge types
@@ -51,6 +53,7 @@ SPAWNED = "SPAWNED"
 PRODUCED = "PRODUCED"
 USED_MCP = "USED_MCP"
 REFERENCES = "REFERENCES"
+REVEALS = "REVEALS"
 
 EDGE_TYPES = {
     COVERS,
@@ -68,4 +71,5 @@ EDGE_TYPES = {
     PRODUCED,
     USED_MCP,
     REFERENCES,
+    REVEALS,
 }

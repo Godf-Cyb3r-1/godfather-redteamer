@@ -277,6 +277,22 @@ When no executable action remains, planner mode calls `finish` with a coverage s
 
 The wrappers require `allow_mcp`, a configured server, and an allowlist entry. They do not bypass policy by opening a new transport; they use the same stdio MCP client and log stream.
 
+## 7.7 Toolchain, browser, proxy, sandbox
+
+`toolchain.py` is an on-demand installer. It detects Termux/Linux/macOS/Windows, checks `shutil.which`, and returns a per-OS command plan. `tool_ensure(install=true)` executes only when `allow_install` is true (`lab`/`auto` modes). The catalog carries a small common baseline, not a full tool dump.
+
+`integrations/browser.py` selects `playwright-headless`, `playwright-headed`, `chrome-devtools-headless`, or `chrome-devtools-headed` from MCP config and calls the appropriate navigate/snapshot tool. `proxy_control` wraps the MITM Studio action API.
+
+`exec/sandbox.py` detects bubblewrap, firejail, or Docker and wraps argv. `sandboxed_shell` fails closed when no backend exists. Network access is retained; filesystem effects are confined.
+
+## 7.8 Agents and parallel execution
+
+Six role presets: `lead`, `recon`, `analyst`, `exploit`, `validator`, `reporter`.
+
+`spawn_subagent` runs one child synchronously. `spawn_workers` runs up to `parallel_workers` children concurrently, each with its own session, prompt, tool subset, and policy. The provider is shared; the graph, coverage, findings, and attempt ledger are engagement-scoped.
+
+Planner batches use `exec/scheduler.py`, not free-form model tool calls. A batch is one synthetic assistant message with multiple tool calls, executed with per-host limits and a circuit breaker, then written back serially so projections stay consistent.
+
 ## 8. Findings and evidence
 
 Findings are SQLite rows, keyed by `id`, deduplicated by `(title, target)` while not fixed. Fields: severity, status, confidence, target, CWE, CVSS, description, impact, reproduction, evidence IDs, remediation, references, session, author.

@@ -62,6 +62,17 @@ class AutonomousController:
             else:
                 status = "covered"
                 note += " | no differential for this identity pair"
+        elif action.tool == "auth_matrix":
+            try:
+                payload = json.loads(content)
+            except json.JSONDecodeError:
+                payload = {}
+            if payload.get("diff_count"):
+                status = "inconclusive"
+                note += f" | {payload.get('diff_count')} differential pair(s); validate before reporting"
+            else:
+                status = "covered"
+                note += " | no differential across identity pairs"
         elif action.tool in {"tls_info", "subdomain_enum", "api_discover", "crawl", "js_analyze", "port_check"}:
             status = "covered"
         else:

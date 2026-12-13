@@ -93,6 +93,7 @@ class ExternalToolTests(unittest.TestCase):
                 "identities": {
                     "admin": {"headers": {"X-Role": "admin"}},
                     "user": {"headers": {"X-Role": "user"}},
+                    "support": {"headers": {"X-Role": "support"}},
                 },
             },
             home=home,
@@ -179,6 +180,19 @@ class ExternalToolTests(unittest.TestCase):
             self.assertTrue(payload["status_diff"])
             self.assertEqual(payload["status_a"], 200)
             self.assertEqual(payload["status_b"], 403)
+
+    def test_auth_matrix_all_roles(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ctx, registry = self.context(Path(tmp))
+            result = registry.execute(
+                "auth_matrix",
+                {"url": f"http://127.0.0.1:{self.port}/admin"},
+                ctx,
+            )
+            self.assertFalse(result.is_error, result.content)
+            payload = json.loads(result.content)
+            self.assertEqual(len(payload["pairs"]), 3)
+            self.assertGreaterEqual(payload["diff_count"], 2)
 
 
 if __name__ == "__main__":

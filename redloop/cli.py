@@ -11,11 +11,13 @@ from typing import Any
 from . import __version__
 from .config import Config, load_config
 from .context.store import ContextStore
+from .coverage.analyze import analyze as analyze_coverage
 from .coverage.obligations import ObligationStore
 from .coverage.tools import build_coverage_tools
 from .evidence import EvidenceStore, build_evidence_tools
 from .exec.scheduler import HealthMonitor, Scheduler
 from .findings import FindingStore, build_finding_tools
+from .integrations.browser import build_browser_tools
 from .integrations.mcp_tools import build_mcp_integration_tools
 from .llm import MockProvider, OpenAICompatProvider
 from .loop import AgentLoop
@@ -39,7 +41,9 @@ from .tools.network import build_network_tools
 from .tools.planning import build_planning_tools
 from .tools.registry import ToolRegistry
 from .tools.shell import build_shell_tool
-from .tools.subagent import build_subagent_tool
+from .tools.sandbox import build_sandbox_tools
+from .tools.subagent import build_parallel_subagent_tool, build_subagent_tool
+from .tools.toolchain import build_toolchain_tools
 from .util import json_dumps, read_json, write_json
 from .world.graph import GraphStore
 from .world.projector import GraphProjector
@@ -78,21 +82,21 @@ def _apply_overrides(cfg: Config, args: argparse.Namespace) -> Config:
         raw["context_mode"] = args.context_mode
     if getattr(args, "context_budget", None):
         raw["context_budget_tokens"] = args.context_budget
-    mode = getattr(args, "mode", None) or ("lab" if getattr(args, "autonomous", False) else None)
+    mode = getattr(args, "mode", None) or ("auto" if getattr(args, "autonomous", False) else None)
     if mode:
         raw["mode"] = mode
         if mode == "recon":
             raw["shell_mode"] = "deny"
             raw["allow_active"] = False
             raw["http_approval"] = "never"
-        elif mode == "lab":
+        elif mode in {"lab", "auto"}:
             raw["shell_mode"] = "allow"
             raw["allow_active"] = True
             raw["allow_mcp"] = True
             raw["http_approval"] = "never"
-            raw["autonomy"] = "planner"
-        elif mode == "recon":
-            raw["autonomy"] = "planner"
+            raw["allow_install"] = True
+            if mode == "auto":
+                raw["autonomy"] = "planner"
     if getattr(args, "autonomy", None):
         raw["autonomy"] = args.autonomy
     return Config.from_dict(raw, home=cfg.home)
@@ -120,9 +124,13 @@ def _registry(config: Config, eng_dir: Path, with_mcp: bool = True) -> tuple[Too
     specs.append(build_http_tool())
     specs.extend(build_network_tools())
     specs.extend(build_external_tools())
+    specs.extend(build_toolchain_tools())
+    specs.extend(build_sandbox_tools())
+    specs.extend(build_browser_tools())
     specs.extend(build_evidence_tools(EvidenceStore(eng_dir, redact=config.redact_evidence, max_bytes=config.max_evidence_bytes)))
     specs.extend(build_finding_tools(FindingStore(eng_dir)))
     specs.append(build_subagent_tool())
+    specs.append(build_parallel_subagent_tool())
     roots = []
     for value in config.skills_dirs:
         path = Path(value).expanduser()
@@ -143,7 +151,11 @@ def _registry(config: Config, eng_dir: Path, with_mcp: bool = True) -> tuple[Too
 
 
 def _approver(args: argparse.Namespace):
-    if getattr(args, "yes", False) or getattr(args, "autonomous", False) or getattr(args, "mode", None) == "lab":
+    if (
+        getattr(args, "yes", False)
+        or getattr(args, "autonomous", False)
+        or getattr(args, "mode", None) in {"lab", "auto"}
+    ):
         return AutoApprover(True)
     if getattr(args, "non_interactive", False):
         return DenyApprover()
@@ -169,6 +181,9 @@ def cmd_init(args: argparse.Namespace) -> int:
                 "http_approval": "writes",
                 "allow_active": False,
                 "allow_mcp": False,
+                "allow_install": False,
+                "autonomy": "llm",
+                "parallel_workers": 3,
                 "mcp_servers": {},
                 "mcp_allowed": {},
                 "identities": {},
@@ -314,11 +329,11 @@ def cmd_run(args: argparse.Namespace) -> int:
     print(f"session    : {session.id}  ({session.dir})")
     print(f"findings   : {eng_dir / 'findings.db'}")
     print(f"coverage   : {coverage.summary()}")
-    mode = getattr(args, "mode", None) or ("lab" if getattr(args, "autonomous", False) else "engagement")
+    mode = getattr(args, "mode", None) or ("auto" if getattr(args, "autonomous", False) else "engagement")
     print(f"mode       : {mode}")
     print(f"autonomy   : {cfg.autonomy}")
-    if mode == "lab":
-        print("[lab] in-scope actions are auto-approved; the scope gate is still enforced.")
+    if mode in {"lab", "auto"}:
+        print(f"[{mode}] in-scope actions are auto-approved; the scope gate is still enforced.")
     if args.yes and cfg.shell_mode != "deny":
         print("[warning] --yes auto-approves shell; shell can reach the network outside the scope gate.")
     if cfg.allow_mcp:
@@ -608,6 +623,12 @@ def cmd_coverage(args: argparse.Namespace) -> int:
         print(store.summary())
         return 0
 
+    if args.action == "analyze":
+        graph = GraphStore(eng_dir / "graph.db")
+        result = analyze_coverage(graph, cfg, store.list(limit=10000), t=args.t)
+        print(json_dumps(result, indent=2))
+        return 0
+
     if args.action == "list":
         rows = store.list(status=args.status, prop=args.property, limit=args.limit)
         if args.json:
@@ -751,8 +772,8 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--mcp-config")
     run.add_argument("--shell-mode", choices=["deny", "ask", "allow"])
     run.add_argument("--skills-dir", action="append", help="additional skill directory (repeatable)")
-    run.add_argument("--mode", choices=["recon", "engagement", "lab"], help="operating preset")
-    run.add_argument("--autonomous", action="store_true", help="alias for --mode lab: auto-approve in-scope work")
+    run.add_argument("--mode", choices=["recon", "engagement", "lab", "auto"], help="environment/permission preset")
+    run.add_argument("--autonomous", action="store_true", help="alias for --mode auto")
     run.add_argument("--context-mode", choices=["full", "recent", "dag_rag"])
     run.add_argument("--context-budget", type=int, help="context budget in tokens")
     run.add_argument("--autonomy", choices=["llm", "hybrid", "planner"], help="who chooses the next tool")
@@ -802,8 +823,9 @@ def build_parser() -> argparse.ArgumentParser:
     graph.set_defaults(func=cmd_graph)
 
     coverage = sub.add_parser("coverage", help="inspect or generate coverage obligations")
-    coverage.add_argument("action", choices=["generate", "stats", "summary", "list", "gaps", "show", "update"])
+    coverage.add_argument("action", choices=["generate", "stats", "summary", "list", "gaps", "show", "update", "analyze"])
     coverage.add_argument("--scope", required=True)
+    coverage.add_argument("--t", type=int, default=2, help="t-wise combination size")
     coverage.add_argument("--status", choices=["open", "running", "covered", "blocked", "inconclusive", "na"])
     coverage.add_argument("--property")
     coverage.add_argument("--id")

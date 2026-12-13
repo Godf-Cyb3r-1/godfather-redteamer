@@ -23,6 +23,8 @@ def make_config(home: Path) -> Config:
             "workspace": str(home),
             "identities": {
                 "admin": {"headers": {"X-Role": "admin"}, "tenant": "tenant_a", "role": "admin"},
+                "billing": {"headers": {"X-Role": "billing"}, "tenant": "tenant_b", "role": "billing"},
+                "support": {"headers": {"X-Role": "support"}, "tenant": "tenant_c", "role": "support"},
                 "user": {"headers": {"X-Role": "user"}, "tenant": "tenant_b", "role": "user"},
             },
         },
@@ -72,6 +74,28 @@ class PlannerTests(unittest.TestCase):
             plan = Planner().plan([obligation("authz.object", "o1"), obligation("authz.field", "o2")], graph, config, None)
             self.assertEqual(len(plan.actions), 1)
             self.assertEqual(len(plan.actions[0].obligation_ids), 2)
+
+    def test_consolidate_three_role_pairs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            graph = make_graph(home / "graph.db")
+            config = make_config(home)
+            obligations = []
+            for idx, (left, right) in enumerate([("admin", "billing"), ("admin", "support"), ("billing", "support")]):
+                obligations.append(
+                    {
+                        "id": f"o{idx}",
+                        "property": "authz.object",
+                        "subject": "endpoint:GET:example.com:/admin",
+                        "context": {"principal": left, "peer": right},
+                        "priority": 9,
+                        "status": "open",
+                    }
+                )
+            plan = Planner().plan(obligations, graph, config, None)
+            self.assertEqual(len(plan.actions), 1)
+            self.assertEqual(plan.actions[0].tool, "auth_matrix")
+            self.assertEqual(len(plan.actions[0].obligation_ids), 3)
 
     def test_rank_prefers_cross_tenant(self):
         with tempfile.TemporaryDirectory() as tmp:

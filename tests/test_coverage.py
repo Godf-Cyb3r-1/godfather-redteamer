@@ -3,6 +3,8 @@ import unittest
 from pathlib import Path
 
 from redloop.coverage.obligations import ObligationStore, generate_obligations
+from redloop.coverage.analyze import analyze
+from redloop.config import Config
 from redloop.world import schema
 from redloop.world.graph import GraphStore
 
@@ -74,6 +76,39 @@ class CoverageTests(unittest.TestCase):
             store.generate_from_graph(graph)
             self.assertIn("Open obligations", store.summary())
             self.assertIn("authz.object", store.summary())
+
+    def test_algorithmic_pairwise_analysis(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            graph = make_graph(home / "graph.db")
+            config = Config.from_dict(
+                {
+                    "identities": {
+                        "admin": {"tenant": "tenant_a", "role": "admin"},
+                        "billing": {"tenant": "tenant_b", "role": "billing"},
+                        "support": {"tenant": "tenant_c", "role": "support"},
+                    }
+                },
+                home=home,
+            )
+            covered = {
+                "id": "c1",
+                "property": "authz.object",
+                "subject": "endpoint:GET:example.com:/admin/users",
+                "status": "covered",
+                "context": {
+                    "principal": "admin",
+                    "tenant": "tenant_a",
+                    "ownership": "other",
+                    "method": "GET",
+                    "content_type": "query",
+                },
+            }
+            result = analyze(graph, config, [covered], t=2)
+            self.assertGreater(result["requirements"], 0)
+            self.assertGreater(result["covered"], 0)
+            self.assertGreater(result["gaps"], 0)
+            self.assertTrue(result["by_dimension"])
 
 
 if __name__ == "__main__":

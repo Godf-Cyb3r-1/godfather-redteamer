@@ -28,6 +28,10 @@ CAPABILITIES: dict[str, Capability] = {
         "auth.compare", "auth_compare", ("authz.object", "authz.field", "authz.function", "tenant.isolation"), 2.0, 0.1,
         "same endpoint as two identities; diff status, length, and JSON keys",
     ),
+    "auth.matrix": Capability(
+        "auth.matrix", "auth_matrix", ("authz.object", "authz.field", "authz.function", "tenant.isolation"), 4.0, 0.15,
+        "all configured identity pairs on one endpoint; return the authorization matrix",
+    ),
     "http.read": Capability(
         "http.read", "http_request", ("data.exposure", "cache.deception"), 1.0, 0.1,
         "read the endpoint with the selected identity and capture the response",

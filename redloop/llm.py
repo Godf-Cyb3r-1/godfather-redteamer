@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import random
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -180,8 +181,13 @@ class MockProvider:
             script = script.get("responses") or []
         self.script = list(script)
         self.index = 0
+        self._lock = threading.Lock()
 
     def complete(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None = None) -> LLMResponse:
+        with self._lock:
+            return self._complete(messages, tools)
+
+    def _complete(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None = None) -> LLMResponse:
         if self.index >= len(self.script):
             return LLMResponse(content="Mock script exhausted.", finish_reason="stop", model="mock")
         item = self.script[self.index]

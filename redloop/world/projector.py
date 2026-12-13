@@ -271,6 +271,35 @@ class GraphProjector:
                 continue
             lnode = self._host(lhost, prov)
             self.graph.upsert_edge(endpoint, lnode, schema.REFERENCES, props={"url": link}, provenance=prov)
+        self._roles(endpoint, str(data.get("body_preview") or ""), prov)
+
+    def _roles(self, endpoint: str, text: str, prov: list[str]) -> None:
+        try:
+            parsed = json.loads(text)
+        except (json.JSONDecodeError, TypeError):
+            return
+        values: set[str] = set()
+
+        def walk(value: Any, depth: int = 0) -> None:
+            if depth > 8 or len(values) >= 20:
+                return
+            if isinstance(value, dict):
+                for key, item in value.items():
+                    if str(key).lower() in {"role", "roles", "permissions", "scopes"}:
+                        if isinstance(item, str):
+                            values.add(item[:64])
+                        elif isinstance(item, list):
+                            values.update(str(entry)[:64] for entry in item if isinstance(entry, (str, int)))
+                    walk(item, depth + 1)
+            elif isinstance(value, list):
+                for item in value[:20]:
+                    walk(item, depth + 1)
+
+        walk(parsed)
+        for value in sorted(values):
+            role_node = f"role:{value.lower()}"
+            self.graph.upsert_node(role_node, schema.ROLE, value, props={"source": "response"}, provenance=prov)
+            self.graph.upsert_edge(endpoint, role_node, schema.REVEALS, provenance=prov)
 
     def _extract_links(self, text: str, base_url: str) -> list[str]:
         if not text:

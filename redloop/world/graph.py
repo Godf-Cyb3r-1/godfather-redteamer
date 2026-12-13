@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
+import threading
 import time
 from contextlib import contextmanager
 from pathlib import Path
@@ -69,6 +70,7 @@ class GraphStore:
     def __init__(self, path: str | Path):
         self.db_path = Path(path)
         ensure_dir(self.db_path.parent)
+        self._lock = threading.RLock()
         self._init()
 
     @contextmanager
@@ -97,6 +99,18 @@ class GraphStore:
         self._init()
 
     def upsert_node(
+        self,
+        node_id: str,
+        node_type: str,
+        key: str,
+        props: dict[str, Any] | None = None,
+        confidence: float = 1.0,
+        provenance: Iterable[str] = (),
+    ) -> None:
+        with self._lock:
+            self._upsert_node(node_id, node_type, key, props, confidence, provenance)
+
+    def _upsert_node(
         self,
         node_id: str,
         node_type: str,
@@ -142,6 +156,18 @@ class GraphStore:
             )
 
     def upsert_edge(
+        self,
+        src: str,
+        dst: str,
+        edge_type: str,
+        props: dict[str, Any] | None = None,
+        confidence: float = 1.0,
+        provenance: Iterable[str] = (),
+    ) -> None:
+        with self._lock:
+            self._upsert_edge(src, dst, edge_type, props, confidence, provenance)
+
+    def _upsert_edge(
         self,
         src: str,
         dst: str,

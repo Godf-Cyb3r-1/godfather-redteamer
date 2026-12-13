@@ -9,6 +9,8 @@ normal policy path.
 from __future__ import annotations
 
 import hashlib
+from concurrent.futures import ThreadPoolExecutor
+import itertools
 import json
 import os
 import re
@@ -269,6 +271,63 @@ def build_external_tools() -> list[ToolSpec]:
             )
         )
 
+    def auth_matrix(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
+        url = str(args.get("url") or "").strip()
+        if not url:
+            return ToolResult("url is required", is_error=True)
+        configured = list((ctx.config.identities or {}).keys())
+        identities = [str(item) for item in (args.get("identities") or configured)]
+        identities = [item for item in identities if item in configured]
+        if len(identities) < 2:
+            return ToolResult("at least two configured identities are required", is_error=True)
+        max_pairs = min(max(int(args.get("max_pairs") or 12), 1), 30)
+        pairs = list(itertools.combinations(identities, 2))[:max_pairs]
+        results = []
+
+        def run_pair(pair: tuple[str, str]) -> dict[str, Any]:
+            left, right = pair
+            result_left, data_left = _fetch(ctx, url, _identity_headers(ctx, left))
+            result_right, data_right = _fetch(ctx, url, _identity_headers(ctx, right))
+            if result_left.is_error or result_right.is_error:
+                return {"identity_a": left, "identity_b": right, "error": True}
+            _project(ctx, url, result_left)
+            _project(ctx, url, result_right)
+            body_left = str(data_left.get("body_preview") or "")
+            body_right = str(data_right.get("body_preview") or "")
+            keys_left = _json_keys(body_left)
+            keys_right = _json_keys(body_right)
+            diff = (
+                data_left.get("status") != data_right.get("status")
+                or len(body_left) != len(body_right)
+                or bool(keys_left - keys_right)
+                or bool(keys_right - keys_left)
+            )
+            return {
+                "identity_a": left,
+                "identity_b": right,
+                "status_a": data_left.get("status"),
+                "status_b": data_right.get("status"),
+                "length_delta": len(body_left) - len(body_right),
+                "keys_only_a": sorted(keys_left - keys_right),
+                "keys_only_b": sorted(keys_right - keys_left),
+                "diff": diff,
+                "evidence_a": data_left.get("evidence_id"),
+                "evidence_b": data_right.get("evidence_id"),
+            }
+
+        with ThreadPoolExecutor(max_workers=min(4, len(pairs))) as pool:
+            results = list(pool.map(run_pair, pairs))
+        return ToolResult(
+            json_dumps(
+                {
+                    "url": url,
+                    "identities": identities,
+                    "pairs": results,
+                    "diff_count": sum(1 for item in results if item.get("diff")),
+                }
+            )
+        )
+
     def subdomain_enum(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
         domain = str(args.get("domain") or "").strip().lower().rstrip(".")
         if not domain:
@@ -365,6 +424,21 @@ def build_external_tools() -> list[ToolSpec]:
                 "required": ["url", "identity_a", "identity_b"],
             },
             handler=auth_compare,
+            action="recon",
+        ),
+        ToolSpec(
+            name="auth_matrix",
+            description="Test all configured identity pairs on one in-scope URL and return the authorization differential matrix.",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "url": {"type": "string"},
+                    "identities": {"type": "array", "items": {"type": "string"}},
+                    "max_pairs": {"type": "integer"},
+                },
+                "required": ["url"],
+            },
+            handler=auth_matrix,
             action="recon",
         ),
         ToolSpec(

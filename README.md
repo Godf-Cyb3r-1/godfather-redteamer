@@ -92,9 +92,9 @@ The API key is read from `REDLOOP_API_KEY` (configurable via `api_key_env`) or `
 |---|---|
 | `--mode recon` | Read-only: shell disabled, active methods disabled |
 | `--mode engagement` | Default: shell asks, writes need `--allow-active` |
-| `--mode lab` / `--autonomous` | In-scope actions auto-approved, active testing, shell, MCP enabled |
+| `--mode lab` / `--mode auto` | `lab` is full environment permissions; `auto` adds planner autonomy + auto-finish |
 
-`lab` mode is for owned labs or disposable environments. The scope gate is still enforced; it does not auto-approve out-of-scope targets.
+`lab` and `auto` are for owned labs or disposable environments. The scope gate is still enforced; it does not auto-approve out-of-scope targets. `lab` leaves autonomy configurable; `auto` selects planner + auto-finish.
 
 The `--provider mock` path exists only for deterministic tests and offline smoke runs. The real path is the same loop with an OpenAI-compatible provider, real tools, real MCP servers, and the real graph.
 
@@ -161,7 +161,7 @@ Authenticated comparisons use identity profiles in `redloop.json`. Secrets are r
 ```
 
 ```bash
-python3 -m redloop run --mode lab --scope scopes/external.example.json \
+python3 -m redloop run --mode auto --scope scopes/external.example.json \
   --task "Enumerate the external surface, crawl the app, and diff tenant A vs tenant B on the invoice endpoints"
 ```
 
@@ -203,6 +203,7 @@ python3 -m redloop coverage generate --scope <file>
 python3 -m redloop coverage summary --scope <file>
 python3 -m redloop coverage gaps --scope <file>
 python3 -m redloop coverage list --scope <file> --status open
+python3 -m redloop coverage analyze --scope <file> --t 2
 python3 -m redloop coverage update --scope <file> --id <obl> --status covered --evidence <ev>
 python3 -m redloop context stats --scope <file>
 python3 -m redloop context bundles --scope <file>
@@ -232,11 +233,10 @@ Useful `run` flags:
 | `--mcp-config <file>` | Load MCP servers from a JSON file |
 | `--resume <session-id>` | Continue a durable session |
 | `--max-turns <n>` | Step budget |
-| `--mode recon\|engagement\|lab` | `recon` read-only; `engagement` approvals; `lab` auto-approve in-scope work |
-| `--autonomous` | Alias for `--mode lab` |
+| `--mode recon\|engagement\|lab\|auto` | `recon` read-only; `engagement` approvals; `lab` full permissions; `auto` = lab + planner |
 | `--context-mode full\|recent\|dag_rag` | Context compilation strategy |
 | `--context-budget <tokens>` | Per-step context budget |
-| `--autonomy llm\|hybrid\|planner` | Who chooses the next tool; `lab` defaults to `planner` |
+| `--autonomy llm\|hybrid\|planner` | Who chooses the next tool; `auto` defaults to `planner`, `lab` respects config |
 
 `--yes` is convenient in a disposable lab. It is a bad default on a production engagement.
 
@@ -258,6 +258,11 @@ Useful `run` flags:
 | `js_analyze` | recon | Extract API paths, URLs, and parameter names from JavaScript |
 | `api_discover` | recon | Probe OpenAPI, GraphQL, actuator, and versioned API paths |
 | `auth_compare` | recon | Same request as two configured identities; diff status/length/JSON keys |
+| `auth_matrix` | recon | All configured identity pairs on one URL; authorization matrix |
+| `spawn_workers` | subagent | Run up to `parallel_workers` specialist children concurrently |
+| `tool_status` / `tool_plan` / `tool_ensure` | local/shell | Detect, plan, and dynamically install CLI tools |
+| `sandbox_backends` / `sandboxed_shell` | local/shell | Bubblewrap/firejail/Docker execution |
+| `browser_open` / `browser_action` / `proxy_control` | recon | Playwright/Chrome DevTools + MITM Studio |
 | `shell` | shell | Local shell command; approval by default |
 | `capture_evidence` | evidence | Text/HTTP/file capture with SHA-256 and redaction |
 | `list_evidence` / `read_evidence` | evidence | Inspect the evidence store |
@@ -364,6 +369,22 @@ python3 -m redloop coverage update --scope scopes/example.scope.json \
 
 Statuses: `open`, `running`, `covered`, `blocked`, `inconclusive`, `na`. The model can call `next_obligations` to pick the highest-value test and `update_obligation` to record the outcome.
 
+### Algorithmic gap analysis
+
+Property obligations are one view. `coverage analyze` builds **pairwise (t-wise) requirements** over the observed surface:
+
+```text
+principal × tenant × ownership × method × content_type
+```
+
+It diffs those requirements against obligations whose status is `covered`/`na`, reports per-dimension ratios, and lists uncovered tuples and endpoints with no observation. This is set arithmetic over observed dimensions, not an agent guess and not the property checklist.
+
+```bash
+python3 -m redloop coverage analyze --scope <file> --t 2
+```
+
+The output includes `requirements`, `covered`, `gaps`, `coverage_ratio`, `by_dimension`, `gap_items`, and `surface_gaps`.
+
 ---
 
 ## Context management: DAG + RAG
@@ -398,7 +419,7 @@ python3 -m redloop context show --scope <file> --id <bundle-id>
 
 ## Autonomous planner (Phase 3)
 
-`--autonomy planner` (default in `--mode lab`) runs the coverage loop without asking the LLM to pick obvious tools:
+`--autonomy planner` (default in `--mode auto`) runs the coverage loop without asking the LLM to pick obvious tools:
 
 ```text
 coverage gaps
@@ -421,7 +442,7 @@ Capability contracts currently cover:
 Properties that need identity semantics, payloads, state transitions, or business context are marked **deferred** and handed to the LLM; `--autonomy hybrid` puts the planner suggestions in the prompt, `--autonomy llm` disables planning.
 
 ```bash
-python3 -m redloop run --mode lab --autonomy planner ...
+python3 -m redloop run --mode auto --autonomy planner ...
 python3 -m redloop plan next --scope <file>
 python3 -m redloop plan stats --scope <file>
 python3 -m redloop plan attempts --scope <file>
@@ -438,6 +459,69 @@ When MCP is enabled, the planner/agent gets wrappers around the local servers:
 - `tools_recommend`, `tools_check` → **tool-enforcer** external tool mapping and installation checks
 
 These are allowlisted through `mcp_allowed`; the wrappers never bypass it.
+
+---
+
+## Toolchain, browser, proxy, and sandbox
+
+External tools are installed **on demand**, not all upfront:
+
+```bash
+python3 -m redloop run --mode auto ...
+# agent can call:
+tool_status
+tool_plan {"name": "nmap"}
+tool_ensure {"name": "nmap", "install": true}
+```
+
+`tool_ensure` executes the OS-specific plan only when `allow_install` is true (`lab`/`auto` modes). The catalog covers common tools (`curl`, `git`, `jq`, `rg`, `nmap`), web tools (`ffuf`, `nuclei`, `mitmproxy`, `playwright`), recon binaries, and sandbox backends (`bwrap`, `firejail`, `docker`). Plans are per-OS: Termux `pkg`, Debian `apt`, macOS `brew`, Windows `winget`, Go/Python installers.
+
+Browser and proxy tools use the local MCP servers:
+
+```bash
+browser_open {"url": "...", "engine": "playwright", "mode": "headless"}
+browser_action {"tool": "browser_snapshot", "engine": "playwright", "mode": "headless"}
+browser_open {"url": "...", "engine": "chrome-devtools", "mode": "headed"}
+proxy_control {"action": "status"}
+```
+
+`mcp.local.json` ships headless/headed profiles for Playwright and Chrome DevTools (`playwright-headless`, `playwright-headed`, `chrome-devtools-headless`, `chrome-devtools-headed`). On a laptop, enable the headed profile; on Termux, keep headless.
+
+Sandboxed command execution:
+
+```bash
+sandbox_backends
+sandboxed_shell {"command": "nmap -sV 10.0.0.5", "backend": "bwrap"}
+```
+
+If no sandbox backend exists, `sandboxed_shell` refuses rather than silently running unconfined.
+
+---
+
+## Agents and parallel work
+
+Role presets:
+
+| Role | Responsibility |
+|---|---|
+| `lead` | Plans, delegates, records findings, closes the engagement |
+| `recon` | Surface mapping, DNS/TLS, crawl, JS/API discovery |
+| `analyst` | Hypothesis testing, auth matrix, evidence-backed findings |
+| `exploit` | Authorized active proof with minimal impact |
+| `validator` | Independent reproduction and severity check |
+| `reporter` | Report synthesis, no new testing |
+
+There are **six role presets**. In a normal run there is one lead and at most one child active. `spawn_workers` runs multiple specialist children concurrently, up to `parallel_workers` (default 3), each with its own session, prompt, and restricted tool set.
+
+Parallel tool calls are handled by the planner's batch scheduler, not by letting the LLM fire unordered calls:
+
+- VOI-ranked batch, max `planner_batch` actions
+- per-host concurrency limit from the health monitor
+- circuit breaker on repeated failures
+- one synthetic assistant message with multiple `tool_calls`
+- results serialized into the event log, graph, coverage, and attempt ledger
+
+The planner is a deterministic controller, not another LLM agent. It decides *what to execute*; the LLM handles deferred properties and narrative reasoning.
 
 ---
 
@@ -651,6 +735,8 @@ RedLoop borrows the harness shape, not the code. If you need sandboxed execution
 - [x] External recon: crawl, JS extraction, API discovery, auth diff
 - [x] Identity-aware coverage lattice, VOI planner, health-aware scheduler
 - [x] Graphicle / skills-picker / tool-enforcer MCP wrappers
+- [x] Dynamic toolchain, browser/proxy profiles, sandboxed shell
+- [x] Parallel specialist workers and planner batch execution
 - [x] Cross-platform CI (Linux, macOS, Windows)
 - [ ] Chain search over capability gains (A*)
 - [ ] Active exploit capability contracts + state-machine inference
@@ -690,8 +776,9 @@ redloop/
     coverage/         # obligations, generator, coverage tools
     context/          # BM25 retrieval, context DAG, compiler
     plan/             # capabilities, VOI, planner, controller
-    exec/             # health-aware parallel scheduler
-    integrations/     # graphicle, skills-picker, tool-enforcer wrappers
+    exec/             # health-aware scheduler, sandbox
+    integrations/     # graphicle, skills-picker, tool-enforcer, browser/proxy
+    toolchain.py      # dynamic CLI tool detection and install plans
     tools/            # tool specs and handlers
   skills/             # built-in skill library
   tests/

@@ -37,6 +37,8 @@ DEFAULTS: dict[str, Any] = {
     "autonomy": "llm",              # llm | hybrid | planner
     "planner_batch": 4,
     "planner_auto_finish": True,
+    "allow_install": False,
+    "parallel_workers": 3,
     "skills_dirs": ["skills", ".redloop/skills", "~/.config/redloop/skills", "~/.redloop/skills"],
     "env_allow": [
         "PATH", "HOME", "LANG", "LC_ALL", "TERM", "TMPDIR", "SHELL", "USER", "PWD",
@@ -77,6 +79,8 @@ class Config:
     autonomy: str
     planner_batch: int
     planner_auto_finish: bool
+    allow_install: bool
+    parallel_workers: int
     skills_dirs: list[str]
     env_allow: list[str]
     mcp_servers: dict[str, Any]
@@ -125,6 +129,8 @@ class Config:
             autonomy=str(merged["autonomy"]),
             planner_batch=int(merged["planner_batch"]),
             planner_auto_finish=bool(merged["planner_auto_finish"]),
+            allow_install=bool(merged["allow_install"]),
+            parallel_workers=int(merged["parallel_workers"]),
             skills_dirs=[str(p) for p in (merged.get("skills_dirs") or [])],
             env_allow=list(merged["env_allow"]),
             mcp_servers=dict(merged.get("mcp_servers") or {}),

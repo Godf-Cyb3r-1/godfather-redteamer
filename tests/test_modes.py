@@ -33,13 +33,21 @@ class ModeTests(unittest.TestCase):
         self.assertTrue(cfg.allow_active)
         self.assertTrue(cfg.allow_mcp)
         self.assertEqual(cfg.http_approval, "never")
-        self.assertEqual(cfg.autonomy, "planner")
+        self.assertEqual(cfg.autonomy, "llm")
         self.assertIsInstance(_approver(self.args(mode="lab")), AutoApprover)
+
+    def test_auto_mode(self):
+        cfg = _apply_overrides(Config.from_dict({}), self.args(mode="auto"))
+        self.assertEqual(cfg.shell_mode, "allow")
+        self.assertTrue(cfg.allow_active)
+        self.assertEqual(cfg.autonomy, "planner")
+        self.assertIsInstance(_approver(self.args(mode="auto")), AutoApprover)
 
     def test_autonomous_alias(self):
         cfg = _apply_overrides(Config.from_dict({}), self.args(autonomous=True))
         self.assertEqual(cfg.shell_mode, "allow")
         self.assertTrue(cfg.allow_active)
+        self.assertEqual(cfg.autonomy, "planner")
         self.assertIsInstance(_approver(self.args(autonomous=True)), AutoApprover)
 
     def test_recon_mode(self):

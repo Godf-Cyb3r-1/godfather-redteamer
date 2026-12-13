@@ -34,7 +34,7 @@
     "mitm-studio": {
       "type": "local",
       "command": ["/data/data/com.termux/files/home/bin/mitm-studio-mcp"],
-      "enabled": false
+      "enabled": true
     },
     "instabox-pool": {
       "type": "local",
@@ -55,6 +55,26 @@
       "type": "local",
       "command": ["/data/data/com.termux/files/home/mcp-browsers/bin/chrome-devtools-mcp"],
       "enabled": false
+    },
+    "playwright-headless": {
+      "type": "local",
+      "command": ["/data/data/com.termux/files/home/mcp-browsers/bin/playwright-mcp", "--headless"],
+      "enabled": true
+    },
+    "playwright-headed": {
+      "type": "local",
+      "command": ["/data/data/com.termux/files/home/mcp-browsers/bin/playwright-mcp"],
+      "enabled": false
+    },
+    "chrome-devtools-headless": {
+      "type": "local",
+      "command": ["/data/data/com.termux/files/home/mcp-browsers/bin/chrome-devtools-mcp", "--headless", "--isolated"],
+      "enabled": true
+    },
+    "chrome-devtools-headed": {
+      "type": "local",
+      "command": ["/data/data/com.termux/files/home/mcp-browsers/bin/chrome-devtools-mcp", "--isolated"],
+      "enabled": false
     }
   },
   "mcp_allowed": {
@@ -62,6 +82,11 @@
     "payload-gen-helper": ["*"],
     "skills-picker": ["*"],
     "tool-enforcer": ["*"],
-    "graphicle": ["*"]
+    "graphicle": ["*"],
+    "mitm-studio": ["*"],
+    "playwright-headless": ["*"],
+    "playwright-headed": ["*"],
+    "chrome-devtools-headless": ["*"],
+    "chrome-devtools-headed": ["*"]
   }
 }
