@@ -264,6 +264,12 @@ HIGH_VALUE_PATH_HINTS = (
     "token",
     "reset",
     "webhook",
+    "order",
+    "receipt",
+    "transaction",
+    "profile",
+    "dashboard",
+    "password",
 )
 
 

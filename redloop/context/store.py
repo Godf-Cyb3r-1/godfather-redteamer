@@ -90,7 +90,7 @@ class ContextStore:
             existing = conn.execute("SELECT id FROM context_nodes WHERE id = ?", (node_id,)).fetchone()
             if not existing:
                 conn.execute(
-                    "INSERT INTO context_nodes(id, kind, text, tokens, salience, confidence, parents, "
+                    "INSERT OR IGNORE INTO context_nodes(id, kind, text, tokens, salience, confidence, parents, "
                     "metadata, created_at, expires_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
                     (
                         node_id,
@@ -122,7 +122,7 @@ class ContextStore:
             existing = conn.execute("SELECT id FROM context_nodes WHERE id = ?", (node_id,)).fetchone()
             if not existing:
                 conn.execute(
-                    "INSERT INTO context_nodes(id, kind, text, tokens, salience, confidence, parents, "
+                    "INSERT OR IGNORE INTO context_nodes(id, kind, text, tokens, salience, confidence, parents, "
                     "metadata, created_at, expires_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
                     (
                         node_id,

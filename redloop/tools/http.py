@@ -9,7 +9,7 @@ import socket
 import ssl
 import time
 from typing import Any
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import urlencode, urljoin, urlsplit
 
 from .base import ToolContext, ToolResult, ToolSpec
 from ..evidence import EvidenceStore
@@ -73,9 +73,16 @@ def build_http_tool() -> ToolSpec:
         headers = {str(k): str(v) for k, v in (args.get("headers") or {}).items()}
         headers = {k: v for k, v in headers.items() if k.lower() != "content-length"}
         body = args.get("body")
-        if isinstance(body, (dict, list)):
-            body_bytes = json.dumps(body, ensure_ascii=False).encode("utf-8")
-            headers.setdefault("Content-Type", "application/json")
+        body_format = str(args.get("body_format") or "").lower()
+        if body_format == "form" and isinstance(body, dict):
+            body_bytes = urlencode({str(k): str(v) for k, v in body.items()}).encode("utf-8")
+            headers["Content-Type"] = "application/x-www-form-urlencoded"
+        elif isinstance(body, (dict, list)):
+            if "application/x-www-form-urlencoded" in headers.get("Content-Type", "").lower() and isinstance(body, dict):
+                body_bytes = urlencode({str(k): str(v) for k, v in body.items()}).encode("utf-8")
+            else:
+                body_bytes = json.dumps(body, ensure_ascii=False).encode("utf-8")
+                headers.setdefault("Content-Type", "application/json")
         elif body is not None:
             body_bytes = str(body).encode("utf-8")
         else:
@@ -235,6 +242,7 @@ def build_http_tool() -> ToolSpec:
                 "url": {"type": "string"},
                 "headers": {"type": "object"},
                 "body": {},
+                "body_format": {"type": "string", "enum": ["json", "form"]},
                 "timeout": {"type": "number"},
                 "follow_redirects": {"type": "boolean"},
                 "verify_tls": {"type": "boolean"},

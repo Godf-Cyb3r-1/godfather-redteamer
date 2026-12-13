@@ -16,12 +16,14 @@ DEFAULTS: dict[str, Any] = {
     "base_url": "https://api.deepseek.com/v1",
     "api_key_env": "REDLOOP_API_KEY",
     "api_key_file": "",
+    "extra_headers": {},
     "temperature": 0.2,
     "max_tokens": 4096,
     "max_turns": 20,
     "shell_mode": "ask",          # deny | ask | allow
     "http_approval": "writes",    # never | writes | always
     "allow_active": False,        # permit POST/PUT/PATCH/DELETE within scope
+    "allow_shell_network": False,  # allow shell commands that mention in-scope targets
     "allow_mcp": False,
     "redact_evidence": True,
     "max_evidence_bytes": 8_000_000,
@@ -68,12 +70,14 @@ class Config:
     base_url: str
     api_key_env: str
     api_key_file: str
+    extra_headers: dict[str, str]
     temperature: float
     max_tokens: int
     max_turns: int
     shell_mode: str
     http_approval: str
     allow_active: bool
+    allow_shell_network: bool
     allow_mcp: bool
     redact_evidence: bool
     max_evidence_bytes: int
@@ -128,12 +132,19 @@ class Config:
             base_url=str(merged["base_url"]).rstrip("/"),
             api_key_env=str(merged["api_key_env"]),
             api_key_file=str(merged.get("api_key_file") or ""),
+            extra_headers={
+                str(k): os.path.expandvars(str(v))
+                for k, v in (merged.get("extra_headers") or {}).items()
+            }
+            if isinstance(merged.get("extra_headers"), dict)
+            else {},
             temperature=float(merged["temperature"]),
             max_tokens=int(merged["max_tokens"]),
             max_turns=int(merged["max_turns"]),
             shell_mode=str(merged["shell_mode"]),
             http_approval=str(merged["http_approval"]),
             allow_active=bool(merged["allow_active"]),
+            allow_shell_network=bool(merged["allow_shell_network"]),
             allow_mcp=bool(merged["allow_mcp"]),
             redact_evidence=bool(merged["redact_evidence"]),
             max_evidence_bytes=int(merged["max_evidence_bytes"]),

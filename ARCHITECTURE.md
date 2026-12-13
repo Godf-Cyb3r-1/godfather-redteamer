@@ -347,7 +347,15 @@ Every network call goes through `http_request`, so scope, redirects, rate limits
 
 "Full coverage" means no open or inconclusive obligations. Blocked and not-applicable obligations are reported rather than silently counted as covered. The driver does not bypass scope, approvals, rate limits, or the per-cycle step budget; it is a bounded autonomous loop, not an unbounded daemon.
 
-## 7.16 Scope and approvals remain mandatory
+## 7.16 Identity sessions, closure, and objective signals
+
+`auth_compare`/`auth_matrix` bootstrap an identity's `login` recipe into a per-identity cookie jar and cache the resulting headers, so authorization obligations can execute with real sessions instead of static headers only. `http_request` supports `body_format: "form"` for form logins.
+
+`id_enumerate` walks a URL template across an ID range/list, records evidence, and reports status/length differences plus objective-like matches. `reason/signals.py` scans every tool result for `FLAG{}` / `CTF{}` / `SECRET{}` and emits `objective_candidate`.
+
+Coverage generation skips static assets and non-dynamic pages for authorization/tenant obligations, keeping the frontier meaningful. The `finish` tool has a closure gate: exploit/validator sessions with evidence but no finding must record one or force with a reason. Shell commands that mention an in-scope target are denied unless `allow_shell_network` is enabled.
+
+## 7.17 Scope and approvals remain mandatory
 
 The protocol/artifact/chain tools do not bypass the scope gate. `http_request` checks every URL and redirect hop; direct socket code (`http2_probe`) re-checks host, port, and resolved IPs; bucket/source-map/APK URL fetches check scope before the first byte. Active flows (`csrf_probe`, `fsm_probe`, `mfa_probe`, `sso_probe`, `session_fixation_probe`, `chain_execute` writes) check `allow_active` and the scope's write/exploit grant even when invoked by the planner.
 

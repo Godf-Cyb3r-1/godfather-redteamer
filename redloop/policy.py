@@ -86,6 +86,15 @@ class Policy:
             mode = self.config.shell_mode.lower()
             if mode == "deny":
                 return Decision("deny", "shell is disabled by policy")
+            command = str(args.get("command") or "").lower()
+            if command and not getattr(self.config, "allow_shell_network", False):
+                for target in self.scope.targets:
+                    value = str(target.value or "").lower()
+                    if value and value in command:
+                        return Decision(
+                            "deny",
+                            "shell target network access is disabled; use http_request so scope and evidence are enforced",
+                        )
             if mode == "allow":
                 return Decision("allow", "shell is allowed by policy")
             return Decision("ask", "shell can affect the operator host")

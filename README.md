@@ -233,6 +233,7 @@ Useful `run` flags:
 | `--non-interactive` | Deny every `ask` decision |
 | `--read-only` | Disable shell and active testing |
 | `--allow-active` | Permit POST/PUT/PATCH/DELETE within an `exploit` scope |
+| `--allow-shell-network` | Allow shell commands that mention in-scope targets (otherwise use `http_request`) |
 | `--allow-mcp` | Enable configured MCP tools |
 | `--no-auto-knowledge` | Disable automatic graphicle ingestion |
 | `--until-coverage` | Repeat autonomous turns until no actionable coverage gaps remain |
@@ -270,6 +271,7 @@ Useful `run` flags:
 | `auth_compare` | recon | Same request as two configured identities; diff status/length/JSON keys |
 | `auth_matrix` | recon | All configured identity pairs on one URL; authorization matrix |
 | `input_probe` / `mass_assignment_probe` | http | Marker payload and privilege-field differentials with evidence |
+| `id_enumerate` | http | Fetch a URL template across an ID range, compare responses, and surface objective/flag-like hits |
 | `state_probe` / `ssrf_probe` / `xxe_probe` / `upload_probe` / `deserialization_probe` | http | Replay/race, SSRF, XXE, upload, and serialized-marker differentials |
 | `openapi_ingest` / `graphql_introspect` / `websocket_probe` | recon | Schema/state/type intake and WebSocket handshake |
 | `fsm_infer` / `fsm_probe` | local/http | Infer object workflows and execute transitions out of order |
@@ -568,6 +570,18 @@ sso_probe {"url": "https://app.example.com/saml/metadata", "metadata_url": "http
 ```
 
 `csrf_probe` extracts a form/meta token and compares a form-encoded submit with and without it. `session_fixation_probe` learns the session cookie, plants an attacker-chosen value, logs in with a configured identity recipe, and checks whether the planted value survives. `oauth_redirect_probe` tries host, userinfo, suffix, and scheme-relative redirect variants. `mfa_probe` sends empty/placeholder codes and can replay a valid code. `sso_probe` reads metadata and submits an unsigned marker assertion to the ACS to test signature enforcement. All are scope-checked and write methods require active mode.
+
+### Identity sessions and closure discipline
+
+Authorization tests can now bootstrap a real login session from an identity's `login` recipe (`url`, `method`, `body`, `form`, `headers`) and reuse its cookies for `auth_compare` / `auth_matrix`. `http_request` accepts `body_format: "form"` for form-encoded logins.
+
+Generic effectiveness rules now apply to every target:
+
+- Static assets and non-dynamic pages no longer generate authorization/tenant obligations; this keeps the coverage frontier meaningful.
+- `id_enumerate` walks an ID range/list, records evidence, and surfaces flag/objective-like matches.
+- Every tool result is scanned for `FLAG{...}` / `CTF{...}` / `SECRET{...}` and emits an `objective_candidate` signal.
+- Exploit/validator `finish` is blocked when evidence exists but no finding was recorded; `force: true` plus a reason overrides it.
+- Shell commands mentioning an in-scope target are denied unless `--allow-shell-network` is set, so target traffic stays on the scope/evidence path.
 
 ### Chain execution
 
@@ -892,6 +906,7 @@ RedLoop borrows the harness shape, not the code. If you need sandboxed execution
 - [x] Automatic graphicle ingestion with per-run budget
 - [x] Source maps, HTTP/2, APK analysis, cloud buckets, and passive DNS
 - [x] Continuous coverage driver with closure and no-progress stop conditions
+- [x] Login-backed identity sessions, form bodies, ID enumeration, objective signals, coverage hygiene, closure gate
 - [x] Cross-platform CI (Linux, macOS, Windows)
 - [ ] `redloop serve` prompt API and ACP endpoint
 - [ ] Compaction / token budgeting

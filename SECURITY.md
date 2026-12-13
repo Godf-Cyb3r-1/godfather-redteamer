@@ -6,7 +6,7 @@ RedLoop is a testing tool for **authorized** security work. Using it against sys
 
 The scope gate prevents the harness's HTTP, DNS, port, and TLS tools from touching out-of-scope targets. It does **not** sandbox the operator host:
 
-- `shell` runs with the operator's OS authority and can reach the network outside the scope gate.
+- `shell` runs with the operator's OS authority. Commands mentioning an in-scope target are denied by default (`--allow-shell-network` overrides), but the shell is still not a network sandbox.
 - MCP servers are separate trusted processes and are not automatically scope-checked.
 - Auth-flow, FSM, protocol, bucket, source-map, and APK tools still honor the scope gate; APK URL downloads re-check redirects, and direct socket/HTTP2 probe paths re-check resolved IPs. They are active probes against a target, not a sandbox.
 - Evidence redaction is best-effort, not a guarantee.

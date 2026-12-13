@@ -79,6 +79,8 @@ def _apply_overrides(cfg: Config, args: argparse.Namespace) -> Config:
         raw["allow_active"] = False
     if getattr(args, "allow_active", False):
         raw["allow_active"] = True
+    if getattr(args, "allow_shell_network", False):
+        raw["allow_shell_network"] = True
     if getattr(args, "allow_mcp", False):
         raw["allow_mcp"] = True
     if getattr(args, "mcp_config", None):
@@ -134,12 +136,24 @@ def _provider(config: Config, args: argparse.Namespace):
         if not script_path:
             raise SystemExit("--script is required when --provider mock")
         return MockProvider(read_json(script_path))
+    extra_headers: dict[str, str] = {}
+    raw_headers = (getattr(config, "raw", None) or {}).get("extra_headers")
+    if isinstance(raw_headers, dict):
+        extra_headers = {str(k): str(v) for k, v in raw_headers.items()}
+    # OpenCode Go requires a stable x-opencode-session header for routing.
+    if "opencode.ai/zen/go" in (config.base_url or "") and not any(
+        key.lower() == "x-opencode-session" for key in extra_headers
+    ):
+        import uuid as _uuid
+
+        extra_headers["x-opencode-session"] = str(_uuid.uuid4())
     return OpenAICompatProvider(
         base_url=config.base_url,
         model=config.model,
         api_key=config.api_key,
         temperature=config.temperature,
         max_tokens=config.max_tokens,
+        extra_headers=extra_headers,
     )
 
 
@@ -922,6 +936,7 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--non-interactive", action="store_true", help="deny every ask")
     run.add_argument("--read-only", action="store_true", help="disable shell and active testing")
     run.add_argument("--allow-active", action="store_true", help="allow write methods within scope")
+    run.add_argument("--allow-shell-network", action="store_true", help="allow shell commands that mention in-scope targets")
     run.add_argument("--allow-mcp", action="store_true")
     run.add_argument("--no-auto-knowledge", action="store_true", help="disable automatic graphicle ingestion")
     run.add_argument("--until-coverage", action="store_true", help="repeat autonomous turns until no actionable coverage gaps remain")

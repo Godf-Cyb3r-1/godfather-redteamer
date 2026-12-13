@@ -4,12 +4,16 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
 from ..util import ensure_dir, iso_ts, json_dumps
+
+OBJECTIVE_RE = re.compile(r"\b(?:FLAG|CTF|flag|ctf|SECRET|secret)\{[^}\r\n]{4,200}\}")
+
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS signals (
@@ -92,6 +96,16 @@ def observe_tool(
         payload = json.loads(content)
     except (json.JSONDecodeError, TypeError):
         payload = {}
+    objective_hits = sorted(set(OBJECTIVE_RE.findall(content or "")))[:5]
+    if objective_hits:
+        target_hint = str(args.get("url") or args.get("host") or args.get("domain") or args.get("bucket") or "")
+        store.record(
+            "objective_candidate",
+            target_hint,
+            json_dumps({"matches": objective_hits, "tool": tool})[:2000],
+            "high",
+            evidence_id,
+        )
     target = str(
         args.get("url")
         or args.get("host")

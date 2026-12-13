@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
@@ -325,6 +326,93 @@ def build_active_tools() -> list[ToolSpec]:
             )
         )
 
+    def id_enumerate(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
+        template = str(args.get("url") or "").strip()
+        if "{id}" not in template:
+            return ToolResult("url must contain the {id} placeholder", is_error=True)
+        raw_ids = args.get("ids") or "1-20"
+        ids: list[str] = []
+        if isinstance(raw_ids, list):
+            ids = [str(item) for item in raw_ids]
+        else:
+            for chunk in str(raw_ids).split(","):
+                chunk = chunk.strip()
+                if not chunk:
+                    continue
+                if "-" in chunk:
+                    start_s, end_s = chunk.split("-", 1)
+                    try:
+                        start, end = int(start_s), int(end_s)
+                    except ValueError:
+                        continue
+                    if end < start or end - start > 500:
+                        continue
+                    ids.extend(str(value) for value in range(start, end + 1))
+                else:
+                    ids.append(chunk)
+        ids = ids[: min(max(int(args.get("max_ids") or 200), 1), 500)]
+        if not ids:
+            return ToolResult("no ids to enumerate", is_error=True)
+        method = str(args.get("method") or "GET").upper()
+        if method not in {"GET", "HEAD", "POST", "PUT", "PATCH"}:
+            return ToolResult("unsupported method", is_error=True)
+        if method in {"POST", "PUT", "PATCH"} and not ctx.config.allow_active:
+            return ToolResult("state-changing id enumeration requires --allow-active", is_error=True)
+        headers = args.get("headers") if isinstance(args.get("headers"), dict) else {}
+        pattern = re.compile(
+            str(args.get("pattern") or r"\b(?:FLAG|CTF|flag|ctf|SECRET|secret)\{[^}\r\n]{4,200}\}")
+        )
+        concurrency = min(max(int(args.get("concurrency") or 4), 1), 8)
+
+        def fetch_one(object_id: str) -> dict[str, Any]:
+            url = template.replace("{id}", object_id)
+            error, data = _fetch(ctx, url, method, None, headers)
+            if error:
+                return {"id": object_id, "url": url, "error": error[:300]}
+            body = str(data.get("body_preview") or "")
+            hits = sorted(set(pattern.findall(body)))[:5]
+            markers = [
+                marker
+                for marker in ("root:x:", "FLAG{", "CTF{", "secret", "exception", "stack trace")
+                if marker.lower() in body.lower()
+            ]
+            return {
+                "id": object_id,
+                "url": url,
+                "status": data.get("status"),
+                "length": data.get("body_bytes"),
+                "hits": hits,
+                "markers": markers,
+                "evidence_id": data.get("evidence_id"),
+            }
+
+        with ThreadPoolExecutor(max_workers=concurrency) as pool:
+            results = list(pool.map(fetch_one, ids))
+        statuses = {item.get("status") for item in results if item.get("status") is not None}
+        lengths = [int(item.get("length") or 0) for item in results if item.get("length") is not None]
+        hits = [item for item in results if item.get("hits") or item.get("markers")]
+        interesting = [
+            item
+            for item in results
+            if item.get("hits")
+            or item.get("markers")
+            or (len(statuses) > 1 and item.get("status") not in {None, max(statuses, key=lambda value: sum(1 for other in results if other.get("status") == value))})
+            or (lengths and item.get("length") is not None and abs(int(item["length"]) - sorted(lengths)[len(lengths)//2]) > max(200, sorted(lengths)[len(lengths)//2] * 0.5))
+        ]
+        return ToolResult(
+            json_dumps(
+                {
+                    "template": template,
+                    "count": len(results),
+                    "statuses": sorted(value for value in statuses if value is not None),
+                    "hits": hits,
+                    "interesting": interesting[:100],
+                    "results": results[:500],
+                    "differential": bool(hits or len(statuses) > 1),
+                }
+            )
+        )
+
     return [
         ToolSpec(
             name="input_probe",
@@ -341,6 +429,25 @@ def build_active_tools() -> list[ToolSpec]:
                 "required": ["url", "parameter"],
             },
             handler=input_probe,
+            action="http",
+        ),
+        ToolSpec(
+            name="id_enumerate",
+            description="Fetch a URL template with {id} across a range/list, compare status/length, and surface objective/flag-like hits with evidence.",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "url": {"type": "string"},
+                    "ids": {},
+                    "method": {"type": "string", "enum": ["GET", "HEAD", "POST", "PUT", "PATCH"]},
+                    "headers": {"type": "object"},
+                    "pattern": {"type": "string"},
+                    "max_ids": {"type": "integer"},
+                    "concurrency": {"type": "integer"},
+                },
+                "required": ["url"],
+            },
+            handler=id_enumerate,
             action="http",
         ),
         ToolSpec(

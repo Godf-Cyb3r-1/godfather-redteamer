@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from .base import ToolContext, ToolResult, ToolSpec
+from ..findings import FindingStore
 from ..util import json_dumps
 
 
@@ -33,7 +34,28 @@ def build_misc_tools() -> list[ToolSpec]:
         summary = str(args.get("summary") or "").strip()
         if not summary:
             return ToolResult("summary is required", is_error=True)
-        return ToolResult(summary, meta={"finished": True, "status": args.get("status") or "complete"})
+        force = bool(args.get("force"))
+        if not force and ctx.config.redteam and ctx.role in {"exploit", "validator"}:
+            findings = FindingStore(ctx.engagement_dir).list(limit=1)
+            evidence_dir = ctx.engagement_dir / "evidence"
+            evidence = list(evidence_dir.glob("*.json")) if evidence_dir.exists() else []
+            if evidence and not findings:
+                return ToolResult(
+                    "Closure gate: this session captured evidence but recorded no finding. "
+                    "Call record_finding with the evidence IDs, or call finish again with force=true "
+                    "and a reason explaining why no finding is justified.",
+                    is_error=True,
+                    meta={"closure_gate": True, "evidence_count": len(evidence)},
+                )
+        return ToolResult(
+            summary,
+            meta={
+                "finished": True,
+                "status": args.get("status") or "complete",
+                "forced": force,
+                "force_reason": str(args.get("reason") or ""),
+            },
+        )
 
     return [
         ToolSpec(
@@ -65,6 +87,8 @@ def build_misc_tools() -> list[ToolSpec]:
                 "properties": {
                     "summary": {"type": "string"},
                     "status": {"type": "string", "enum": ["complete", "blocked", "aborted"]},
+                    "force": {"type": "boolean"},
+                    "reason": {"type": "string"},
                 },
                 "required": ["summary"],
             },

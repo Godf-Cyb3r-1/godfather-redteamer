@@ -8,6 +8,7 @@ normal policy path.
 
 from __future__ import annotations
 
+import copy
 import hashlib
 from concurrent.futures import ThreadPoolExecutor
 import itertools
@@ -21,6 +22,7 @@ from typing import Any
 from urllib.parse import urljoin, urlsplit
 
 from .base import ToolContext, ToolResult, ToolSpec
+from ..cookies import CookieJar
 from ..util import json_dumps, truncate
 from ..world.projector import GraphProjector
 
@@ -51,19 +53,19 @@ def _fetch(
     headers: dict[str, str] | None = None,
     method: str = "GET",
     body: Any = None,
+    body_format: str = "",
 ) -> tuple[ToolResult, dict[str, Any]]:
-    result = ctx.registry.execute(
-        "http_request",
-        {
-            "url": url,
-            "method": method,
-            "headers": headers or {},
-            "body": body,
-            "timeout": 20,
-            "max_bytes": 500_000,
-        },
-        ctx,
-    )
+    args = {
+        "url": url,
+        "method": method,
+        "headers": headers or {},
+        "body": body,
+        "timeout": 20,
+        "max_bytes": 500_000,
+    }
+    if body_format:
+        args["body_format"] = body_format
+    result = ctx.registry.execute("http_request", args, ctx)
     data: dict[str, Any] = {}
     if not result.is_error:
         try:
@@ -239,11 +241,12 @@ def build_external_tools() -> list[ToolSpec]:
             return ToolResult("unsupported method", is_error=True)
         if method not in {"GET", "HEAD"} and not ctx.config.allow_active:
             return ToolResult("state-changing auth comparison requires --allow-active", is_error=True)
-        headers_a = _identity_headers(ctx, identity_a)
-        headers_b = _identity_headers(ctx, identity_b)
+        headers_a, error_a = _identity_session(ctx, identity_a)
+        headers_b, error_b = _identity_session(ctx, identity_b)
         if headers_a is None or headers_b is None:
             return ToolResult(
-                f"unknown identity; configured: {', '.join(sorted(ctx.config.identities)) or '(none)'}",
+                f"identity session failed: {error_a or error_b or 'unknown identity'}; "
+                f"configured: {', '.join(sorted(ctx.config.identities)) or '(none)'}",
                 is_error=True,
             )
         result_a, data_a = _fetch(ctx, url, headers_a, method=method, body=body)
@@ -305,8 +308,12 @@ def build_external_tools() -> list[ToolSpec]:
 
         def run_pair(pair: tuple[str, str]) -> dict[str, Any]:
             left, right = pair
-            result_left, data_left = _fetch(ctx, url, _identity_headers(ctx, left), method=method, body=body)
-            result_right, data_right = _fetch(ctx, url, _identity_headers(ctx, right), method=method, body=body)
+            headers_left, error_left = _identity_session(ctx, left)
+            headers_right, error_right = _identity_session(ctx, right)
+            if headers_left is None or headers_right is None:
+                return {"identity_a": left, "identity_b": right, "error": True, "reason": error_left or error_right}
+            result_left, data_left = _fetch(ctx, url, headers_left, method=method, body=body)
+            result_right, data_right = _fetch(ctx, url, headers_right, method=method, body=body)
             if result_left.is_error or result_right.is_error:
                 return {"identity_a": left, "identity_b": right, "error": True}
             _project(ctx, url, result_left, method=method, body=body)
@@ -483,14 +490,54 @@ def build_external_tools() -> list[ToolSpec]:
     ]
 
 
-def _identity_headers(ctx: ToolContext, name: str) -> dict[str, str] | None:
+def _identity_session(ctx: ToolContext, name: str) -> tuple[dict[str, str] | None, str]:
+    """Return request headers for an identity, bootstrapping a login session if configured."""
     item = (ctx.config.identities or {}).get(name)
     if not isinstance(item, dict):
-        return None
+        return None, f"unknown identity {name!r}"
+    cache = getattr(ctx, "_identity_sessions", None)
+    if cache is None:
+        cache = {}
+        setattr(ctx, "_identity_sessions", cache)
+    if name in cache:
+        return dict(cache[name]), ""
     headers = item.get("headers") or {}
     if not isinstance(headers, dict):
-        return None
-    return {str(k): os.path.expandvars(str(v)) for k, v in headers.items()}
+        headers = {}
+    headers = {str(k): os.path.expandvars(str(v)) for k, v in headers.items()}
+    recipe = item.get("login")
+    if isinstance(recipe, dict) and recipe.get("url"):
+        login_url = str(recipe["url"])
+        login_method = str(recipe.get("method") or "POST").upper()
+        if login_method not in {"GET", "HEAD"} and not ctx.config.allow_active:
+            return None, "identity login requires --allow-active"
+        if login_method not in {"GET", "HEAD"} and not ctx.scope.action_allowed("write"):
+            return None, "scope does not allow the identity login write"
+        jar = CookieJar()
+        login_ctx = copy.copy(ctx)
+        login_ctx.cookies = jar
+        body = recipe.get("body") or {}
+        body_format = "form" if recipe.get("form") or str(recipe.get("body_format") or "").lower() == "form" else ""
+        result, _ = _fetch(
+            login_ctx,
+            login_url,
+            recipe.get("headers") if isinstance(recipe.get("headers"), dict) else None,
+            method=login_method,
+            body=body,
+            body_format=body_format,
+        )
+        if result.is_error:
+            return None, f"login request failed: {result.content[:300]}"
+        host = (urlsplit(login_url).hostname or "").lower()
+        cookie = jar.header(host)
+        if cookie:
+            headers["Cookie"] = cookie
+        if not headers:
+            return None, "login succeeded but produced no cookies or headers"
+    if not headers:
+        return None, f"identity {name!r} has no headers or login recipe"
+    cache[name] = dict(headers)
+    return headers, ""
 
 
 def _json_keys(body: str) -> set[str]:

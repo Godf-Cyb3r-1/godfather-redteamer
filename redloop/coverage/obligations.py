@@ -62,6 +62,31 @@ def _object_from_path(path: str) -> str:
     return "Object"
 
 
+STATIC_SUFFIXES = (
+    ".css", ".js", ".mjs", ".map", ".png", ".jpg", ".jpeg", ".gif", ".svg",
+    ".ico", ".woff", ".woff2", ".ttf", ".eot", ".webp", ".avif", ".mp4", ".pdf",
+)
+STATIC_SEGMENTS = ("/static/", "/assets/", "/css/", "/js/", "/images/", "/img/", "/fonts/")
+
+
+def _is_static(path: str) -> bool:
+    lower = str(path or "").lower()
+    return lower.endswith(STATIC_SUFFIXES) or any(segment in lower for segment in STATIC_SEGMENTS)
+
+
+def _authz_relevant(path: str, method: str, params: list[dict[str, Any]]) -> bool:
+    if _is_static(path):
+        return False
+    if method in properties.WRITE_METHODS or params:
+        return True
+    lower = str(path or "").lower()
+    if any(hint in lower for hint in properties.HIGH_VALUE_PATH_HINTS):
+        return True
+    if "{" in lower or re.search(r"/\d+(?:/|$)", lower):
+        return True
+    return False
+
+
 def _fingerprint(subject: str, prop: str, context: dict[str, Any]) -> str:
     material = subject + "|" + prop + "|" + json.dumps(context, sort_keys=True, ensure_ascii=False)
     return hashlib.sha256(material.encode()).hexdigest()
@@ -294,14 +319,17 @@ def generate_obligations(graph: Any, config: Any = None) -> list[dict[str, Any]]
         path = str(props.get("path") or "")
         params = params_by_endpoint.get(endpoint["id"], [])
 
-        for context in lattice.identity_contexts(config, "authz.object"):
-            add(endpoint, "authz.object", context)
-        for context in lattice.identity_contexts(config, "authz.field"):
-            add(endpoint, "authz.field", context)
-        for context in lattice.identity_contexts(config, "tenant.isolation"):
-            add(endpoint, "tenant.isolation", context)
-        add(endpoint, "http.method", {"method": method})
-        if method in {"GET", "HEAD"}:
+        authz_relevant = _authz_relevant(path, method, params)
+        if authz_relevant:
+            for context in lattice.identity_contexts(config, "authz.object"):
+                add(endpoint, "authz.object", context)
+            for context in lattice.identity_contexts(config, "authz.field"):
+                add(endpoint, "authz.field", context)
+            for context in lattice.identity_contexts(config, "tenant.isolation"):
+                add(endpoint, "tenant.isolation", context)
+        if not _is_static(path):
+            add(endpoint, "http.method", {"method": method})
+        if method in {"GET", "HEAD"} and authz_relevant:
             for context in lattice.identity_contexts(config, "authz.field"):
                 add(endpoint, "data.exposure", {"principal": context.get("principal", "unknown")})
             add(endpoint, "cache.deception", {"principal": "unknown"})
