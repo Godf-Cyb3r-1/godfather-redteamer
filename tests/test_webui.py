@@ -77,11 +77,17 @@ class WebUITests(unittest.TestCase):
             try:
                 with urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=10) as response:
                     body = response.read().decode("utf-8")
-                self.assertIn("RedLoop Control", body)
-                self.assertIn("Start engagement", body)
+                self.assertIn("RedLoop", body)
+                self.assertIn("Start scan", body)
+                self.assertIn("Settings", body)
                 with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/defaults", timeout=10) as response:
                     data = json.loads(response.read().decode("utf-8"))
                 self.assertEqual(data["model"], "test-model")
+                with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/chat", timeout=10) as response:
+                    chat = json.loads(response.read().decode("utf-8"))
+                self.assertIn("events", chat)
+                self.assertIn("progress", chat)
+                self.assertFalse(chat["active"])
                 request = urllib.request.Request(
                     f"http://127.0.0.1:{port}/api/run",
                     data=json.dumps({"targets": "app.example.com", "authorized_by": "T"}).encode("utf-8"),

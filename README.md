@@ -263,7 +263,7 @@ Useful `run` flags:
 
 ## Web control panel
 
-`python3 -m redloop ui` starts a loopback-only control panel with a live log and session list. The form includes:
+`python3 -m redloop ui` starts a loopback-only chat workspace. The main view streams the agent's reasoning, planner messages, tool calls/results, cycle progress, and findings; a gear panel renders all settings dynamically. The form includes:
 
 - task and targets (domain, IP, CIDR, or URL)
 - engagement name, authorizing party, expiry, role
@@ -272,7 +272,7 @@ Useful `run` flags:
 - active/write testing, MCP, installs, red-team, until-coverage, auto-knowledge, shell-network, read-only
 - max cycles, wall-clock minutes, cycle turns, MCP config path, identities JSON
 
-It writes an internal `scope.json`/`config.json` under `REDLOOP_HOME/ui-runs/<id>/`, launches the normal `redloop run` process, and shows the run log plus sessions. The scope gate still applies; the UI cannot create authorization.
+It writes an internal `scope.json`/`config.json` under `REDLOOP_HOME/ui-runs/<id>/`, launches the normal `redloop run` process, and streams its session events. Settings live in the gear sheet (Engagement, Model, Execution, Permissions tabs); the chat keeps the task/composer. The scope gate still applies; the UI cannot create authorization.
 
 ## Tools
 
@@ -955,7 +955,7 @@ RedLoop borrows the harness shape, not the code. If you need sandboxed execution
 - [x] Continuous coverage driver with closure and no-progress stop conditions
 - [x] Login-backed identity sessions, form bodies, ID enumeration, objective signals, coverage hygiene, closure gate
 - [x] Enforced tool routing/workflow and InstaBox remote sandbox backend
-- [x] Local web control panel with internal scope/config generation
+- [x] Local chat web workspace with dynamic settings and internal scope/config generation
 - [x] Cross-platform CI (Linux, macOS, Windows)
 - [ ] `redloop serve` prompt API and ACP endpoint
 - [ ] Compaction / token budgeting

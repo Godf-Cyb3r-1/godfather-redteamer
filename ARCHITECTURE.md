@@ -359,7 +359,7 @@ The system prompt includes a mandatory tool-routing table and a six-step workflo
 
 ## 7.17 Web control panel
 
-`redloop/ui` (implemented in `webui.py`) is a loopback-only control panel. It builds a scope and config from the form, writes them under `REDLOOP_HOME/ui-runs/<run-id>/`, and launches the normal CLI as a managed child process. The UI never bypasses the scope gate; it just removes the hand-written JSON step. It shows the live log, process state, and session links.
+`redloop/ui` (implemented in `webui.py` + `ui_assets.py`) is a loopback-only chat workspace. Settings render dynamically from a schema in the gear sheet (engagement, model, execution, permissions). It builds a scope and config from that state, writes them under `REDLOOP_HOME/ui-runs/<run-id>/`, and launches the normal CLI as a managed child process. `/api/chat` projects the active session's events into the chat: user messages, assistant reasoning/plans, tool call/results, continuous cycles, findings, and errors. It never bypasses the scope gate; it just removes the hand-written JSON step.
 
 ## 7.18 Scope and approvals remain mandatory
 
