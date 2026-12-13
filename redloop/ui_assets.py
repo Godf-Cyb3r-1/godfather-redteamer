@@ -4,6 +4,7 @@ UI_HTML = r"""<!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>RedLoop — Agent Workspace</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23ff6b5e'/%3E%3Ctext x='16' y='21' text-anchor='middle' font-family='Arial' font-size='12' font-weight='bold' fill='%231b0d0a'%3ERL%3C/text%3E%3C/svg%3E">
 <style>
   :root {
     color-scheme: dark;
@@ -238,7 +239,7 @@ UI_HTML = r"""<!doctype html>
     <header><h2>Settings</h2><span class="pill">local only</span><button class="iconbtn close" id="closeSettings" aria-label="Close">✕</button></header>
     <div class="tabs" id="settingsTabs"></div>
     <div class="body" id="settingsBody"></div>
-    <footer><span class="muted">Scope gate stays on. The UI only removes the hand-written JSON step.</span><button class="primary" id="saveSettings" style="margin-left:auto">Done</button></footer>
+    <footer><button class="ghost" id="testProvider">Test connection</button><span class="muted" id="testResult"></span><span style="flex:1"></span><button class="primary" id="saveSettings">Done</button></footer>
   </div>
 </dialog>
 <div class="toast" id="toast"></div>
