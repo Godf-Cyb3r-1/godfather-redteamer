@@ -248,7 +248,7 @@ const S = {
   settings: {
     engagement: 'web-ui-engagement', targets: '', authorized_by: '', expires: '',
     include_subdomains: true, allow_private_networks: false, identities: '',
-    model: '', base_url: '', api_key: '', api_key_file: '', temperature: 0.2,
+    model: '', base_url: '', api_key: '', api_key_file: '', preset: 'Custom', temperature: 0.2,
     max_tokens: 8192, max_turns: 25, mode: 'auto', autonomy: 'hybrid', role: 'exploit',
     parallel_workers: 3, planner_batch: 8, max_subagent_depth: 1, max_cycles: 8,
     max_wall_minutes: 30, cycle_turns: 20, context_mode: 'dag_rag', context_budget: 24000,
@@ -270,6 +270,7 @@ const GROUPS = [
     {key:'identities', label:'Identities JSON', type:'textarea', hint:'Optional login recipes bootstrapped by auth_compare/auth_matrix/id_enumerate'}
   ]},
   {id:'model', label:'Model', fields:[
+    {key:'preset', label:'Provider preset', type:'select', options:['Custom','OpenCode Go — DeepSeek V4.1 Flash','DeepSeek']},
     {key:'model', label:'Model', type:'text'},
     {key:'base_url', label:'Base URL', type:'text'},
     {key:'api_key', label:'API key (write-only)', type:'password'},
@@ -337,6 +338,31 @@ function renderSettings() {
       syncScope();
     };
   });
+  const preset = $('set_preset');
+  if (preset) preset.onchange = () => {
+    S.settings.preset = preset.value;
+    if (preset.value.startsWith('OpenCode Go')) {
+      S.settings.model = 'deepseek-v4.1-flash';
+      S.settings.base_url = 'https://opencode.ai/zen/go/v1';
+      S.settings.api_key = '';
+      S.settings.api_key_file = S.settings.api_key_file || '';
+    } else if (preset.value === 'DeepSeek') {
+      S.settings.model = 'deepseek-chat';
+      S.settings.base_url = 'https://api.deepseek.com/v1';
+    }
+    renderSettings(); syncScope();
+  };
+}
+async function testProvider() {
+  const btn = $('testProvider'); const out = $('testResult');
+  btn.disabled = true; out.textContent = 'testing…';
+  try {
+    const r = await fetch('/api/provider/test', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(S.settings)});
+    const d = await r.json();
+    out.textContent = d.ok ? 'connection ok' : ('failed: ' + String(d.error || '').slice(0,180));
+    out.style.color = d.ok ? 'var(--good)' : '#ffb4ab';
+  } catch (e) { out.textContent = 'failed: ' + e; out.style.color = '#ffb4ab'; }
+  finally { btn.disabled = false; }
 }
 function openSettings(tab) {
   if (tab) S.tab = tab;
@@ -358,6 +384,7 @@ async function loadDefaults() {
     const r = await fetch('/api/defaults'); const d = await r.json();
     if (!S.settings.model) S.settings.model = d.model || '';
     if (!S.settings.base_url) S.settings.base_url = d.base_url || '';
+    if (String(S.settings.base_url).includes('opencode.ai/zen/go')) S.settings.preset = 'OpenCode Go — DeepSeek V4.1 Flash';
     if (!S.settings.api_key_file) S.settings.api_key_file = d.api_key_file || '';
     if (d.max_tokens) S.settings.max_tokens = d.max_tokens;
     if (d.max_turns) S.settings.max_turns = d.max_turns;
@@ -486,6 +513,7 @@ async function refresh() {
   }
 }
 $('settingsBtn').onclick = () => openSettings();
+$('testProvider').onclick = testProvider;
 $('newSession').onclick = newSession;
 $('closeSettings').onclick = () => $('settings').close();
 $('saveSettings').onclick = () => { $('settings').close(); syncScope(); };

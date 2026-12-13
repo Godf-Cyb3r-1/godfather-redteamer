@@ -274,6 +274,8 @@ Useful `run` flags:
 
 It writes an internal `scope.json`/`config.json` under `REDLOOP_HOME/ui-runs/<id>/`, launches the normal `redloop run` process, and streams its session events. Settings live in the gear sheet (Engagement, Model, Execution, Permissions tabs); the chat keeps the task/composer. The sidebar lists sessions: click one to read its history, then **Continue session** to resume it, or **+ new** to start clean. While a run is active, `/btw <note>` queues a side note that the agent drains at its next step. The scope gate still applies; the UI cannot create authorization.
 
+The Model tab has provider presets (OpenCode Go / DeepSeek) and a **Test connection** button. The UI preflights the provider before launch, so an invalid or stale key returns a clear error instead of starting a failed run. If `~/.config/redloop/provider_key` exists, the UI defaults to the working OpenCode Go endpoint/model and that key file.
+
 ## Tools
 
 | Tool | Action | What it does |
@@ -955,7 +957,7 @@ RedLoop borrows the harness shape, not the code. If you need sandboxed execution
 - [x] Continuous coverage driver with closure and no-progress stop conditions
 - [x] Login-backed identity sessions, form bodies, ID enumeration, objective signals, coverage hygiene, closure gate
 - [x] Enforced tool routing/workflow and InstaBox remote sandbox backend
-- [x] Local chat web workspace with dynamic settings, session resume, and `/btw` side notes
+- [x] Local chat web workspace with dynamic settings, session resume, `/btw` side notes, provider presets, and launch preflight
 - [x] Cross-platform CI (Linux, macOS, Windows)
 - [ ] `redloop serve` prompt API and ACP endpoint
 - [ ] Compaction / token budgeting

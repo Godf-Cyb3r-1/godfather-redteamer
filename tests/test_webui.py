@@ -100,6 +100,7 @@ class WebUITests(unittest.TestCase):
                         "resume_session": session.id,
                         "mode": "engagement",
                         "autonomy": "hybrid",
+                        "test_provider": False,
                     }
                 )
                 cmd = popen.call_args[0][0]

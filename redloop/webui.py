@@ -25,6 +25,7 @@ from urllib.parse import unquote, urlsplit
 from .config import Config, load_config
 from .coverage.obligations import ObligationStore
 from .findings import FindingStore
+from .llm import OpenAICompatProvider
 from .scope import Scope
 from .session import Session, engagement_dir
 from .ui_assets import UI_HTML
@@ -143,6 +144,28 @@ class RunManager:
     def _run_dirs(self) -> Path:
         return ensure_dir(self.home / "ui-runs")
 
+    def test_provider(self, payload: dict[str, Any]) -> dict[str, Any]:
+        run_dir = ensure_dir(self._run_dirs() / "provider-test")
+        raw = _build_config(payload, self.base_config, run_dir)
+        cfg = Config.from_dict(raw, home=self.home)
+        extra_headers = {}
+        if "opencode.ai/zen/go" in (cfg.base_url or ""):
+            extra_headers["x-opencode-session"] = secrets.token_hex(16)
+        provider = OpenAICompatProvider(
+            base_url=cfg.base_url,
+            model=cfg.model,
+            api_key=cfg.api_key,
+            temperature=0,
+            max_tokens=8,
+            timeout=45,
+            extra_headers=extra_headers,
+        )
+        try:
+            response = provider.complete([{"role": "user", "content": "Reply with exactly: OK"}], [])
+            return {"ok": True, "model": response.model, "content": (response.content or "")[:80]}
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "model": cfg.model, "base_url": cfg.base_url, "error": f"{type(exc).__name__}: {exc}"[:1200]}
+
     def active(self) -> bool:
         return self.process is not None and self.process.poll() is None
 
@@ -150,6 +173,9 @@ class RunManager:
         with self.lock:
             if self.active():
                 raise RuntimeError("a run is already active; stop it first")
+            task = str(payload.get("task") or "").strip()
+            if not task:
+                raise ValueError("task is required")
             resume_session = str(payload.get("resume_session") or "").strip()
             run_id = time.strftime("%Y%m%d-%H%M%S", time.gmtime()) + "-" + secrets.token_hex(2)
             run_dir = ensure_dir(self._run_dirs() / run_id)
@@ -165,13 +191,17 @@ class RunManager:
                 resume = None
                 scope_raw = _build_scope(payload)
             config_raw = _build_config(payload, self.base_config, run_dir)
+            if bool(payload.get("test_provider", True)):
+                probe = self.test_provider(payload)
+                if not probe.get("ok"):
+                    raise ValueError(
+                        "Provider check failed before launch. Update Model settings and the API key. "
+                        + str(probe.get("error") or "")[:600]
+                    )
             scope_path = run_dir / "scope.json"
             config_path = run_dir / "config.json"
             scope_path.write_text(json_dumps(scope_raw), encoding="utf-8")
             config_path.write_text(json_dumps(config_raw), encoding="utf-8")
-            task = str(payload.get("task") or "").strip()
-            if not task:
-                raise ValueError("task is required")
             mode = str(payload.get("mode") or "engagement")
             autonomy = str(payload.get("autonomy") or "hybrid")
             cmd = [
@@ -399,17 +429,25 @@ def make_handler(home: Path, base_config: Config):
                     self._send(200, _ui_html().encode("utf-8"), "text/html; charset=utf-8")
                     return
                 if path == "/api/defaults":
+                    local_key = Path.home() / ".config/redloop/provider_key"
+                    key_file = base_config.api_key_file or (str(local_key) if local_key.exists() else "")
+                    opencode = "opencode.ai/zen/go" in str(base_config.base_url) or (
+                        base_config.model == "deepseek-chat"
+                        and key_file
+                        and Path(key_file).exists()
+                        and "provider_key" in key_file
+                    )
                     self._json(
                         200,
                         {
-                            "model": base_config.model,
-                            "base_url": base_config.base_url,
-                            "api_key_file": base_config.api_key_file,
+                            "model": "deepseek-v4.1-flash" if opencode else base_config.model,
+                            "base_url": "https://opencode.ai/zen/go/v1" if opencode else base_config.base_url,
+                            "api_key_file": key_file,
                             "max_tokens": base_config.max_tokens,
                             "max_turns": base_config.max_turns,
                             "parallel_workers": base_config.parallel_workers,
                             "planner_batch": base_config.planner_batch,
-                            "has_key": bool(base_config.api_key),
+                            "has_key": bool(base_config.api_key) or bool(key_file),
                             "instabox": bool(base_config.instabox),
                         },
                     )
@@ -451,6 +489,14 @@ def make_handler(home: Path, base_config: Config):
                     self._json(200, manager.stop())
                 except Exception as exc:  # noqa: BLE001
                     self._json(500, {"error": str(exc)})
+                return
+            if path == "/api/provider/test":
+                try:
+                    length = int(self.headers.get("Content-Length") or 0)
+                    payload = json.loads(self.rfile.read(length).decode("utf-8"))
+                    self._json(200, manager.test_provider(payload))
+                except Exception as exc:  # noqa: BLE001
+                    self._json(400, {"error": str(exc)})
                 return
             if path == "/api/btw":
                 try:
