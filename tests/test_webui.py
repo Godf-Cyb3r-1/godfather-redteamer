@@ -4,11 +4,14 @@ import threading
 import unittest
 import urllib.error
 import urllib.request
+from unittest.mock import patch
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 
 from redloop.config import Config
-from redloop.webui import _build_config, _build_scope, make_handler
+from redloop.scope import Scope
+from redloop.session import Session
+from redloop.webui import RunManager, _build_config, _build_scope, make_handler
 
 
 class WebUITests(unittest.TestCase):
@@ -66,6 +69,48 @@ class WebUITests(unittest.TestCase):
             self.assertEqual(key_path.stat().st_mode & 0o777, 0o600)
             self.assertNotIn("test-key-not-real", json.dumps(raw))
 
+    def test_resume_command_and_btw_inbox(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            scope = Scope({"engagement": "resume", "targets": [{"kind": "domain", "value": "app.example.com"}]})
+            session = Session.create(
+                home=home,
+                task="first",
+                role="lead",
+                provider_name="mock",
+                model="mock",
+                scope=scope,
+                system_prompt="test",
+                cwd=home,
+            )
+            config = Config.from_dict({"workspace": tmp}, home=home)
+            manager = RunManager(home, config)
+
+            class FakeProc:
+                pid = 4242
+                returncode = None
+
+                def poll(self):
+                    return None
+
+            with patch("redloop.webui.subprocess.Popen", return_value=FakeProc()) as popen:
+                result = manager.start(
+                    {
+                        "task": "continue",
+                        "resume_session": session.id,
+                        "mode": "engagement",
+                        "autonomy": "hybrid",
+                    }
+                )
+                cmd = popen.call_args[0][0]
+                self.assertIn("--resume", cmd)
+                self.assertIn(session.id, cmd)
+                self.assertEqual(result["run_id"], manager.run_id)
+                queued = manager.btw("focus on the admin receipt")
+                self.assertTrue(queued["queued"])
+                inbox = session.dir / "inbox.jsonl"
+                self.assertIn("admin receipt", inbox.read_text(encoding="utf-8"))
+
     def test_ui_serves_form_and_defaults(self):
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)
@@ -80,6 +125,8 @@ class WebUITests(unittest.TestCase):
                 self.assertIn("RedLoop", body)
                 self.assertIn("Start scan", body)
                 self.assertIn("Settings", body)
+                self.assertIn("Sessions", body)
+                self.assertIn("/btw", body)
                 with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/defaults", timeout=10) as response:
                     data = json.loads(response.read().decode("utf-8"))
                 self.assertEqual(data["model"], "test-model")
@@ -88,6 +135,22 @@ class WebUITests(unittest.TestCase):
                 self.assertIn("events", chat)
                 self.assertIn("progress", chat)
                 self.assertFalse(chat["active"])
+                with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/sessions", timeout=10) as response:
+                    sessions = json.loads(response.read().decode("utf-8"))
+                self.assertIn("sessions", sessions)
+                btw_request = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/api/btw",
+                    data=json.dumps({"text": "side note"}).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with self.assertRaises(urllib.error.HTTPError) as btw_error:
+                    urllib.request.urlopen(btw_request, timeout=10)
+                self.assertEqual(btw_error.exception.code, 400)
+                try:
+                    self.assertIn("no active run", btw_error.exception.read().decode("utf-8").lower())
+                finally:
+                    btw_error.exception.close()
                 request = urllib.request.Request(
                     f"http://127.0.0.1:{port}/api/run",
                     data=json.dumps({"targets": "app.example.com", "authorized_by": "T"}).encode("utf-8"),

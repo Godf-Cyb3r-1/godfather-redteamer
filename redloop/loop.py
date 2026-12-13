@@ -99,6 +99,7 @@ class AgentLoop:
         budget = max(1, int(max_turns or self.config.max_turns))
 
         for step in range(1, budget + 1):
+            self._drain_inbox()
             if self.controller is not None and self.config.autonomy == "planner":
                 batch, deferred = self.controller.next_batch()
                 if batch:
@@ -240,6 +241,34 @@ class AgentLoop:
         self.session.append("turn/end", {"turn": turn, "reason": "max_steps", "steps": budget})
         self.session.log.sync()
         return f"Stopped after {budget} steps without finishing."
+
+    def _drain_inbox(self) -> None:
+        inbox = self.session.dir / "inbox.jsonl"
+        if not inbox.exists():
+            return
+        processing = self.session.dir / "inbox.processing.jsonl"
+        try:
+            inbox.replace(processing)
+        except OSError:
+            return
+        try:
+            lines = processing.read_text(encoding="utf-8", errors="replace").splitlines()
+        finally:
+            try:
+                processing.unlink()
+            except OSError:
+                pass
+        for line in lines:
+            try:
+                item = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            text = str(item.get("text") or "").strip()
+            if not text:
+                continue
+            self.session.append("control/btw", {"text": text})
+            self.session.append("user/message", {"content": "BTW: " + text, "source": "btw"})
+            self._say(f"[btw] {text[:300]}")
 
     def _auto_objective_finding(self, name: str, args: dict[str, Any], result: Any) -> None:
         try:

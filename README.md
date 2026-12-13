@@ -272,7 +272,7 @@ Useful `run` flags:
 - active/write testing, MCP, installs, red-team, until-coverage, auto-knowledge, shell-network, read-only
 - max cycles, wall-clock minutes, cycle turns, MCP config path, identities JSON
 
-It writes an internal `scope.json`/`config.json` under `REDLOOP_HOME/ui-runs/<id>/`, launches the normal `redloop run` process, and streams its session events. Settings live in the gear sheet (Engagement, Model, Execution, Permissions tabs); the chat keeps the task/composer. The scope gate still applies; the UI cannot create authorization.
+It writes an internal `scope.json`/`config.json` under `REDLOOP_HOME/ui-runs/<id>/`, launches the normal `redloop run` process, and streams its session events. Settings live in the gear sheet (Engagement, Model, Execution, Permissions tabs); the chat keeps the task/composer. The sidebar lists sessions: click one to read its history, then **Continue session** to resume it, or **+ new** to start clean. While a run is active, `/btw <note>` queues a side note that the agent drains at its next step. The scope gate still applies; the UI cannot create authorization.
 
 ## Tools
 
@@ -955,7 +955,7 @@ RedLoop borrows the harness shape, not the code. If you need sandboxed execution
 - [x] Continuous coverage driver with closure and no-progress stop conditions
 - [x] Login-backed identity sessions, form bodies, ID enumeration, objective signals, coverage hygiene, closure gate
 - [x] Enforced tool routing/workflow and InstaBox remote sandbox backend
-- [x] Local chat web workspace with dynamic settings and internal scope/config generation
+- [x] Local chat web workspace with dynamic settings, session resume, and `/btw` side notes
 - [x] Cross-platform CI (Linux, macOS, Windows)
 - [ ] `redloop serve` prompt API and ACP endpoint
 - [ ] Compaction / token budgeting

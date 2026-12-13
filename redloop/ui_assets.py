@@ -49,6 +49,14 @@ UI_HTML = r"""<!doctype html>
   .stat b { display:block; font-size:15px; line-height:1.2; }
   .stat span { font-size:9px; color:var(--muted); text-transform:uppercase; letter-spacing:.7px; }
   .tip { color:var(--muted); font-size:11px; line-height:1.5; }
+  .session { width:100%; text-align:left; border:1px solid #1b2a37; background:#091119; color:var(--text); border-radius:8px; padding:7px 8px; margin:2px 0; display:block; }
+  .session:hover { border-color:#36556e; background:#0e1a24; }
+  .session.active { border-color:#3d647e; background:#11212e; }
+  .session .sid { color:#9fb3c4; font-size:10px; font-family:ui-monospace,Menlo,Consolas,monospace; }
+  .session .stask { color:var(--muted); font-size:10px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; margin-top:2px; }
+  .sessions-head { display:flex; align-items:center; gap:6px; margin-bottom:6px; }
+  .sessions-head h3 { margin:0; }
+  .mini { margin-left:auto; border:1px solid #2b3d4d; background:#0d1821; color:var(--muted); border-radius:6px; padding:2px 7px; font-size:10px; }
   .chatpanel { min-width:0; min-height:0; display:grid; grid-template-rows:1fr auto; }
   .chat { overflow:auto; padding:26px clamp(16px, 4vw, 46px) 20px; scroll-behavior:smooth; }
   .chat-inner { max-width:900px; margin:0 auto; display:flex; flex-direction:column; gap:14px; }
@@ -172,6 +180,10 @@ UI_HTML = r"""<!doctype html>
         <div class="kv"><span class="k">Session</span><span class="v" id="sideSession">—</span></div>
       </div>
       <div class="card">
+        <div class="sessions-head"><h3>Sessions</h3><button class="mini" id="newSession" title="New session">+ new</button></div>
+        <div id="sessionList"><div class="tip">No sessions yet.</div></div>
+      </div>
+      <div class="card">
         <h3>Coverage</h3>
         <div class="progress"><div id="progressBar"></div></div>
         <div class="stats">
@@ -214,7 +226,7 @@ UI_HTML = r"""<!doctype html>
               </div>
             </div>
           </div>
-          <div class="hint">Enter to send · Shift+Enter for a new line · settings are local to this run</div>
+          <div class="hint">Enter to send · Shift+Enter for a new line · /btw &lt;note&gt; while running · settings are local to this run</div>
         </div>
       </div>
     </section>
@@ -245,7 +257,7 @@ const S = {
     read_only: false, mcp_config: '', shell_mode: 'allow', http_approval: 'never'
   },
   task: '', events: [], eventKey: '', active: false, runId: '', sessionId: '',
-  tab: 'engagement', autoScroll: true
+  selectedSession: '', sessions: [], tab: 'engagement', autoScroll: true
 };
 const GROUPS = [
   {id:'engagement', label:'Engagement', fields:[
@@ -340,7 +352,7 @@ function syncScope() {
   $('sideMode').textContent = (S.settings.mode || '—') + ' / ' + (S.settings.autonomy || '—');
   $('scopeChip').innerHTML = targets.length ? `⚙ <b>${targets.length} target${targets.length===1?'':'s'}</b> · ${esc(S.settings.authorized_by || 'authorization needed')}` : '⚙ <b>No targets configured</b> — open settings';
 }
-function payload(task) { return {...S.settings, task}; }
+function payload(task) { return {...S.settings, task, resume_session: S.selectedSession || ''}; }
 async function loadDefaults() {
   try {
     const r = await fetch('/api/defaults'); const d = await r.json();
@@ -356,20 +368,32 @@ async function loadDefaults() {
 }
 async function start() {
   const task = $('task').value.trim();
-  if (!task) { $('task').focus(); toast('Describe the task first'); return; }
+  if (task.startsWith('/btw ')) {
+    if (!S.active) { toast('/btw needs an active run'); return; }
+    try {
+      const r = await fetch('/api/btw', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({text: task.slice(5).trim()})});
+      const d = await r.json(); if (!r.ok) throw new Error(d.error || ('HTTP ' + r.status));
+      $('task').value = ''; toast('BTW note queued for the next agent step');
+    } catch (e) { toast('BTW failed: ' + e); }
+    return;
+  }
+  if (!task && S.selectedSession) $('task').value = 'Continue the engagement from where it left off.';
+  const finalTask = $('task').value.trim();
+  if (!finalTask) { $('task').focus(); toast('Describe the task first'); return; }
   if (!S.settings.targets.trim() || !S.settings.authorized_by.trim()) { openSettings('engagement'); toast('Add targets and the authorizing party'); return; }
   $('startBtn').disabled = true; $('startBtn').textContent = 'Starting…';
   try {
-    const r = await fetch('/api/run', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(payload(task))});
+    const r = await fetch('/api/run', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(payload(finalTask))});
     const d = await r.json();
     if (!r.ok) throw new Error(d.error || ('HTTP ' + r.status));
     S.runId = d.run_id; S.events = []; S.eventKey = '';
+    if (!S.selectedSession) S.selectedSession = '';
     $('empty').style.display = 'none';
     $('runPill').style.display = 'inline-flex'; $('runPill').textContent = 'run ' + d.run_id;
     toast('Engagement started');
     await refresh();
   } catch (e) { toast('Start failed: ' + e); }
-  finally { $('startBtn').disabled = false; $('startBtn').textContent = 'Start scan'; }
+  finally { $('startBtn').disabled = false; $('startBtn').textContent = S.selectedSession ? 'Continue session' : 'Start scan'; }
 }
 async function stop() {
   try { await fetch('/api/stop', {method:'POST'}); toast('Stop requested'); await refresh(); }
@@ -418,14 +442,32 @@ function renderEvents(data) {
   const near = $('chat').scrollHeight - $('chat').scrollTop - $('chat').clientHeight < 140;
   if (near) $('chat').scrollTop = $('chat').scrollHeight;
 }
+function renderSessions(sessions) {
+  S.sessions = sessions || [];
+  const el = $('sessionList');
+  if (!S.sessions.length) { el.innerHTML = '<div class="tip">No sessions yet.</div>'; return; }
+  el.innerHTML = S.sessions.map(s => `<button class="session ${S.selectedSession===s.id?'active':''}" data-session="${esc(s.id)}"><div class="sid">${esc(s.id)}</div><div class="stask">${esc(s.role || '')} · ${esc((s.task||'').slice(0,60))}</div></button>`).join('');
+  el.querySelectorAll('[data-session]').forEach(b => b.onclick = () => {
+    S.selectedSession = b.dataset.session; S.events = []; S.eventKey = '';
+    $('empty').style.display = 'none'; refresh();
+  });
+}
+function newSession() {
+  S.selectedSession = ''; S.events = []; S.eventKey = ''; S.sessionId = '';
+  $('messages').style.display = 'none'; $('messages').innerHTML = ''; $('empty').style.display = '';
+  $('task').value = ''; $('task').focus(); syncScope();
+}
 async function refresh() {
   try {
-    const r = await fetch('/api/chat'); const d = await r.json();
+    const endpoint = S.selectedSession ? '/api/chat?session=' + encodeURIComponent(S.selectedSession) : '/api/chat';
+    const r = await fetch(endpoint); const d = await r.json();
     S.active = !!d.active; S.sessionId = d.session_id || '';
+    renderSessions(d.sessions || []);
     $('statusPill').className = 'pill ' + (d.active ? 'live' : (d.returncode && d.returncode !== 0 ? 'error' : ''));
     $('statusText').textContent = d.active ? 'running' : (d.returncode === null ? 'idle' : (d.returncode === 0 ? 'complete' : 'stopped'));
     $('stopBtn').style.display = d.active ? 'inline-block' : 'none';
     $('startBtn').style.display = d.active ? 'none' : 'inline-block';
+    $('startBtn').textContent = S.selectedSession ? 'Continue session' : 'Start scan';
     $('typing').classList.toggle('on', d.active);
     $('typingText').textContent = d.active ? 'Agent is thinking, planning, or running a tool…' : '';
     const p = d.progress || {};
@@ -444,6 +486,7 @@ async function refresh() {
   }
 }
 $('settingsBtn').onclick = () => openSettings();
+$('newSession').onclick = newSession;
 $('closeSettings').onclick = () => $('settings').close();
 $('saveSettings').onclick = () => { $('settings').close(); syncScope(); };
 $('startBtn').onclick = start;

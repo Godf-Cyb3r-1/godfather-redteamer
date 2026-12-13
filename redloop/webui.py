@@ -138,6 +138,7 @@ class RunManager:
         self.run_dir: Path | None = None
         self.run_id = ""
         self.started_at = ""
+        self.session_id = ""
 
     def _run_dirs(self) -> Path:
         return ensure_dir(self.home / "ui-runs")
@@ -149,9 +150,20 @@ class RunManager:
         with self.lock:
             if self.active():
                 raise RuntimeError("a run is already active; stop it first")
+            resume_session = str(payload.get("resume_session") or "").strip()
             run_id = time.strftime("%Y%m%d-%H%M%S", time.gmtime()) + "-" + secrets.token_hex(2)
             run_dir = ensure_dir(self._run_dirs() / run_id)
-            scope_raw = _build_scope(payload)
+            if resume_session:
+                try:
+                    resume = Session.load(self.home, resume_session)
+                except FileNotFoundError as exc:
+                    raise ValueError(f"session not found: {resume_session}") from exc
+                scope_raw = dict(resume.meta.get("scope") or {})
+                if not scope_raw.get("targets"):
+                    raise ValueError("session has no stored scope")
+            else:
+                resume = None
+                scope_raw = _build_scope(payload)
             config_raw = _build_config(payload, self.base_config, run_dir)
             scope_path = run_dir / "scope.json"
             config_path = run_dir / "config.json"
@@ -169,8 +181,6 @@ class RunManager:
                 "--config",
                 str(config_path),
                 "run",
-                "--scope",
-                str(scope_path),
                 "--task",
                 task,
                 "--role",
@@ -182,6 +192,10 @@ class RunManager:
                 "--max-turns",
                 str(int(payload.get("max_turns") or config_raw["max_turns"])),
             ]
+            if resume_session:
+                cmd.extend(["--resume", resume_session])
+            else:
+                cmd.extend(["--scope", str(scope_path)])
             if bool(payload.get("read_only")):
                 cmd.append("--read-only")
             if bool(payload.get("allow_active")):
@@ -222,10 +236,12 @@ class RunManager:
                 text=True,
                 start_new_session=True,
             )
+            log.close()
             self.process = process
             self.run_dir = run_dir
             self.run_id = run_id
             self.started_at = iso_ts()
+            self.session_id = resume_session
             return {
                 "run_id": run_id,
                 "pid": process.pid,
@@ -245,6 +261,11 @@ class RunManager:
             return None
 
     def _session(self) -> Session | None:
+        if self.session_id:
+            try:
+                return Session.load(self.home, self.session_id)
+            except Exception:
+                pass
         rows = Session.list(self.home, limit=60)
         for row in rows:
             created = str(row.get("created_at") or "")
@@ -301,9 +322,16 @@ class RunManager:
             "progress": self._progress(),
         }
 
-    def chat(self) -> dict[str, Any]:
+    def chat(self, session_id: str | None = None) -> dict[str, Any]:
         status = self.status()
-        session = self._session()
+        session = None
+        if session_id:
+            try:
+                session = Session.load(self.home, session_id)
+            except Exception:
+                session = None
+        if session is None:
+            session = self._session()
         events: list[dict[str, Any]] = []
         if session is not None:
             try:
@@ -312,6 +340,21 @@ class RunManager:
                 events = []
         status["events"] = events
         return status
+
+    def btw(self, text: str) -> dict[str, Any]:
+        text = str(text or "").strip()
+        if not text:
+            raise ValueError("text is required")
+        if not self.active():
+            raise RuntimeError("no active run; start a run before using /btw")
+        session = self._session()
+        if session is None:
+            raise RuntimeError("active session not found")
+        inbox = session.dir / "inbox.jsonl"
+        with open(inbox, "a", encoding="utf-8") as handle:
+            handle.write(json.dumps({"text": text, "source": "btw"}, ensure_ascii=False) + "\n")
+            handle.flush()
+        return {"queued": True, "session_id": session.id}
 
     def stop(self) -> dict[str, Any]:
         with self.lock:
@@ -375,7 +418,15 @@ def make_handler(home: Path, base_config: Config):
                     self._json(200, manager.status())
                     return
                 if path == "/api/chat":
-                    self._json(200, manager.chat())
+                    query = urlsplit(self.path).query
+                    selected = ""
+                    for part in query.split("&"):
+                        if part.startswith("session="):
+                            selected = unquote(part.split("=", 1)[1])
+                    self._json(200, manager.chat(selected or None))
+                    return
+                if path == "/api/sessions":
+                    self._json(200, {"sessions": Session.list(home, limit=100)})
                     return
                 if path.startswith("/api/sessions/") and path.endswith("/events"):
                     session_id = path[len("/api/sessions/") : -len("/events")].strip("/")
@@ -400,6 +451,14 @@ def make_handler(home: Path, base_config: Config):
                     self._json(200, manager.stop())
                 except Exception as exc:  # noqa: BLE001
                     self._json(500, {"error": str(exc)})
+                return
+            if path == "/api/btw":
+                try:
+                    length = int(self.headers.get("Content-Length") or 0)
+                    payload = json.loads(self.rfile.read(length).decode("utf-8"))
+                    self._json(200, manager.btw(str(payload.get("text") or "")))
+                except Exception as exc:  # noqa: BLE001
+                    self._json(400, {"error": str(exc)})
                 return
             if path != "/api/run":
                 self._json(404, {"error": "not found"})
