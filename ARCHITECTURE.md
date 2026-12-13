@@ -297,7 +297,7 @@ Planner batches use `exec/scheduler.py`, not free-form model tool calls. A batch
 
 `reason/chains.py` maps findings to capabilities and searches for paths to `data`, `admin`, `ato`, or `rce` using A*. Edges are static enablers (`info_leak -> object_id`, `object_id -> data`, `token -> ato`, ...) but a path is only emitted when the corresponding finding nodes exist. Each step carries its finding ID, severity, confidence, and evidence IDs.
 
-The chain is a hypothesis composition tool, not proof by itself. It ranks what to validate next.
+The chain is a hypothesis composition tool, not proof by itself. It ranks what to validate next. Privileged `Role` nodes from responses become `role_discovery` enablers; `knowledge_ingest` stores graphicle recall as `Knowledge` nodes and matching IDs are attached to chains as supporting evidence.
 
 ## 7.10 Schema intake and state
 
@@ -305,9 +305,13 @@ The chain is a hypothesis composition tool, not proof by itself. It ranks what t
 
 ## 7.11 Active probes and auth depth
 
-`tools/active.py` adds `input_probe` (baseline vs markers, reflection/status/error differentials) and `mass_assignment_probe` (privilege/billing fields on write endpoints). Both are active HTTP actions and go through policy.
+`tools/active.py` adds `input_probe` (baseline vs markers, reflection/status/error differentials), `mass_assignment_probe` (privilege/billing fields), `state_probe` (replay/race), `ssrf_probe`, `xxe_probe`, `upload_probe`, and `deserialization_probe`. All are active HTTP actions and go through policy.
 
 `http_request` maintains a per-session cookie jar. `auth_compare`/`auth_matrix` accept method and body, allowing state-changing authorization comparisons when active mode is enabled.
+
+## 7.12 Observation signals
+
+`reason/signals.py` records compact blackboard signals: authorization differentials, active differentials, data-exposure candidates, high-value surfaces, and blocks. `reason/signals.py` is consulted by the VOI scorer (matching signals boost obligations) and by the context compiler (top signals only). `coverage_inject` defaults to false, so the LLM gets a compact blackboard rather than step-by-step instructions.
 
 ## 8. Findings and evidence
 

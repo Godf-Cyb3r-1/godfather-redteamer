@@ -9,6 +9,7 @@ from .config import Config
 from .context.compiler import ContextCompiler
 from .context.store import ContextStore, estimate_tokens
 from .cookies import CookieJar
+from .reason.signals import observe_tool
 from .llm import Provider, build_tool_schemas
 from .policy import Policy
 from .redact import redact_args
@@ -38,6 +39,7 @@ class AgentLoop:
         controller: Any = None,
         scheduler: Any = None,
         cookies: Any = None,
+        signals: Any = None,
     ):
         self.session = session
         self.provider = provider
@@ -56,6 +58,7 @@ class AgentLoop:
         self.controller = controller
         self.scheduler = scheduler
         self.cookies = cookies or CookieJar()
+        self.signals = signals
         self._planner_ran = False
         self.context = ContextCompiler(session, config, context_store) if context_store is not None or config.context_mode != "full" else None
         self.projector = None
@@ -79,6 +82,7 @@ class AgentLoop:
             coverage=coverage,
             context_store=context_store,
             cookies=self.cookies,
+            signals=signals,
         )
     def run(self, task: str, max_turns: int | None = None) -> str:
         self.turn += 1
@@ -93,7 +97,7 @@ class AgentLoop:
                 if batch:
                     self._run_plan_batch(batch, turn, step)
                     continue
-                if self._planner_ran and self.config.planner_auto_finish:
+                if self._planner_ran and self.config.planner_auto_finish and not deferred:
                     return self._auto_finish(turn, step, deferred)
             plan_note = ""
             if self.controller is not None and self.config.autonomy == "hybrid":
@@ -112,6 +116,7 @@ class AgentLoop:
                     graph=self.graph,
                     coverage=self.coverage,
                     reserved_tokens=reserved,
+                    signals=self.signals,
                 )
                 messages = [{"role": "system", "content": self.system_prompt}] + bundle.messages
             else:
@@ -176,6 +181,11 @@ class AgentLoop:
                         "evidence_id": result.evidence_id,
                     },
                 )
+                if self.signals is not None:
+                    try:
+                        observe_tool(self.signals, call.name, call.arguments, result.content, result.is_error, result.evidence_id)
+                    except Exception:
+                        pass
                 if self.projector is not None:
                     try:
                         self.projector.project_tool(
@@ -278,6 +288,11 @@ class AgentLoop:
                     "evidence_id": result.evidence_id,
                 },
             )
+            if self.signals is not None:
+                try:
+                    observe_tool(self.signals, action.tool, action.args, result.content, result.is_error, result.evidence_id)
+                except Exception:
+                    pass
             if self.projector is not None:
                 try:
                     self.projector.project_tool(

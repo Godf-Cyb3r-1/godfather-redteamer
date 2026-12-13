@@ -21,6 +21,7 @@ ASSET = "Asset"
 ROLE = "Role"
 OBJECT_TYPE = "ObjectType"
 STATE = "State"
+KNOWLEDGE = "Knowledge"
 
 NODE_TYPES = {
     ENGAGEMENT,
@@ -39,6 +40,7 @@ NODE_TYPES = {
     ROLE,
     OBJECT_TYPE,
     STATE,
+    KNOWLEDGE,
 }
 
 # Edge types
@@ -62,6 +64,7 @@ ACCEPTS = "ACCEPTS"
 RETURNS_TYPE = "RETURNS_TYPE"
 TRANSITIONS_TO = "TRANSITIONS_TO"
 HAS_FIELD = "HAS_FIELD"
+INFORMS = "INFORMS"
 
 EDGE_TYPES = {
     COVERS,
@@ -84,4 +87,5 @@ EDGE_TYPES = {
     RETURNS_TYPE,
     TRANSITIONS_TO,
     HAS_FIELD,
+    INFORMS,
 }

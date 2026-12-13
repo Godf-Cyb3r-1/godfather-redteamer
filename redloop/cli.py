@@ -30,6 +30,7 @@ from .redact import redact_args
 from .report import write_report
 from .report_export import export_report
 from .reason.chains import find_chains
+from .reason.signals import SignalStore
 from .scope import Scope
 from .server import serve
 from .session import Session, default_home, engagement_dir, sessions_root
@@ -300,7 +301,8 @@ def cmd_run(args: argparse.Namespace) -> int:
     graph = GraphStore(eng_dir / "graph.db")
     context_store = ContextStore(eng_dir / "context.db")
     ledger = AttemptLedger(eng_dir)
-    controller = AutonomousController(graph, coverage, cfg, ledger)
+    signals = SignalStore(eng_dir)
+    controller = AutonomousController(graph, coverage, cfg, ledger, signals=signals)
     scheduler = Scheduler(HealthMonitor())
     for spec in build_planning_tools(controller):
         registry.register(spec)
@@ -373,6 +375,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         context_store=context_store,
         controller=controller,
         scheduler=scheduler,
+        signals=signals,
     )
     loop.printer = printer
     try:
@@ -721,7 +724,7 @@ def cmd_plan(args: argparse.Namespace) -> int:
     graph = GraphStore(eng_dir / "graph.db")
     coverage = ObligationStore(eng_dir)
     ledger = AttemptLedger(eng_dir)
-    controller = AutonomousController(graph, coverage, cfg, ledger)
+    controller = AutonomousController(graph, coverage, cfg, ledger, signals=SignalStore(eng_dir))
     if args.action == "next":
         actions, deferred = controller.next_batch(limit=args.limit)
         print(
@@ -775,6 +778,7 @@ def cmd_chain(args: argparse.Namespace) -> int:
                         "impact": chain.impact,
                         "rationale": chain.rationale,
                         "targets": chain.targets,
+                        "knowledge_ids": chain.knowledge_ids,
                         "steps": [
                             {
                                 "capability": step.capability,

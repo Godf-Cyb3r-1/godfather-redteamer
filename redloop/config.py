@@ -28,7 +28,7 @@ DEFAULTS: dict[str, Any] = {
     "tool_output_limit": 20_000,
     "max_subagent_depth": 1,
     "workspace": ".",
-    "coverage_inject": True,
+    "coverage_inject": False,
     "context_mode": "dag_rag",       # full | recent | dag_rag
     "context_budget_tokens": 24000,
     "context_recent_messages": 8,

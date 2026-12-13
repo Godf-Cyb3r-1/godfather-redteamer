@@ -68,6 +68,26 @@ CAPABILITIES: dict[str, Capability] = {
         "mass.probe", "mass_assignment_probe", ("input.mass_assignment",), 2.0, 0.4,
         "send privilege/billing fields to a write endpoint and inspect acceptance",
     ),
+    "state.probe": Capability(
+        "state.probe", "state_probe", ("state.idempotency", "race.condition"), 3.0, 0.45,
+        "replay and race a state-changing request; compare outcomes and side effects",
+    ),
+    "ssrf.probe": Capability(
+        "ssrf.probe", "ssrf_probe", ("input.ssrf",), 2.0, 0.45,
+        "localhost/metadata/file URL candidates on one parameter",
+    ),
+    "xxe.probe": Capability(
+        "xxe.probe", "xxe_probe", ("input.xxe",), 2.0, 0.4,
+        "XML external-entity marker against an in-scope parser",
+    ),
+    "upload.probe": Capability(
+        "upload.probe", "upload_probe", ("upload.insecure",), 2.0, 0.35,
+        "benign SVG/HTML marker upload and stored-file inspection",
+    ),
+    "deser.probe": Capability(
+        "deser.probe", "deserialization_probe", ("input.deserialization",), 2.0, 0.45,
+        "language-specific serialized markers and parser-error inspection",
+    ),
 }
 
 
@@ -197,6 +217,57 @@ def build_action(obligation: dict[str, Any], graph: Any, config: Config) -> Plan
         if not url:
             return None
         return _action(CAPABILITIES["http.method"], {"url": url, "method": "HEAD"}, obligation, f"HEAD {url}")
+
+    if prop in {"state.idempotency", "race.condition"}:
+        if not getattr(config, "redteam", False):
+            return None
+        url = endpoint_url(graph, subject)
+        method = str(props.get("method") or "POST").upper()
+        if not url or method not in {"POST", "PUT", "PATCH", "DELETE"}:
+            return None
+        args = {"url": url, "method": method, "body": {}, "replays": 2}
+        if prop == "race.condition":
+            args["concurrent"] = 2
+        return _action(CAPABILITIES["state.probe"], args, obligation, f"{prop} probe on {method} {url}")
+
+    if prop == "input.ssrf":
+        if not getattr(config, "redteam", False):
+            return None
+        url = endpoint_url(graph, subject)
+        parameter = str(context.get("parameter") or "")
+        if not url or not parameter:
+            return None
+        method = str(props.get("method") or "GET").upper()
+        return _action(
+            CAPABILITIES["ssrf.probe"],
+            {"url": url, "parameter": parameter, "location": context.get("location") or "query", "method": method if method in {"GET", "POST", "PUT", "PATCH"} else "GET"},
+            obligation,
+            f"SSRF candidates on {parameter} at {url}",
+        )
+
+    if prop == "input.xxe":
+        if not getattr(config, "redteam", False):
+            return None
+        url = endpoint_url(graph, subject)
+        if not url:
+            return None
+        return _action(CAPABILITIES["xxe.probe"], {"url": url}, obligation, f"XXE marker on {url}")
+
+    if prop == "upload.insecure":
+        if not getattr(config, "redteam", False):
+            return None
+        url = endpoint_url(graph, subject)
+        if not url:
+            return None
+        return _action(CAPABILITIES["upload.probe"], {"url": url}, obligation, f"upload marker on {url}")
+
+    if prop == "input.deserialization":
+        if not getattr(config, "redteam", False):
+            return None
+        url = endpoint_url(graph, subject)
+        if not url:
+            return None
+        return _action(CAPABILITIES["deser.probe"], {"url": url}, obligation, f"serialized markers on {url}")
 
     if prop in {"input.injection", "input.mass_assignment"}:
         if not getattr(config, "redteam", False):

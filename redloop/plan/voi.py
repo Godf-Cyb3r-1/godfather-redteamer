@@ -118,6 +118,7 @@ def score(
     action: PlannedAction | None,
     subject_counts: dict[str, int],
     ledger: AttemptLedger | None,
+    signal_boost: float = 0.0,
 ) -> float:
     prop = str(obligation.get("property") or "")
     priority = float(obligation.get("priority") or 5)
@@ -127,7 +128,7 @@ def score(
     cost = action.cost if action else 2.0
     risk = action.risk if action else 0.5
     repeats = ledger.recent(str(obligation.get("id") or ""), action.tool if action else None) if ledger else 0
-    return round(priority * 0.55 + impact * 0.45 + info_gain - cost * 0.15 - risk * 0.4 - repeats * 1.5, 4)
+    return round(priority * 0.55 + impact * 0.45 + info_gain - cost * 0.15 - risk * 0.4 - repeats * 1.5 + signal_boost, 4)
 
 
 def rank(
@@ -136,6 +137,7 @@ def rank(
     config: Config,
     ledger: AttemptLedger | None,
     limit: int = 20,
+    signals: Any = None,
 ) -> list[dict[str, Any]]:
     subject_counts: dict[str, int] = {}
     for obligation in obligations:
@@ -143,15 +145,22 @@ def rank(
         subject_counts[subject] = subject_counts.get(subject, 0) + 1
 
     ranked = []
+    signal_rows = signals.top(limit=40) if signals is not None else []
     for obligation in obligations:
         if obligation.get("status") not in {"open", "inconclusive"}:
             continue
         action = build_action(obligation, graph, config)
+        subject = str(obligation.get("subject") or "")
+        boost = 0.0
+        for signal in signal_rows:
+            target = str(signal.get("target") or "")
+            if target and (target in subject or subject in target):
+                boost += 1.2
         ranked.append(
             {
                 "obligation": obligation,
                 "action": action,
-                "score": score(obligation, action, subject_counts, ledger),
+                "score": score(obligation, action, subject_counts, ledger, signal_boost=min(2.5, boost)),
                 "executable": action is not None,
             }
         )

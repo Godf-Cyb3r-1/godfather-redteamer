@@ -32,8 +32,9 @@ class Planner:
         config: Config,
         ledger: Any = None,
         limit: int = 30,
+        signals: Any = None,
     ) -> Plan:
-        ranked = voi.rank(obligations, graph, config, ledger, limit=limit)
+        ranked = voi.rank(obligations, graph, config, ledger, limit=limit, signals=signals)
         merged: dict[str, PlannedAction] = {}
         deferred: list[dict[str, Any]] = []
         for item in ranked:

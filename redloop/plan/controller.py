@@ -11,17 +11,18 @@ from .voi import AttemptLedger
 
 
 class AutonomousController:
-    def __init__(self, graph: Any, coverage: Any, config: Any, ledger: AttemptLedger):
+    def __init__(self, graph: Any, coverage: Any, config: Any, ledger: AttemptLedger, signals: Any = None):
         self.graph = graph
         self.coverage = coverage
         self.config = config
         self.ledger = ledger
+        self.signals = signals
         self.planner = Planner()
         self.last_plan = Plan()
 
     def next_batch(self, limit: int | None = None) -> tuple[list[PlannedAction], list[dict[str, Any]]]:
         gaps = self.coverage.gaps(limit=100) if self.coverage is not None else []
-        plan = self.planner.plan(gaps, self.graph, self.config, self.ledger, limit=100)
+        plan = self.planner.plan(gaps, self.graph, self.config, self.ledger, limit=100, signals=self.signals)
         self.last_plan = plan
         max_batch = max(1, int(limit or getattr(self.config, "planner_batch", 4)))
         chosen: list[PlannedAction] = []
@@ -84,6 +85,28 @@ class AutonomousController:
             else:
                 status = "covered"
                 note += " | no differential observed"
+        elif action.tool == "state_probe":
+            try:
+                payload = json.loads(content)
+            except json.JSONDecodeError:
+                payload = {}
+            if payload.get("differential"):
+                status = "inconclusive"
+                note += " | distinct replay/concurrent outcomes; validate before reporting"
+            else:
+                status = "covered"
+                note += " | no replay/concurrency differential"
+        elif action.tool in {"ssrf_probe", "xxe_probe", "upload_probe", "deserialization_probe"}:
+            try:
+                payload = json.loads(content)
+            except json.JSONDecodeError:
+                payload = {}
+            if payload.get("differential"):
+                status = "inconclusive"
+                note += " | marker/differential observed; validate before reporting"
+            else:
+                status = "covered"
+                note += " | no marker differential"
         elif action.tool in {"tls_info", "subdomain_enum", "api_discover", "crawl", "js_analyze", "port_check"}:
             status = "covered"
         else:

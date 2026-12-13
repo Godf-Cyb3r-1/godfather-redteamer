@@ -264,8 +264,10 @@ Useful `run` flags:
 | `auth_compare` | recon | Same request as two configured identities; diff status/length/JSON keys |
 | `auth_matrix` | recon | All configured identity pairs on one URL; authorization matrix |
 | `input_probe` / `mass_assignment_probe` | http | Marker payload and privilege-field differentials with evidence |
+| `state_probe` / `ssrf_probe` / `xxe_probe` / `upload_probe` / `deserialization_probe` | http | Replay/race, SSRF, XXE, upload, and serialized-marker differentials |
 | `openapi_ingest` / `graphql_introspect` / `websocket_probe` | recon | Schema/state/type intake and WebSocket handshake |
 | `chain_analysis` | local | Rank evidence-backed attack chains |
+| `knowledge_ingest` | local | Store graphicle source evidence as a Knowledge node |
 | `spawn_workers` | subagent | Run up to `parallel_workers` specialist children concurrently |
 | `tool_status` / `tool_plan` / `tool_ensure` | local/shell | Detect, plan, and dynamically install CLI tools |
 | `sandbox_backends` / `sandboxed_shell` | local/shell | Bubblewrap/firejail/Docker execution |
@@ -483,6 +485,8 @@ object_id -> data
 
 Each chain has an impact score, confidence, targets, finding IDs, and evidence IDs. Edges are usable only when both findings exist; the search is A* over capability names (`info_leak`, `object_id`, `auth_bypass`, `ssrf`, `file_read`, `token`, `write`, `admin`, `rce`, `ato`, `data`).
 
+Privileged `Role` nodes discovered from responses become `role_discovery` enablers. `knowledge_ingest` stores graphicle recall as `Knowledge` nodes; matching knowledge IDs are attached to the chain as supporting evidence.
+
 ### Schema intake
 
 ```bash
@@ -499,9 +503,20 @@ OpenAPI ingestion creates endpoints, query/body parameters, object types, and st
 ```bash
 input_probe {"url": "...?q=1", "parameter": "q", "location": "query"}
 mass_assignment_probe {"url": "https://app.example.com/api/users/1", "method": "PATCH"}
+state_probe {"url": "https://app.example.com/api/invites", "method": "POST", "replays": 2, "concurrent": 2}
+ssrf_probe {"url": "...?url=1", "parameter": "url"}
+xxe_probe {"url": "https://app.example.com/api/import"}
+upload_probe {"url": "https://app.example.com/api/avatar"}
+deserialization_probe {"url": "https://app.example.com/api/session"}
 ```
 
-`input_probe` sends a baseline and marker payloads, then reports reflection, status/length deltas, error markers, and evidence. `mass_assignment_probe` sends privilege/billing fields to a write endpoint. Both are active HTTP actions and require `--allow-active` (or `auto`).
+`input_probe` sends a baseline and marker payloads, then reports reflection, status/length deltas, error markers, and evidence. `mass_assignment_probe` sends privilege/billing fields to a write endpoint. `state_probe` replays and races a state-changing request. `ssrf_probe` tests localhost/metadata/file candidates; `xxe_probe` sends an external-entity marker; `upload_probe` uploads a benign SVG/HTML marker; `deserialization_probe` sends language-specific serialized markers without a gadget chain.
+
+All are active HTTP actions and require `--allow-active` (or `auto`).
+
+### Observation signals
+
+Tool results now produce compact blackboard signals (`authorization_differential`, `active_differential`, `data_exposure_candidate`, `high_value_surface`, `blocked`). The planner boosts obligations related to a signal, and the context compiler shows the top signals to the LLM. Step-by-step coverage injection is off by default; the LLM sees a compact blackboard and decides, instead of being told every move.
 
 ### Auth depth
 
@@ -803,6 +818,7 @@ RedLoop borrows the harness shape, not the code. If you need sandboxed execution
 - [x] Parallel specialist workers and planner batch execution
 - [x] Delegation QA, annotated proof frames, HTML/LaTeX reports with OWASP matrix
 - [x] Chain A*, OpenAPI/GraphQL/WebSocket intake, active input probes, cookie jar
+- [x] Observation signals, role/knowledge chain enablers, coverage injection off by default
 - [x] Cross-platform CI (Linux, macOS, Windows)
 - [ ] Chain search over capability gains (A*)
 - [ ] Active exploit capability contracts + state-machine inference

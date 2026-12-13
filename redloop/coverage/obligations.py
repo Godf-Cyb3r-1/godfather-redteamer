@@ -312,6 +312,20 @@ def generate_obligations(graph: Any, config: Any = None) -> list[dict[str, Any]]
                     "input.mass_assignment",
                     {"parameter": pprops.get("name"), "field": pprops.get("name"), "principal": "unknown"},
                 )
+            param_name = str(pprops.get("name") or "").lower()
+            if any(token in param_name for token in ("url", "uri", "callback", "webhook", "next", "redirect", "image", "fetch", "proxy", "target")):
+                add(
+                    endpoint,
+                    "input.ssrf",
+                    {"parameter": pprops.get("name"), "location": pprops.get("location")},
+                )
+        lower_path = path.lower()
+        if any(token in lower_path for token in ("upload", "avatar", "attachment", "import", "file")):
+            add(endpoint, "upload.insecure", {"surface": "upload"})
+        if any(token in lower_path for token in ("soap", "xml", "import", "feed")):
+            add(endpoint, "input.xxe", {"surface": "xml"})
+        if any(token in lower_path for token in ("deserialize", "session", "remember", "import", "rpc")):
+            add(endpoint, "input.deserialization", {"surface": "serialized"})
 
     for service in services:
         port = int(service["props"].get("port") or 0)

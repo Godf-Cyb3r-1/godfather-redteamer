@@ -36,6 +36,7 @@ class ToolContext:
     coverage: Any = None
     context_store: Any = None
     cookies: Any = None
+    signals: Any = None
 
 
 @dataclass

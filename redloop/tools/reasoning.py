@@ -22,6 +22,7 @@ def build_chain_tools() -> list[ToolSpec]:
                             "impact": chain.impact,
                             "rationale": chain.rationale,
                             "targets": chain.targets,
+                            "knowledge_ids": chain.knowledge_ids,
                             "steps": [
                                 {
                                     "capability": step.capability,

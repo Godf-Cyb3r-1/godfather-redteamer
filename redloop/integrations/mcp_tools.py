@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import hashlib
 from typing import Any
 
 from ..config import Config
 from ..mcp_client import MCPManager
 from ..tools.base import ToolContext, ToolResult, ToolSpec
 from ..util import json_dumps
+from ..world import schema
 
 
 def _mcp(ctx: ToolContext, server: str, tool: str, arguments: dict[str, Any]) -> ToolResult:
@@ -37,6 +39,29 @@ def build_mcp_integration_tools(manager: MCPManager | None, config: Config) -> l
             payload["repo"] = str(args["repo"])
         payload["max_tokens"] = int(args.get("max_tokens") or 2500)
         return _mcp(ctx, "graphicle", "recall_project", payload)
+
+    def knowledge_ingest(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
+        question = str(args.get("question") or "")
+        if not question:
+            return ToolResult("question is required", is_error=True)
+        payload = {"question": question, "max_tokens": int(args.get("max_tokens") or 2500)}
+        if args.get("repo"):
+            payload["repo"] = str(args["repo"])
+        result = _mcp(ctx, "graphicle", "recall_project", payload)
+        if result.is_error:
+            return result
+        if ctx.graph is None:
+            return ToolResult("graph is not available", is_error=True)
+        node_id = "knowledge:" + hashlib.sha256(question.encode()).hexdigest()[:16]
+        ctx.graph.upsert_node(
+            node_id,
+            schema.KNOWLEDGE,
+            question[:200],
+            props={"text": result.content[:20000], "source": "graphicle"},
+            provenance=[f"session:{ctx.session.id}"],
+        )
+        ctx.graph.upsert_edge(f"session:{ctx.session.id}", node_id, schema.INFORMS)
+        return ToolResult(json_dumps({"node": node_id, "chars": len(result.content), "content": result.content[:4000]}))
 
     def knowledge_chain(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
         payload = {
@@ -106,6 +131,21 @@ def build_mcp_integration_tools(manager: MCPManager | None, config: Config) -> l
                 "required": ["source", "target"],
             },
             handler=knowledge_chain,
+            action="local",
+        ),
+        ToolSpec(
+            name="knowledge_ingest",
+            description="Recall source evidence from graphicle and store it as a Knowledge node for chain correlation.",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "question": {"type": "string"},
+                    "repo": {"type": "string"},
+                    "max_tokens": {"type": "integer"},
+                },
+                "required": ["question"],
+            },
+            handler=knowledge_ingest,
             action="local",
         ),
         ToolSpec(

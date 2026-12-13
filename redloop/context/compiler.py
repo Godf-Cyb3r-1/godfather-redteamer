@@ -67,6 +67,7 @@ class ContextCompiler:
         graph: Any = None,
         coverage: Any = None,
         reserved_tokens: int = 0,
+        signals: Any = None,
     ) -> ContextBundle:
         mode = (self.config.context_mode or "dag_rag").lower()
         projected = self.session.messages()
@@ -155,6 +156,14 @@ class ContextCompiler:
         if obligation_lines:
             note_parts.append("Open coverage obligations:")
             note_parts.extend(obligation_lines)
+        if signals is not None:
+            signal_rows = signals.top(limit=8)
+            if signal_rows:
+                note_parts.append("Observed signals (prioritize what they imply, not the label):")
+                for signal in signal_rows:
+                    note_parts.append(
+                        f"- [{signal.get('severity')}] {signal.get('kind')} on {signal.get('target')}: {str(signal.get('detail'))[:220]}"
+                    )
         notes = "\n".join(note_parts) if len(note_parts) > 1 else ""
         if notes and self.store is not None:
             summary_id = self.store.put_node(

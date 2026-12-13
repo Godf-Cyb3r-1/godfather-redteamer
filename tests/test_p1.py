@@ -4,6 +4,7 @@ import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import unquote
 
 from redloop.config import Config
 from redloop.cookies import CookieJar
@@ -82,6 +83,8 @@ class OpenAPITests(unittest.TestCase):
 
 
 class Handler(BaseHTTPRequestHandler):
+    state_counter = 0
+
     def do_GET(self):
         if self.path.startswith("/login"):
             self.send_response(200)
@@ -95,10 +98,39 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(b"me")
             return
+        if self.path.startswith("/ssrf"):
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"root:x:0:0:root:/root:/bin/bash" if "file:///etc/passwd" in unquote(self.path) else b"ok")
+            return
         self.send_response(200)
         self.send_header("Content-Type", "text/plain")
         self.end_headers()
         self.wfile.write(self.path.encode())
+
+    def do_POST(self):
+        if self.path.startswith("/state"):
+            Handler.state_counter += 1
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(json.dumps({"count": Handler.state_counter}).encode())
+            return
+        length = int(self.headers.get("Content-Length") or 0)
+        body = self.rfile.read(length).decode("utf-8", "replace")
+        if self.path.startswith("/xml"):
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"root:x:0:0:root:/root:/bin/bash" if "file:///etc/passwd" in body else b"xml")
+            return
+        if self.path.startswith("/upload"):
+            self.send_response(201)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(b'{"url": "/files/redloop_probe.svg"}')
+            return
+        self.send_response(405)
+        self.end_headers()
 
     def do_PATCH(self):
         length = int(self.headers.get("Content-Length") or 0)
@@ -197,6 +229,35 @@ class ActiveProbeTests(unittest.TestCase):
             second = registry.execute("http_request", {"url": f"http://127.0.0.1:{self.port}/me"}, ctx)
             self.assertFalse(second.is_error, second.content)
             self.assertIn('"status": 200', second.content)
+
+    def test_state_probe(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ctx, registry = self.context(Path(tmp))
+            result = registry.execute(
+                "state_probe",
+                {"url": f"http://127.0.0.1:{self.port}/state", "method": "POST", "body": {}, "replays": 3, "concurrent": 3},
+                ctx,
+            )
+            self.assertFalse(result.is_error, result.content)
+            payload = json.loads(result.content)
+            self.assertTrue(payload["differential"])
+
+    def test_ssrf_xxe_upload(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ctx, registry = self.context(Path(tmp))
+            ssrf = registry.execute(
+                "ssrf_probe",
+                {"url": f"http://127.0.0.1:{self.port}/ssrf?url=base", "parameter": "url"},
+                ctx,
+            )
+            self.assertFalse(ssrf.is_error, ssrf.content)
+            self.assertTrue(json.loads(ssrf.content)["differential"])
+            xxe = registry.execute("xxe_probe", {"url": f"http://127.0.0.1:{self.port}/xml"}, ctx)
+            self.assertFalse(xxe.is_error, xxe.content)
+            self.assertTrue(json.loads(xxe.content)["differential"])
+            upload = registry.execute("upload_probe", {"url": f"http://127.0.0.1:{self.port}/upload"}, ctx)
+            self.assertFalse(upload.is_error, upload.content)
+            self.assertTrue(json.loads(upload.content)["differential"])
 
 
 if __name__ == "__main__":

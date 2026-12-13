@@ -33,6 +33,7 @@ EDGES: dict[str, set[str]] = {
     "write": {"admin", "data"},
     "admin": {"data", "ato"},
     "rce": {"data", "admin"},
+    "role_discovery": {"auth_bypass", "admin", "data"},
 }
 IMPACT = {
     "info_leak": 2,
@@ -46,6 +47,7 @@ IMPACT = {
     "rce": 10,
     "ato": 10,
     "data": 10,
+    "role_discovery": 4,
 }
 
 
@@ -67,6 +69,7 @@ class Chain:
     impact: str
     targets: list[str] = field(default_factory=list)
     rationale: str = ""
+    knowledge_ids: list[str] = field(default_factory=list)
 
     @property
     def capabilities(self) -> list[str]:
@@ -117,7 +120,35 @@ def collect_findings(graph: Any) -> list[dict[str, Any]]:
                 "capability": _capability_for({"title": node.get("key"), **props}),
             }
         )
+    for node in graph.list_nodes(schema.ROLE, limit=500):
+        name = str(node.get("key") or "").lower()
+        if not any(token in name for token in ("admin", "owner", "billing", "support", "staff", "superuser", "root")):
+            continue
+        findings.append(
+            {
+                "id": node["id"],
+                "title": f"Discovered privileged role: {node.get('key')}",
+                "severity": "info",
+                "status": "confirmed",
+                "target": "",
+                "confidence": "medium",
+                "evidence_ids": [],
+                "capability": "role_discovery",
+            }
+        )
     return findings
+
+
+def _knowledge_ids(graph: Any, chain: "Chain") -> list[str]:
+    blob = " ".join(step.capability + " " + step.title for step in chain.steps).lower()
+    ids = []
+    for node in graph.list_nodes(schema.KNOWLEDGE, limit=500):
+        text = (node.get("key") or "") + " " + str((node.get("props") or {}).get("text") or "")
+        if any(token in text.lower() for token in blob.split() if len(token) > 3):
+            ids.append(node["id"])
+        if len(ids) >= 5:
+            break
+    return ids
 
 
 def find_chains(graph: Any, limit: int = 10, max_steps: int = 5) -> list[Chain]:
@@ -160,15 +191,15 @@ def find_chains(graph: Any, limit: int = 10, max_steps: int = 5) -> list[Chain]:
                     impact = max(IMPACT.get(step.capability, 1) for step in steps)
                     targets = sorted({step.target for step in steps if step.target})
                     score = round(impact * confidence + len(steps) * 0.4, 4)
-                    chains.append(
-                        Chain(
-                            steps=steps,
-                            score=score,
-                            impact=max(GOALS & set(step.capability for step in steps), key=lambda x: IMPACT.get(x, 0), default="data"),
-                            targets=targets,
-                            rationale=" -> ".join(step.capability for step in steps),
-                        )
+                    chain = Chain(
+                        steps=steps,
+                        score=score,
+                        impact=max(GOALS & set(step.capability for step in steps), key=lambda x: IMPACT.get(x, 0), default="data"),
+                        targets=targets,
+                        rationale=" -> ".join(step.capability for step in steps),
                     )
+                    chain.knowledge_ids = _knowledge_ids(graph, chain)
+                    chains.append(chain)
                     break
                 for next_capability in EDGES.get(capability, set()):
                     candidates = by_capability.get(next_capability) or []
