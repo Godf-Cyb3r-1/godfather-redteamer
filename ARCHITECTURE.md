@@ -299,11 +299,25 @@ Planner batches use `exec/scheduler.py`, not free-form model tool calls. A batch
 
 The chain is a hypothesis composition tool, not proof by itself. It ranks what to validate next. Privileged `Role` nodes from responses become `role_discovery` enablers; `knowledge_ingest` stores graphicle recall as `Knowledge` nodes and matching IDs are attached to chains as supporting evidence.
 
+`reason/executor.py` turns a chain into actions. Each step is policy-checked, scope-checked by its tool, executed, and recorded with an HTTP status and evidence ID. The executor stops on scope/policy denial or after a small error budget; `chain_execute` and `redloop chain execute` expose it. It maps `object_id`/`auth_bypass`/`admin` to `auth_matrix` when identities exist, `write` to `state_probe`, and read-only capabilities to `http_request`.
+
 ## 7.10 Schema intake and state
 
 `intake/openapi.py` parses OpenAPI JSON and creates endpoints, parameters, object types, and state-action nodes. `tools/intake.py` also performs GraphQL introspection and a WebSocket handshake. State-action paths generate `state.transition`, `state.idempotency`, and `race.condition` obligations.
 
-## 7.11 Active probes and auth depth
+`reason/fsm.py` groups transitions by object. It prefers explicit `TRANSITIONS_TO` edges, falls back to the final action segment in observed paths, and emits an ordered state list plus reverse-order pairs. `fsm_probe` executes late transitions first, then early ones, and reports `out_of_order_accepted` with evidence. The planner maps `state.transition` obligations to this probe.
+
+## 7.11 Auth-flow probes
+
+`tools/state.py` implements the auth-flow layer:
+
+- `csrf_probe` extracts form/meta tokens and compares a form-encoded submit with and without the token.
+- `session_fixation_probe` learns a session cookie, plants an attacker-chosen value, logs in with a configured identity recipe, and checks whether the value survives authentication.
+- `oauth_redirect_probe` tries attacker host, userinfo, suffix, and scheme-relative `redirect_uri` variants against an authorize endpoint.
+- `mfa_probe` sends empty/placeholder OTP codes and can replay a valid code.
+- `sso_probe` reads SAML metadata and submits an unsigned marker assertion to the ACS.
+
+Every network call goes through `http_request`, so scope, redirects, rate limits, cookies, and evidence are shared with manual requests. Write methods still require `allow_active` and a write-granting scope.
 
 `tools/active.py` adds `input_probe` (baseline vs markers, reflection/status/error differentials), `mass_assignment_probe` (privilege/billing fields), `state_probe` (replay/race), `ssrf_probe`, `xxe_probe`, `upload_probe`, and `deserialization_probe`. All are active HTTP actions and go through policy.
 
@@ -311,7 +325,25 @@ The chain is a hypothesis composition tool, not proof by itself. It ranks what t
 
 ## 7.12 Observation signals
 
-`reason/signals.py` records compact blackboard signals: authorization differentials, active differentials, data-exposure candidates, high-value surfaces, and blocks. `reason/signals.py` is consulted by the VOI scorer (matching signals boost obligations) and by the context compiler (top signals only). `coverage_inject` defaults to false, so the LLM gets a compact blackboard rather than step-by-step instructions.
+`reason/signals.py` records compact blackboard signals: authorization differentials, active differentials, data-exposure candidates, high-value surfaces, blocks, auth-flow signals, public buckets, and source leaks. `reason/signals.py` is consulted by the VOI scorer (matching signals boost obligations) and by the context compiler (top signals only). `coverage_inject` defaults to false, so the LLM gets a compact blackboard rather than step-by-step instructions.
+
+## 7.13 Protocol and artifact surface
+
+`tools/protocol.py` covers the non-HTML surface:
+
+- `js_sourcemap` fetches `.map` files, extracts sources, routes, and redacted secret indicators, and reconstructs sources under the engagement directory.
+- `http2_probe` checks TLS ALPN `h2`, sends the HTTP/2 preface, parses the server SETTINGS frame, and tests `h2c` upgrade handling.
+- `apk_analyze` inspects APK manifest strings, DEX/asset URLs and API paths, native ABIs, and redacted secret indicators; a URL download is scope-checked and capped.
+- `cloud_bucket_probe` checks S3/GCS/Azure endpoints for anonymous bucket listing and skips out-of-scope providers.
+- `passive_dns` combines certificate transparency and DNS-over-HTTPS with scoped DNS records.
+
+## 7.14 Automatic knowledge ingestion
+
+`integrations/knowledge.py` is an optional enrichment layer. When MCP is enabled and graphicle is allowlisted, the loop recalls source evidence for the run task and for each recorded finding, then writes `Knowledge` nodes with `INFORMS` edges. It is bounded per run (`knowledge_auto_max`), deduplicates questions, and degrades silently if MCP is unavailable. `--no-auto-knowledge` disables it.
+
+## 7.15 Scope and approvals remain mandatory
+
+The protocol/artifact/chain tools do not bypass the scope gate. `http_request` checks every URL and redirect hop; direct socket code (`http2_probe`) re-checks host, port, and resolved IPs; bucket/source-map/APK URL fetches check scope before the first byte. Active flows (`csrf_probe`, `fsm_probe`, `mfa_probe`, `sso_probe`, `session_fixation_probe`, `chain_execute` writes) check `allow_active` and the scope's write/exploit grant even when invoked by the planner.
 
 ## 8. Findings and evidence
 

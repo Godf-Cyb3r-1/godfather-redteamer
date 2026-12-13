@@ -25,6 +25,17 @@ class CookieJar:
         jar = self._cookies.get((host or "").lower()) or {}
         return "; ".join(f"{name}={value}" for name, value in sorted(jar.items()))
 
+    def set(self, host: str, name: str, value: str) -> None:
+        """Set one cookie directly (used by fixation and replay probes)."""
+        if not name:
+            return
+        jar = self._cookies.setdefault((host or "").lower(), {})
+        jar[str(name)] = str(value)
+
+    def get(self, host: str, name: str) -> str | None:
+        jar = self._cookies.get((host or "").lower()) or {}
+        return jar.get(str(name))
+
     def clear(self, host: str | None = None) -> None:
         if host:
             self._cookies.pop(host.lower(), None)

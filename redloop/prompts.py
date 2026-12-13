@@ -37,6 +37,11 @@ TOOL NOTES
 - `record_finding`, `list_findings`, `update_finding` manage the engagement finding store.
 - `spawn_subagent` starts a specialist child with a narrower tool set.
 - `mcp_call` reaches configured MCP servers; it may be denied unless enabled.
+- `fsm_infer` / `fsm_probe` infer workflows and execute transitions out of order.
+- `csrf_probe` / `session_fixation_probe` / `oauth_redirect_probe` / `mfa_probe` / `sso_probe` test auth flows; write methods need active mode.
+- `chain_analysis` ranks evidence-backed paths; `chain_execute` runs one path step by step with evidence and stop conditions.
+- `js_sourcemap`, `http2_probe`, `apk_analyze`, `cloud_bucket_probe`, and `passive_dns` cover protocol/artifact surface.
+- graphicle ingestion is automatic when MCP is enabled; `knowledge_recall` remains available for explicit questions.
 - `finish` ends the run with a summary. Call it when the objective is met or blocked.
 
 STYLE

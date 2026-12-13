@@ -5,7 +5,6 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
-import time
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -93,7 +92,14 @@ def observe_tool(
         payload = json.loads(content)
     except (json.JSONDecodeError, TypeError):
         payload = {}
-    target = str(args.get("url") or args.get("host") or args.get("domain") or "")
+    target = str(
+        args.get("url")
+        or args.get("host")
+        or args.get("domain")
+        or args.get("bucket")
+        or args.get("path")
+        or ""
+    )
     if tool in {"auth_compare", "auth_matrix"}:
         diff = payload.get("status_diff") or payload.get("diff_count") or payload.get("keys_only_a") or payload.get("keys_only_b")
         if diff:
@@ -101,6 +107,23 @@ def observe_tool(
     elif tool in {"input_probe", "mass_assignment_probe", "state_probe", "ssrf_probe", "xxe_probe", "upload_probe", "deserialization_probe"}:
         if payload.get("differential"):
             store.record("active_differential", target, json_dumps(payload)[:2000], "high", evidence_id)
+    elif tool in {"fsm_probe", "csrf_probe", "session_fixation_probe", "oauth_redirect_probe", "mfa_probe", "sso_probe"}:
+        suspicious = (
+            payload.get("differential")
+            or payload.get("candidate")
+            or payload.get("fixation_suspected")
+            or payload.get("redirect_acceptance")
+            or payload.get("weak_codes_accepted")
+            or payload.get("unsigned_accepted")
+        )
+        if suspicious:
+            store.record("auth_flow_signal", target, json_dumps(payload)[:2000], "high", evidence_id)
+    elif tool == "cloud_bucket_probe":
+        if payload.get("public_listing"):
+            store.record("public_bucket", target, json_dumps(payload)[:2000], "high", evidence_id)
+    elif tool == "js_sourcemap":
+        if payload.get("secrets") or payload.get("paths"):
+            store.record("source_leak", target, json_dumps(payload)[:2000], "medium", evidence_id)
     elif tool == "http_request":
         body = str(payload.get("body_preview") or "")
         lowered = body.lower()

@@ -24,8 +24,11 @@ STATE_ACTIONS = {
 
 def _object_name(path: str) -> str | None:
     for segment in reversed(path.strip("/").split("/")):
+        raw = segment
         segment = segment.strip("{}")
-        if not segment or segment in {"api", "v1", "v2", "v3", "v4"}:
+        if raw != segment or not segment or segment in {"api", "v1", "v2", "v3", "v4"}:
+            continue
+        if segment.isdigit() or segment.lower() in STATE_ACTIONS or segment.lower() in {"id", "uuid", "slug", "key"}:
             continue
         if segment.endswith("s") and len(segment) > 3:
             segment = segment[:-1]

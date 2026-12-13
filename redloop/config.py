@@ -24,7 +24,7 @@ DEFAULTS: dict[str, Any] = {
     "allow_active": False,        # permit POST/PUT/PATCH/DELETE within scope
     "allow_mcp": False,
     "redact_evidence": True,
-    "max_evidence_bytes": 2_000_000,
+    "max_evidence_bytes": 8_000_000,
     "tool_output_limit": 20_000,
     "max_subagent_depth": 1,
     "workspace": ".",
@@ -41,6 +41,9 @@ DEFAULTS: dict[str, Any] = {
     "parallel_workers": 3,
     "redteam": False,
     "delegation_qa_rounds": 2,
+    "knowledge_auto_ingest": True,
+    "knowledge_auto_max": 8,
+    "knowledge_repo": "",
     "skills_dirs": ["skills", ".redloop/skills", "~/.config/redloop/skills", "~/.redloop/skills"],
     "env_allow": [
         "PATH", "HOME", "LANG", "LC_ALL", "TERM", "TMPDIR", "SHELL", "USER", "PWD",
@@ -85,6 +88,9 @@ class Config:
     parallel_workers: int
     redteam: bool
     delegation_qa_rounds: int
+    knowledge_auto_ingest: bool
+    knowledge_auto_max: int
+    knowledge_repo: str
     skills_dirs: list[str]
     env_allow: list[str]
     mcp_servers: dict[str, Any]
@@ -137,6 +143,9 @@ class Config:
             parallel_workers=int(merged["parallel_workers"]),
             redteam=bool(merged["redteam"]),
             delegation_qa_rounds=int(merged["delegation_qa_rounds"]),
+            knowledge_auto_ingest=bool(merged["knowledge_auto_ingest"]),
+            knowledge_auto_max=int(merged["knowledge_auto_max"]),
+            knowledge_repo=str(merged.get("knowledge_repo") or ""),
             skills_dirs=[str(p) for p in (merged.get("skills_dirs") or [])],
             env_allow=list(merged["env_allow"]),
             mcp_servers=dict(merged.get("mcp_servers") or {}),

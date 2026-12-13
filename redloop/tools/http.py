@@ -84,7 +84,8 @@ def build_http_tool() -> ToolSpec:
         timeout = min(max(float(args.get("timeout") or 20), 1), 120)
         follow = bool(args.get("follow_redirects", False))
         verify_tls = bool(args.get("verify_tls", True))
-        max_bytes = min(max(int(args.get("max_bytes") or 1_000_000), 1024), ctx.config.max_evidence_bytes)
+        max_bytes = min(max(int(args.get("max_bytes") or 1_000_000), 1024), max(ctx.config.max_evidence_bytes, 1_000_000))
+        preview_bytes = min(max(int(args.get("preview_bytes") or 40_000), 1024), 8_000_000)
         headers.setdefault("User-Agent", "redloop/0.1 (authorized-assessment)")
         headers.setdefault("Accept", "*/*")
 
@@ -145,7 +146,7 @@ def build_http_tool() -> ToolSpec:
                 resp_headers = resp.getheaders()
                 content_type = resp.getheader("Content-Type") or ""
                 body_text, encoding = _decode_body(raw, content_type)
-                body_preview = truncate(body_text, 40_000)
+                body_preview = truncate(body_text, preview_bytes)
                 if truncated:
                     body_preview += f"\n[... response truncated at {max_bytes} bytes ...]"
                 body_preview = redact_body(body_preview, content_type)
@@ -238,6 +239,7 @@ def build_http_tool() -> ToolSpec:
                 "follow_redirects": {"type": "boolean"},
                 "verify_tls": {"type": "boolean"},
                 "max_bytes": {"type": "integer"},
+                "preview_bytes": {"type": "integer"},
             },
             "required": ["url"],
         },

@@ -107,7 +107,30 @@ class AutonomousController:
             else:
                 status = "covered"
                 note += " | no marker differential"
-        elif action.tool in {"tls_info", "subdomain_enum", "api_discover", "crawl", "js_analyze", "port_check"}:
+        elif action.tool in {
+            "fsm_probe", "csrf_probe", "session_fixation_probe", "oauth_redirect_probe",
+            "mfa_probe", "sso_probe", "cloud_bucket_probe",
+        }:
+            try:
+                payload = json.loads(content)
+            except json.JSONDecodeError:
+                payload = {}
+            suspicious = bool(
+                payload.get("differential")
+                or payload.get("candidate")
+                or payload.get("fixation_suspected")
+                or payload.get("redirect_acceptance")
+                or payload.get("weak_codes_accepted")
+                or payload.get("unsigned_accepted")
+                or payload.get("public_listing")
+            )
+            if suspicious:
+                status = "inconclusive"
+                note += " | workflow/auth/bucket signal observed; validate before reporting"
+            else:
+                status = "covered"
+                note += " | no signal observed"
+        elif action.tool in {"http2_probe", "js_sourcemap", "passive_dns", "apk_analyze", "tls_info", "subdomain_enum", "api_discover", "crawl", "js_analyze", "port_check"}:
             status = "covered"
         else:
             status = "inconclusive"

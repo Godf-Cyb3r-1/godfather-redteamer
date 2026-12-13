@@ -37,6 +37,7 @@ class ToolContext:
     context_store: Any = None
     cookies: Any = None
     signals: Any = None
+    knowledge: Any = None
 
 
 @dataclass

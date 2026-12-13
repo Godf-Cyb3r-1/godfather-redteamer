@@ -234,6 +234,7 @@ Useful `run` flags:
 | `--read-only` | Disable shell and active testing |
 | `--allow-active` | Permit POST/PUT/PATCH/DELETE within an `exploit` scope |
 | `--allow-mcp` | Enable configured MCP tools |
+| `--no-auto-knowledge` | Disable automatic graphicle ingestion |
 | `--mcp-config <file>` | Load MCP servers from a JSON file |
 | `--resume <session-id>` | Continue a durable session |
 | `--max-turns <n>` | Step budget |
@@ -266,7 +267,10 @@ Useful `run` flags:
 | `input_probe` / `mass_assignment_probe` | http | Marker payload and privilege-field differentials with evidence |
 | `state_probe` / `ssrf_probe` / `xxe_probe` / `upload_probe` / `deserialization_probe` | http | Replay/race, SSRF, XXE, upload, and serialized-marker differentials |
 | `openapi_ingest` / `graphql_introspect` / `websocket_probe` | recon | Schema/state/type intake and WebSocket handshake |
-| `chain_analysis` | local | Rank evidence-backed attack chains |
+| `fsm_infer` / `fsm_probe` | local/http | Infer object workflows and execute transitions out of order |
+| `csrf_probe` / `session_fixation_probe` / `oauth_redirect_probe` / `mfa_probe` / `sso_probe` | local/http | CSRF, session, OAuth redirect, OTP, and SAML flow probes |
+| `chain_analysis` / `chain_execute` | local/http | Rank attack chains, then execute one step by step with evidence and stop conditions |
+| `js_sourcemap` / `http2_probe` / `apk_analyze` / `cloud_bucket_probe` / `passive_dns` | recon/local | Source maps, HTTP/2, APK, bucket, and passive-DNS surface |
 | `knowledge_ingest` | local | Store graphicle source evidence as a Knowledge node |
 | `spawn_workers` | subagent | Run up to `parallel_workers` specialist children concurrently |
 | `tool_status` / `tool_plan` / `tool_ensure` | local/shell | Detect, plan, and dynamically install CLI tools |
@@ -517,6 +521,43 @@ All are active HTTP actions and require `--allow-active` (or `auto`).
 ### Observation signals
 
 Tool results now produce compact blackboard signals (`authorization_differential`, `active_differential`, `data_exposure_candidate`, `high_value_surface`, `blocked`). The planner boosts obligations related to a signal, and the context compiler shows the top signals to the LLM. Step-by-step coverage injection is off by default; the LLM sees a compact blackboard and decides, instead of being told every move.
+
+### State machines and auth flows
+
+`reason/fsm.py` infers object workflows from OpenAPI `TRANSITIONS_TO` edges and observed action paths. `fsm_probe` executes the later transitions first, compares status/error markers, and records evidence; `out_of_order_accepted` is a hypothesis, not a finding.
+
+```bash
+fsm_infer {}
+fsm_probe {"url": "https://app.example.com/orders/1/approve", "object_name": "Order", "limit": 4}
+```
+
+`tools/state.py` adds the auth-flow layer:
+
+```bash
+csrf_probe {"url": "https://app.example.com/login", "submit_url": "https://app.example.com/login", "method": "POST"}
+session_fixation_probe {"url": "https://app.example.com/me", "identity": "alice", "check_url": "https://app.example.com/me"}
+oauth_redirect_probe {"url": "https://app.example.com/oauth/authorize"}
+mfa_probe {"url": "https://app.example.com/mfa/verify", "valid_code": "123456"}
+sso_probe {"url": "https://app.example.com/saml/metadata", "metadata_url": "https://app.example.com/saml/metadata"}
+```
+
+`csrf_probe` extracts a form/meta token and compares a form-encoded submit with and without it. `session_fixation_probe` learns the session cookie, plants an attacker-chosen value, logs in with a configured identity recipe, and checks whether the planted value survives. `oauth_redirect_probe` tries host, userinfo, suffix, and scheme-relative redirect variants. `mfa_probe` sends empty/placeholder codes and can replay a valid code. `sso_probe` reads metadata and submits an unsigned marker assertion to the ACS to test signature enforcement. All are scope-checked and write methods require active mode.
+
+### Chain execution
+
+`chain_execute` takes a ranked chain and executes each step with the same policy and scope checks as a manual call. It maps capabilities to defensible actions (`object_id`/`auth_bypass` -> `auth_matrix` when identities exist, `write` -> `state_probe`, read-only capabilities -> `http_request`), captures evidence per step, and stops on policy denial or an error budget. `redloop chain execute --scope <file> --index 0` exposes the same executor from the CLI.
+
+### Automatic knowledge ingestion
+
+When MCP is enabled and graphicle is allowlisted, `integrations/knowledge.py` automatically recalls source evidence for the run task and for each recorded finding. Results become `Knowledge` nodes with `INFORMS` edges and are available to chain correlation and the context compiler. Ingestion is bounded (`knowledge_auto_max`, default 8 per run) and can be disabled with `--no-auto-knowledge`.
+
+### Protocol and artifact surface
+
+- `js_sourcemap` fetches `.map` files, extracts sources/routes/secret indicators, and reconstructs sources under the engagement directory.
+- `http2_probe` checks TLS ALPN `h2`, parses the server SETTINGS frame, and tests `h2c` upgrade handling.
+- `apk_analyze` inspects APK package/permissions, DEX/asset URLs and API paths, native ABIs, and redacted secret indicators.
+- `cloud_bucket_probe` checks S3/GCS/Azure endpoints for anonymous listing; out-of-scope providers are skipped.
+- `passive_dns` combines certificate transparency and DNS-over-HTTPS with scoped DNS records.
 
 ### Auth depth
 
@@ -819,14 +860,16 @@ RedLoop borrows the harness shape, not the code. If you need sandboxed execution
 - [x] Delegation QA, annotated proof frames, HTML/LaTeX reports with OWASP matrix
 - [x] Chain A*, OpenAPI/GraphQL/WebSocket intake, active input probes, cookie jar
 - [x] Observation signals, role/knowledge chain enablers, coverage injection off by default
+- [x] FSM inference and out-of-order transition execution
+- [x] CSRF, session fixation, OAuth redirect, MFA, and SAML/SSO probes
+- [x] Step-by-step chain executor with policy/stop conditions and evidence
+- [x] Automatic graphicle ingestion with per-run budget
+- [x] Source maps, HTTP/2, APK analysis, cloud buckets, and passive DNS
 - [x] Cross-platform CI (Linux, macOS, Windows)
-- [ ] Chain search over capability gains (A*)
-- [ ] Active exploit capability contracts + state-machine inference
 - [ ] `redloop serve` prompt API and ACP endpoint
 - [ ] Compaction / token budgeting
 - [ ] Streaming model responses
 - [ ] Concurrent tool calls with per-tool concurrency flags
-- [ ] Attack-chain graph across findings
 - [ ] Scope editor/validator UI
 - [ ] More provider adapters (Anthropic, Gemini)
 - [ ] Pluggable report templates and CVSS calculator

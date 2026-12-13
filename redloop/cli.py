@@ -11,6 +11,7 @@ from typing import Any
 from . import __version__
 from .config import Config, load_config
 from .context.store import ContextStore
+from .cookies import CookieJar
 from .coverage.analyze import analyze as analyze_coverage
 from .coverage.obligations import ObligationStore
 from .coverage.tools import build_coverage_audit_tool, build_coverage_tools
@@ -18,6 +19,7 @@ from .evidence import EvidenceStore, build_evidence_tools
 from .exec.scheduler import HealthMonitor, Scheduler
 from .findings import FindingStore, build_finding_tools
 from .integrations.browser import build_browser_tools
+from .integrations.knowledge import KnowledgeIngestor
 from .integrations.mcp_tools import build_mcp_integration_tools
 from .llm import MockProvider, OpenAICompatProvider
 from .loop import AgentLoop
@@ -30,12 +32,13 @@ from .redact import redact_args
 from .report import write_report
 from .report_export import export_report
 from .reason.chains import find_chains
+from .reason.executor import ChainExecutor
 from .reason.signals import SignalStore
 from .scope import Scope
 from .server import serve
 from .session import Session, default_home, engagement_dir, sessions_root
 from .skills import SkillRegistry, build_skill_tools
-from .tools.base import ToolSpec
+from .tools.base import ToolContext, ToolSpec
 from .tools.http import build_http_tool
 from .tools.active import build_active_tools
 from .tools.external import build_external_tools
@@ -45,10 +48,12 @@ from .tools.misc import build_misc_tools
 from .tools.network import build_network_tools
 from .tools.planning import build_planning_tools
 from .tools.proof import build_proof_tools
+from .tools.protocol import build_protocol_tools
 from .tools.reasoning import build_chain_tools
 from .tools.registry import ToolRegistry
 from .tools.shell import build_shell_tool
 from .tools.sandbox import build_sandbox_tools
+from .tools.state import build_state_tools
 from .tools.subagent import build_parallel_subagent_tool, build_subagent_tool
 from .tools.toolchain import build_toolchain_tools
 from .util import json_dumps, read_json, write_json
@@ -109,6 +114,8 @@ def _apply_overrides(cfg: Config, args: argparse.Namespace) -> Config:
         raw["redteam"] = True
     if getattr(args, "autonomy", None):
         raw["autonomy"] = args.autonomy
+    if getattr(args, "no_auto_knowledge", False):
+        raw["knowledge_auto_ingest"] = False
     return Config.from_dict(raw, home=cfg.home)
 
 
@@ -141,6 +148,8 @@ def _registry(config: Config, eng_dir: Path, with_mcp: bool = True) -> tuple[Too
     specs.extend(build_browser_tools())
     specs.extend(build_proof_tools())
     specs.extend(build_chain_tools())
+    specs.extend(build_state_tools())
+    specs.extend(build_protocol_tools())
     specs.extend(build_evidence_tools(EvidenceStore(eng_dir, redact=config.redact_evidence, max_bytes=config.max_evidence_bytes)))
     specs.extend(build_finding_tools(FindingStore(eng_dir)))
     specs.append(build_subagent_tool())
@@ -309,6 +318,14 @@ def cmd_run(args: argparse.Namespace) -> int:
     registry.register(build_coverage_audit_tool(coverage, graph, cfg))
     coverage.generate_from_graph(graph, scope, cfg)
     mcp_summary = ", ".join(manager.summaries()) if manager else ""
+    knowledge = None
+    if manager is not None and cfg.knowledge_auto_ingest:
+        knowledge = KnowledgeIngestor(
+            manager,
+            cfg,
+            max_calls=cfg.knowledge_auto_max,
+            repo=cfg.knowledge_repo,
+        )
     skills_index = skills.index_text()
     coverage_summary = coverage.summary()
     if not system_prompt:
@@ -376,6 +393,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         controller=controller,
         scheduler=scheduler,
         signals=signals,
+        knowledge=knowledge,
     )
     loop.printer = printer
     try:
@@ -764,10 +782,54 @@ def cmd_plan(args: argparse.Namespace) -> int:
 
 def cmd_chain(args: argparse.Namespace) -> int:
     cfg = load_config(args.config)
+    if getattr(args, "allow_active", False) or getattr(args, "redteam", False):
+        raw = dict(cfg.raw)
+        if getattr(args, "allow_active", False):
+            raw["allow_active"] = True
+        if getattr(args, "redteam", False):
+            raw["redteam"] = True
+            raw["allow_active"] = True
+        cfg = Config.from_dict(raw, home=cfg.home)
     scope = Scope.from_file(args.scope)
     eng_dir = engagement_dir(cfg.home, scope)
     graph = GraphStore(eng_dir / "graph.db")
-    chains = find_chains(graph, limit=args.limit)
+    chains = find_chains(graph, limit=max(args.limit, int(getattr(args, "index", 0)) + 1))
+    if args.action == "execute":
+        index = max(0, int(getattr(args, "index", 0)))
+        if index >= len(chains):
+            print(f"chain index {index} is out of range ({len(chains)} chain(s))", file=sys.stderr)
+            return 1
+        registry, manager, _skills, coverage = _registry(cfg, eng_dir, with_mcp=False)
+        session = Session.create(
+            home=cfg.home,
+            task="chain execute",
+            role="validator",
+            provider_name="mock",
+            model="mock",
+            scope=scope,
+            system_prompt="chain execute",
+            cwd=cfg.workspace,
+        )
+        ctx = ToolContext(
+            session=session,
+            scope=scope,
+            config=cfg,
+            registry=registry,
+            policy=Policy(cfg, scope, AutoApprover(True)),
+            provider=None,
+            role="validator",
+            depth=0,
+            engagement_dir=session.engagement_dir,
+            graph=graph,
+            coverage=coverage,
+            cookies=CookieJar(),
+        )
+        executor = ChainExecutor(ctx, max_steps=int(getattr(args, "max_steps", 6)))
+        report = executor.execute(chains[index], dry_run=bool(getattr(args, "dry_run", False)))
+        if manager:
+            manager.close_all()
+        print(json_dumps(report.as_dict(), indent=2))
+        return 0
     print(
         json_dumps(
             {
@@ -825,6 +887,7 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--read-only", action="store_true", help="disable shell and active testing")
     run.add_argument("--allow-active", action="store_true", help="allow write methods within scope")
     run.add_argument("--allow-mcp", action="store_true")
+    run.add_argument("--no-auto-knowledge", action="store_true", help="disable automatic graphicle ingestion")
     run.add_argument("--mcp-config")
     run.add_argument("--shell-mode", choices=["deny", "ask", "allow"])
     run.add_argument("--skills-dir", action="append", help="additional skill directory (repeatable)")
@@ -906,10 +969,15 @@ def build_parser() -> argparse.ArgumentParser:
     plan.add_argument("--limit", type=int, default=10)
     plan.set_defaults(func=cmd_plan)
 
-    chain = sub.add_parser("chain", help="rank evidence-backed attack chains")
-    chain.add_argument("action", choices=["list"])
+    chain = sub.add_parser("chain", help="rank or execute evidence-backed attack chains")
+    chain.add_argument("action", choices=["list", "execute"])
     chain.add_argument("--scope", required=True)
     chain.add_argument("--limit", type=int, default=10)
+    chain.add_argument("--index", type=int, default=0)
+    chain.add_argument("--max-steps", type=int, default=6)
+    chain.add_argument("--dry-run", action="store_true")
+    chain.add_argument("--allow-active", action="store_true")
+    chain.add_argument("--redteam", action="store_true")
     chain.set_defaults(func=cmd_chain)
 
     sessions = sub.add_parser("sessions", help="list, show, replay, or export sessions")

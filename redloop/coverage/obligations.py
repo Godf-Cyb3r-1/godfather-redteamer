@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import secrets
 import sqlite3
 import time
@@ -14,7 +15,7 @@ from typing import Any
 from . import properties
 from . import lattice
 from ..intake.openapi import STATE_ACTIONS
-from ..util import ensure_dir, iso_ts, json_dumps
+from ..util import ensure_dir, iso_ts
 from ..world import schema
 
 STATUSES = ["open", "running", "covered", "blocked", "inconclusive", "na"]
@@ -37,6 +38,28 @@ CREATE INDEX IF NOT EXISTS idx_obl_status ON obligations(status);
 CREATE INDEX IF NOT EXISTS idx_obl_property ON obligations(property);
 CREATE INDEX IF NOT EXISTS idx_obl_subject ON obligations(subject);
 """
+
+
+def _path_action(path: str) -> str | None:
+    tokens = [token for token in re.split(r"[/_\-\s]", str(path or "").lower()) if token]
+    for token in reversed(tokens):
+        if token in STATE_ACTIONS:
+            return token
+    return None
+
+
+def _object_from_path(path: str) -> str:
+    for segment in reversed(str(path or "").strip("/").split("/")):
+        raw = segment
+        segment = segment.strip("{}").strip()
+        if raw != segment or not segment or segment.isdigit() or segment in {"api", "v1", "v2", "v3", "v4", "rest"}:
+            continue
+        if segment.lower() in STATE_ACTIONS or segment.lower() in {"id", "uuid", "slug", "key"}:
+            continue
+        if segment.endswith("s") and len(segment) > 3:
+            segment = segment[:-1]
+        return segment[:1].upper() + segment[1:]
+    return "Object"
 
 
 def _fingerprint(subject: str, prop: str, context: dict[str, Any]) -> str:
@@ -286,12 +309,24 @@ def generate_obligations(graph: Any, config: Any = None) -> list[dict[str, Any]]
             add(endpoint, "state.idempotency", {"state": "unknown"})
             add(endpoint, "race.condition", {"concurrency": "parallel"})
             add(endpoint, "business.invariant", {"state": "unknown", "role": "unknown"})
-        action = next((token for token in STATE_ACTIONS if token in path.lower()), None)
+        action = _path_action(path)
         if action:
-            add(endpoint, "state.transition", {"state": action, "role": "unknown"})
+            add(endpoint, "state.transition", {"state": action, "role": "unknown", "object": _object_from_path(path)})
             if method in properties.WRITE_METHODS:
                 add(endpoint, "state.idempotency", {"state": action})
                 add(endpoint, "race.condition", {"concurrency": "parallel", "state": action})
+        lower_path = path.lower()
+        if any(token in lower_path for token in ("login", "signin", "sign-in", "session")):
+            add(endpoint, "auth.csrf", {"flow": "login"})
+            add(endpoint, "auth.session", {"identity": "configured"})
+        if any(token in lower_path for token in ("mfa", "otp", "2fa", "totp", "verify")):
+            add(endpoint, "auth.mfa", {"factor": "otp"})
+        if any(token in lower_path for token in ("oauth", "authorize", "consent", "callback")):
+            add(endpoint, "oauth.redirect", {"client": "unknown"})
+        if any(token in lower_path for token in ("saml", "sso", "assertion", "acs", "metadata")):
+            add(endpoint, "auth.sso", {"flow": "saml"})
+        if lower_path.endswith(".js") or lower_path.endswith(".mjs"):
+            add(endpoint, "recon.sourcemap", {"artifact": "javascript"})
         if any(hint in path.lower() for hint in properties.HIGH_VALUE_PATH_HINTS):
             for context in lattice.identity_contexts(config, "authz.function"):
                 add(endpoint, "authz.function", context)
@@ -319,7 +354,6 @@ def generate_obligations(graph: Any, config: Any = None) -> list[dict[str, Any]]
                     "input.ssrf",
                     {"parameter": pprops.get("name"), "location": pprops.get("location")},
                 )
-        lower_path = path.lower()
         if any(token in lower_path for token in ("upload", "avatar", "attachment", "import", "file")):
             add(endpoint, "upload.insecure", {"surface": "upload"})
         if any(token in lower_path for token in ("soap", "xml", "import", "feed")):
@@ -338,15 +372,42 @@ def generate_obligations(graph: Any, config: Any = None) -> list[dict[str, Any]]
                     "priority": properties.PROPERTIES["transport.tls"].base_priority,
                 }
             )
+            out.append(
+                {
+                    "subject": service["id"],
+                    "property": "transport.http2",
+                    "context": {"host": service["props"].get("host"), "port": port},
+                    "priority": properties.PROPERTIES["transport.http2"].base_priority,
+                }
+            )
 
     for host in hosts:
+        name = str(host.get("key") or "")
         out.append(
             {
                 "subject": host["id"],
                 "property": "recon.coverage",
-                "context": {"host": host["key"], "surface": "unknown"},
+                "context": {"host": name, "surface": "unknown"},
                 "priority": properties.PROPERTIES["recon.coverage"].base_priority,
             }
         )
+        if "." in name and not name.replace(".", "").isdigit():
+            out.append(
+                {
+                    "subject": host["id"],
+                    "property": "recon.passive_dns",
+                    "context": {"host": name, "surface": "passive"},
+                    "priority": properties.PROPERTIES["recon.passive_dns"].base_priority,
+                }
+            )
+        if any(token in name.lower() for token in ("s3", "storage", "blob", "bucket", "cdn", "assets")):
+            out.append(
+                {
+                    "subject": host["id"],
+                    "property": "cloud.bucket",
+                    "context": {"host": name, "provider": "auto"},
+                    "priority": properties.PROPERTIES["cloud.bucket"].base_priority,
+                }
+            )
 
     return out

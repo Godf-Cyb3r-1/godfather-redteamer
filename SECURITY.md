@@ -8,6 +8,7 @@ The scope gate prevents the harness's HTTP, DNS, port, and TLS tools from touchi
 
 - `shell` runs with the operator's OS authority and can reach the network outside the scope gate.
 - MCP servers are separate trusted processes and are not automatically scope-checked.
+- Auth-flow, FSM, protocol, bucket, source-map, and APK tools still honor the scope gate; APK URL downloads re-check redirects, and direct socket/HTTP2 probe paths re-check resolved IPs. They are active probes against a target, not a sandbox.
 - Evidence redaction is best-effort, not a guarantee.
 
 Run RedLoop in a disposable VM or container for untrusted targets, and keep backups.

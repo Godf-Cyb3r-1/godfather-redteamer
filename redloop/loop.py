@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import time
 from typing import Any
 
@@ -40,6 +41,7 @@ class AgentLoop:
         scheduler: Any = None,
         cookies: Any = None,
         signals: Any = None,
+        knowledge: Any = None,
     ):
         self.session = session
         self.provider = provider
@@ -59,6 +61,7 @@ class AgentLoop:
         self.scheduler = scheduler
         self.cookies = cookies or CookieJar()
         self.signals = signals
+        self.knowledge = knowledge
         self._planner_ran = False
         self.context = ContextCompiler(session, config, context_store) if context_store is not None or config.context_mode != "full" else None
         self.projector = None
@@ -83,12 +86,14 @@ class AgentLoop:
             context_store=context_store,
             cookies=self.cookies,
             signals=signals,
+            knowledge=knowledge,
         )
     def run(self, task: str, max_turns: int | None = None) -> str:
         self.turn += 1
         turn = self.turn
         self.session.append("turn/start", {"turn": turn, "task": task, "role": self.role})
         self.session.append("user/message", {"content": task, "source": "user"})
+        self._auto_knowledge(task, "task")
         budget = max(1, int(max_turns or self.config.max_turns))
 
         for step in range(1, budget + 1):
@@ -186,6 +191,8 @@ class AgentLoop:
                         observe_tool(self.signals, call.name, call.arguments, result.content, result.is_error, result.evidence_id)
                     except Exception:
                         pass
+                if self.knowledge is not None and not result.is_error:
+                    self._auto_knowledge_from_tool(call.name, result.content)
                 if self.projector is not None:
                     try:
                         self.projector.project_tool(
@@ -225,6 +232,36 @@ class AgentLoop:
         self.session.append("turn/end", {"turn": turn, "reason": "max_steps", "steps": budget})
         self.session.log.sync()
         return f"Stopped after {budget} steps without finishing."
+
+    def _auto_knowledge(self, question: str, source: str) -> None:
+        if self.knowledge is None or self.graph is None:
+            return
+        try:
+            self.knowledge.ingest(self.graph, question, self.session.id, source)
+        except Exception:
+            pass
+
+    def _auto_knowledge_from_tool(self, name: str, content: str) -> None:
+        if name not in {"record_finding", "update_finding", "chain_analysis"}:
+            return
+        try:
+            payload = json.loads(content)
+        except (json.JSONDecodeError, TypeError):
+            return
+        if name in {"record_finding", "update_finding"}:
+            finding = payload.get("finding") if isinstance(payload, dict) else None
+            if not isinstance(finding, dict):
+                return
+            question = " ".join(
+                str(finding.get(key) or "")
+                for key in ("title", "target", "description", "impact")
+            ).strip()
+            if question:
+                self._auto_knowledge(question, f"finding:{finding.get('id', '')}")
+        elif isinstance(payload, dict) and payload.get("chains"):
+            chain = payload["chains"][0]
+            question = "attack chain " + " ".join(str(chain.get("rationale") or "").split("->"))
+            self._auto_knowledge(question, "chain")
 
     def _plan_text(self, batch: list[Any], deferred: list[dict[str, Any]]) -> str:
         lines = ["[PLANNER] Highest-value executable actions:"]
@@ -293,6 +330,8 @@ class AgentLoop:
                     observe_tool(self.signals, action.tool, action.args, result.content, result.is_error, result.evidence_id)
                 except Exception:
                     pass
+            if self.knowledge is not None and not result.is_error:
+                self._auto_knowledge_from_tool(action.tool, result.content)
             if self.projector is not None:
                 try:
                     self.projector.project_tool(
