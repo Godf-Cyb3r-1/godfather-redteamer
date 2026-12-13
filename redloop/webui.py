@@ -372,6 +372,11 @@ def _ui_html() -> str:
         <div><label>Wall minutes</label><input id="max_wall_minutes" type="number" value="30"></div>
         <div><label>Cycle turns</label><input id="cycle_turns" type="number" value="20"></div>
       </div>
+      <div class="row3">
+        <div><label>Context mode</label><select id="context_mode"><option>dag_rag</option><option>recent</option><option>full</option></select></div>
+        <div><label>Context budget</label><input id="context_budget" type="number" value="24000"></div>
+        <div><label>No-progress limit</label><input id="no_progress_limit" type="number" value="5"></div>
+      </div>
       <div class="toggles">
         <label class="toggle"><input type="checkbox" id="allow_active" checked> Active / write testing</label>
         <label class="toggle"><input type="checkbox" id="allow_mcp" checked> Allow MCP</label>
@@ -382,9 +387,10 @@ def _ui_html() -> str:
         <label class="toggle"><input type="checkbox" id="allow_shell_network"> Shell target network</label>
         <label class="toggle"><input type="checkbox" id="read_only"> Read-only</label>
       </div>
-      <div class="row">
+      <div class="row3">
         <div><label>MCP config path</label><input id="mcp_config" placeholder="optional mcp.json"></div>
         <div><label>Shell mode</label><select id="shell_mode"><option>allow</option><option>ask</option><option>deny</option></select></div>
+        <div><label>HTTP approval</label><select id="http_approval"><option>never</option><option>writes</option><option>always</option></select></div>
       </div>
       <div class="actions">
         <button id="start">Start engagement</button>
@@ -416,6 +422,8 @@ function payload() {
     temperature: val('temperature'), max_tokens: val('max_tokens'), max_turns: val('max_turns'), identities: val('identities'),
     parallel_workers: val('parallel_workers'), planner_batch: val('planner_batch'), max_subagent_depth: val('max_subagent_depth'),
     max_cycles: val('max_cycles'), max_wall_minutes: val('max_wall_minutes'), cycle_turns: val('cycle_turns'),
+    context_mode: val('context_mode'), context_budget: val('context_budget'), no_progress_limit: val('no_progress_limit'),
+    http_approval: val('http_approval'),
     allow_active: checked('allow_active'), allow_mcp: checked('allow_mcp'), allow_install: checked('allow_install'), redteam: checked('redteam'),
     until_coverage: checked('until_coverage'), auto_knowledge: checked('auto_knowledge'), allow_shell_network: checked('allow_shell_network'),
     read_only: checked('read_only'), mcp_config: val('mcp_config'), shell_mode: val('shell_mode')
