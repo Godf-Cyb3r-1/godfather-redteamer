@@ -111,6 +111,8 @@ class WebUITests(unittest.TestCase):
                 self.assertTrue(queued["queued"])
                 inbox = session.dir / "inbox.jsonl"
                 self.assertIn("admin receipt", inbox.read_text(encoding="utf-8"))
+                chat = manager.chat(session.id)
+                self.assertEqual(chat["session_scope"]["targets"][0]["value"], "app.example.com")
 
     def test_ui_serves_form_and_defaults(self):
         with tempfile.TemporaryDirectory() as tmp:

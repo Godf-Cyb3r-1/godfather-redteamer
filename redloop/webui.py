@@ -369,6 +369,9 @@ class RunManager:
             except Exception:
                 events = []
         status["events"] = events
+        if session is not None:
+            status["session_task"] = session.meta.get("task") or ""
+            status["session_scope"] = session.meta.get("scope") or {}
         return status
 
     def btw(self, text: str) -> dict[str, Any]:

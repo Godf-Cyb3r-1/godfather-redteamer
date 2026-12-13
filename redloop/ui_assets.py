@@ -258,7 +258,7 @@ const S = {
     read_only: false, mcp_config: '', shell_mode: 'allow', http_approval: 'never'
   },
   task: '', events: [], eventKey: '', active: false, runId: '', sessionId: '',
-  selectedSession: '', sessions: [], tab: 'engagement', autoScroll: true
+  selectedSession: '', sessions: [], tab: 'engagement', autoScroll: true, newDraft: false
 };
 const GROUPS = [
   {id:'engagement', label:'Engagement', fields:[
@@ -370,6 +370,17 @@ function openSettings(tab) {
   renderTabs(); renderSettings();
   $('settings').showModal();
 }
+function applySessionScope(scope) {
+  if (!scope || !Array.isArray(scope.targets)) return;
+  const targets = scope.targets.map(t => t.value).filter(Boolean);
+  if (targets.length) S.settings.targets = targets.join('\n');
+  if (scope.authorized_by) S.settings.authorized_by = scope.authorized_by;
+  if (scope.engagement) S.settings.engagement = scope.engagement;
+  if (scope.expires) S.settings.expires = scope.expires;
+  S.settings.include_subdomains = scope.targets.some(t => t.include_subdomains !== false);
+  S.settings.allow_private_networks = !!scope.allow_private_networks;
+  syncScope();
+}
 function syncScope() {
   const targets = String(S.settings.targets || '').split('\n').map(x=>x.trim()).filter(Boolean);
   $('sideTargets').textContent = targets.length;
@@ -408,20 +419,19 @@ async function start() {
   if (!task && S.selectedSession) $('task').value = 'Continue the engagement from where it left off.';
   const finalTask = $('task').value.trim();
   if (!finalTask) { $('task').focus(); toast('Describe the task first'); return; }
-  if (!S.settings.targets.trim() || !S.settings.authorized_by.trim()) { openSettings('engagement'); toast('Add targets and the authorizing party'); return; }
+  if (!S.selectedSession && (!S.settings.targets.trim() || !S.settings.authorized_by.trim())) { openSettings('engagement'); toast('Add targets and the authorizing party'); return; }
   $('startBtn').disabled = true; $('startBtn').textContent = 'Starting…';
   try {
     const r = await fetch('/api/run', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(payload(finalTask))});
     const d = await r.json();
     if (!r.ok) throw new Error(d.error || ('HTTP ' + r.status));
-    S.runId = d.run_id; S.events = []; S.eventKey = '';
-    if (!S.selectedSession) S.selectedSession = '';
+    S.runId = d.run_id; S.events = []; S.eventKey = ''; S.newDraft = false;
     $('empty').style.display = 'none';
     $('runPill').style.display = 'inline-flex'; $('runPill').textContent = 'run ' + d.run_id;
     toast('Engagement started');
     await refresh();
   } catch (e) { toast('Start failed: ' + e); }
-  finally { $('startBtn').disabled = false; $('startBtn').textContent = S.selectedSession ? 'Continue session' : 'Start scan'; }
+  finally { $('startBtn').disabled = false; $('startBtn').textContent = (S.selectedSession && !S.newDraft) ? 'Continue session' : 'Start scan'; }
 }
 async function stop() {
   try { await fetch('/api/stop', {method:'POST'}); toast('Stop requested'); await refresh(); }
@@ -476,12 +486,12 @@ function renderSessions(sessions) {
   if (!S.sessions.length) { el.innerHTML = '<div class="tip">No sessions yet.</div>'; return; }
   el.innerHTML = S.sessions.map(s => `<button class="session ${S.selectedSession===s.id?'active':''}" data-session="${esc(s.id)}"><div class="sid">${esc(s.id)}</div><div class="stask">${esc(s.role || '')} · ${esc((s.task||'').slice(0,60))}</div></button>`).join('');
   el.querySelectorAll('[data-session]').forEach(b => b.onclick = () => {
-    S.selectedSession = b.dataset.session; S.events = []; S.eventKey = '';
+    S.selectedSession = b.dataset.session; S.newDraft = false; S.events = []; S.eventKey = '';
     $('empty').style.display = 'none'; refresh();
   });
 }
 function newSession() {
-  S.selectedSession = ''; S.events = []; S.eventKey = ''; S.sessionId = '';
+  S.selectedSession = ''; S.newDraft = true; S.events = []; S.eventKey = ''; S.sessionId = '';
   $('messages').style.display = 'none'; $('messages').innerHTML = ''; $('empty').style.display = '';
   $('task').value = ''; $('task').focus(); syncScope();
 }
@@ -490,12 +500,15 @@ async function refresh() {
     const endpoint = S.selectedSession ? '/api/chat?session=' + encodeURIComponent(S.selectedSession) : '/api/chat';
     const r = await fetch(endpoint); const d = await r.json();
     S.active = !!d.active; S.sessionId = d.session_id || '';
+    if (!S.selectedSession && !S.newDraft && d.session_id) S.selectedSession = d.session_id;
+    if (d.session_scope && !S.newDraft) applySessionScope(d.session_scope);
+    if (S.newDraft && !S.selectedSession) { d.events = []; d.session_id = ''; }
     renderSessions(d.sessions || []);
     $('statusPill').className = 'pill ' + (d.active ? 'live' : (d.returncode && d.returncode !== 0 ? 'error' : ''));
     $('statusText').textContent = d.active ? 'running' : (d.returncode === null ? 'idle' : (d.returncode === 0 ? 'complete' : 'stopped'));
     $('stopBtn').style.display = d.active ? 'inline-block' : 'none';
     $('startBtn').style.display = d.active ? 'none' : 'inline-block';
-    $('startBtn').textContent = S.selectedSession ? 'Continue session' : 'Start scan';
+    $('startBtn').textContent = (S.selectedSession && !S.newDraft) ? 'Continue session' : 'Start scan';
     $('typing').classList.toggle('on', d.active);
     $('typingText').textContent = d.active ? 'Agent is thinking, planning, or running a tool…' : '';
     const p = d.progress || {};
