@@ -235,6 +235,11 @@ Useful `run` flags:
 | `--allow-active` | Permit POST/PUT/PATCH/DELETE within an `exploit` scope |
 | `--allow-mcp` | Enable configured MCP tools |
 | `--no-auto-knowledge` | Disable automatic graphicle ingestion |
+| `--until-coverage` | Repeat autonomous turns until no actionable coverage gaps remain |
+| `--max-cycles <n>` | Continuous-mode cycle cap |
+| `--max-wall-minutes <n>` | Continuous-mode wall-clock cap |
+| `--cycle-turns <n>` | Per-cycle step budget in continuous mode |
+| `--cycle-sleep <seconds>` | Delay between continuous cycles |
 | `--mcp-config <file>` | Load MCP servers from a JSON file |
 | `--resume <session-id>` | Continue a durable session |
 | `--max-turns <n>` | Step budget |
@@ -521,6 +526,27 @@ All are active HTTP actions and require `--allow-active` (or `auto`).
 ### Observation signals
 
 Tool results now produce compact blackboard signals (`authorization_differential`, `active_differential`, `data_exposure_candidate`, `high_value_surface`, `blocked`). The planner boosts obligations related to a signal, and the context compiler shows the top signals to the LLM. Step-by-step coverage injection is off by default; the LLM sees a compact blackboard and decides, instead of being told every move.
+
+### Continuous coverage mode
+
+`--until-coverage` turns the single bounded loop into a coverage driver:
+
+```bash
+python3 -m redloop run \
+  --scope scopes/target.scope.json \
+  --task "Close the in-scope web/API coverage frontier" \
+  --mode auto --until-coverage --max-cycles 25 --max-wall-minutes 120
+```
+
+After each cycle it regenerates obligations from the graph, compares the frontier, and starts another turn while actionable open/inconclusive obligations remain. It is intentionally **not** an unbounded daemon. It stops on:
+
+- `coverage_complete` — no actionable gaps left
+- `blocked_remaining` — only blocked obligations remain; human input needed
+- `no_obligations` — nothing was generated to test; seed the graph first
+- `no_progress` — two cycles without closing a gap
+- `scope_expired`, `max_wall_time`, `max_cycles`, `provider_error`
+
+The report is written as `continuous/cycle` and `continuous/end` session events. Use `--cycle-sleep` to be gentle on the target.
 
 ### State machines and auth flows
 
@@ -865,6 +891,7 @@ RedLoop borrows the harness shape, not the code. If you need sandboxed execution
 - [x] Step-by-step chain executor with policy/stop conditions and evidence
 - [x] Automatic graphicle ingestion with per-run budget
 - [x] Source maps, HTTP/2, APK analysis, cloud buckets, and passive DNS
+- [x] Continuous coverage driver with closure and no-progress stop conditions
 - [x] Cross-platform CI (Linux, macOS, Windows)
 - [ ] `redloop serve` prompt API and ACP endpoint
 - [ ] Compaction / token budgeting

@@ -44,6 +44,11 @@ DEFAULTS: dict[str, Any] = {
     "knowledge_auto_ingest": True,
     "knowledge_auto_max": 8,
     "knowledge_repo": "",
+    "continuous": False,
+    "continuous_max_cycles": 25,
+    "continuous_max_wall_minutes": 120,
+    "continuous_no_progress_limit": 2,
+    "continuous_sleep_seconds": 1.0,
     "skills_dirs": ["skills", ".redloop/skills", "~/.config/redloop/skills", "~/.redloop/skills"],
     "env_allow": [
         "PATH", "HOME", "LANG", "LC_ALL", "TERM", "TMPDIR", "SHELL", "USER", "PWD",
@@ -91,6 +96,11 @@ class Config:
     knowledge_auto_ingest: bool
     knowledge_auto_max: int
     knowledge_repo: str
+    continuous: bool
+    continuous_max_cycles: int
+    continuous_max_wall_minutes: float
+    continuous_no_progress_limit: int
+    continuous_sleep_seconds: float
     skills_dirs: list[str]
     env_allow: list[str]
     mcp_servers: dict[str, Any]
@@ -146,6 +156,11 @@ class Config:
             knowledge_auto_ingest=bool(merged["knowledge_auto_ingest"]),
             knowledge_auto_max=int(merged["knowledge_auto_max"]),
             knowledge_repo=str(merged.get("knowledge_repo") or ""),
+            continuous=bool(merged["continuous"]),
+            continuous_max_cycles=int(merged["continuous_max_cycles"]),
+            continuous_max_wall_minutes=float(merged["continuous_max_wall_minutes"]),
+            continuous_no_progress_limit=int(merged["continuous_no_progress_limit"]),
+            continuous_sleep_seconds=float(merged["continuous_sleep_seconds"]),
             skills_dirs=[str(p) for p in (merged.get("skills_dirs") or [])],
             env_allow=list(merged["env_allow"]),
             mcp_servers=dict(merged.get("mcp_servers") or {}),

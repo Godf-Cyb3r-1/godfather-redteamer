@@ -1,3 +1,3 @@
 """RedLoop — a scope-gated agent harness for authorized red-team work."""
 
-__version__ = "0.12.0"
+__version__ = "0.13.0"

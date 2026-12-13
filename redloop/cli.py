@@ -16,6 +16,7 @@ from .coverage.analyze import analyze as analyze_coverage
 from .coverage.obligations import ObligationStore
 from .coverage.tools import build_coverage_audit_tool, build_coverage_tools
 from .evidence import EvidenceStore, build_evidence_tools
+from .exec.continuous import ContinuousRunner
 from .exec.scheduler import HealthMonitor, Scheduler
 from .findings import FindingStore, build_finding_tools
 from .integrations.browser import build_browser_tools
@@ -116,6 +117,14 @@ def _apply_overrides(cfg: Config, args: argparse.Namespace) -> Config:
         raw["autonomy"] = args.autonomy
     if getattr(args, "no_auto_knowledge", False):
         raw["knowledge_auto_ingest"] = False
+    if getattr(args, "until_coverage", False):
+        raw["continuous"] = True
+    if getattr(args, "max_cycles", None):
+        raw["continuous_max_cycles"] = args.max_cycles
+    if getattr(args, "max_wall_minutes", None):
+        raw["continuous_max_wall_minutes"] = float(args.max_wall_minutes)
+    if getattr(args, "cycle_sleep", None) is not None:
+        raw["continuous_sleep_seconds"] = args.cycle_sleep
     return Config.from_dict(raw, home=cfg.home)
 
 
@@ -366,6 +375,11 @@ def cmd_run(args: argparse.Namespace) -> int:
     print(f"mode       : {mode}")
     print(f"autonomy   : {cfg.autonomy}")
     print(f"redteam    : {'yes' if cfg.redteam else 'no'}")
+    if cfg.continuous or getattr(args, "until_coverage", False):
+        print(
+            f"continuous : until coverage, max_cycles={cfg.continuous_max_cycles}, "
+            f"wall={cfg.continuous_max_wall_minutes}min, no_progress={cfg.continuous_no_progress_limit}"
+        )
     if mode in {"lab", "auto"}:
         print(f"[{mode}] in-scope actions are auto-approved; the scope gate is still enforced.")
     if args.yes and cfg.shell_mode != "deny":
@@ -397,7 +411,29 @@ def cmd_run(args: argparse.Namespace) -> int:
     )
     loop.printer = printer
     try:
-        result = loop.run(task, max_turns=args.max_turns)
+        if cfg.continuous or getattr(args, "until_coverage", False):
+            runner = ContinuousRunner(
+                loop=loop,
+                coverage=coverage,
+                graph=graph,
+                scope=scope,
+                config=cfg,
+                max_cycles=getattr(args, "max_cycles", None),
+                max_wall_seconds=(
+                    float(args.max_wall_minutes) * 60
+                    if getattr(args, "max_wall_minutes", None)
+                    else None
+                ),
+                sleep_seconds=getattr(args, "cycle_sleep", None),
+                max_turns_per_cycle=getattr(args, "cycle_turns", None) or args.max_turns,
+                printer=printer,
+            )
+            report = runner.run(task)
+            print("\n[continuous]")
+            print(json_dumps(report.as_dict(), indent=2))
+            result = report.summary()
+        else:
+            result = loop.run(task, max_turns=args.max_turns)
     finally:
         if manager:
             manager.close_all()
@@ -888,6 +924,11 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--allow-active", action="store_true", help="allow write methods within scope")
     run.add_argument("--allow-mcp", action="store_true")
     run.add_argument("--no-auto-knowledge", action="store_true", help="disable automatic graphicle ingestion")
+    run.add_argument("--until-coverage", action="store_true", help="repeat autonomous turns until no actionable coverage gaps remain")
+    run.add_argument("--max-cycles", type=int, help="continuous mode cycle cap (default: config)")
+    run.add_argument("--max-wall-minutes", type=float, help="continuous mode wall-clock cap")
+    run.add_argument("--cycle-turns", type=int, help="per-cycle step budget in continuous mode")
+    run.add_argument("--cycle-sleep", type=float, help="seconds to sleep between continuous cycles")
     run.add_argument("--mcp-config")
     run.add_argument("--shell-mode", choices=["deny", "ask", "allow"])
     run.add_argument("--skills-dir", action="append", help="additional skill directory (repeatable)")

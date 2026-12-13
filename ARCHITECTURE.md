@@ -341,7 +341,13 @@ Every network call goes through `http_request`, so scope, redirects, rate limits
 
 `integrations/knowledge.py` is an optional enrichment layer. When MCP is enabled and graphicle is allowlisted, the loop recalls source evidence for the run task and for each recorded finding, then writes `Knowledge` nodes with `INFORMS` edges. It is bounded per run (`knowledge_auto_max`), deduplicates questions, and degrades silently if MCP is unavailable. `--no-auto-knowledge` disables it.
 
-## 7.15 Scope and approvals remain mandatory
+## 7.15 Continuous coverage driver
+
+`exec/continuous.py` is the outer driver used by `--until-coverage`. It calls `AgentLoop.run` repeatedly, regenerates obligations from the graph after each cycle, and compares the frontier. It stops on coverage closure, blocked-only frontiers, no generated obligations, two cycles without progress, scope expiry, the wall-clock cap, the cycle cap, or a provider error.
+
+"Full coverage" means no open or inconclusive obligations. Blocked and not-applicable obligations are reported rather than silently counted as covered. The driver does not bypass scope, approvals, rate limits, or the per-cycle step budget; it is a bounded autonomous loop, not an unbounded daemon.
+
+## 7.16 Scope and approvals remain mandatory
 
 The protocol/artifact/chain tools do not bypass the scope gate. `http_request` checks every URL and redirect hop; direct socket code (`http2_probe`) re-checks host, port, and resolved IPs; bucket/source-map/APK URL fetches check scope before the first byte. Active flows (`csrf_probe`, `fsm_probe`, `mfa_probe`, `sso_probe`, `session_fixation_probe`, `chain_execute` writes) check `allow_active` and the scope's write/exploit grant even when invoked by the planner.
 
