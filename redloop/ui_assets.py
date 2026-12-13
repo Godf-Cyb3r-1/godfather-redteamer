@@ -50,6 +50,7 @@ UI_HTML = r"""<!doctype html>
   .stat b { display:block; font-size:15px; line-height:1.2; }
   .stat span { font-size:9px; color:var(--muted); text-transform:uppercase; letter-spacing:.7px; }
   .tip { color:var(--muted); font-size:11px; line-height:1.5; }
+  .session-search { width:100%; background:#081018; border:1px solid #1e2d3a; border-radius:7px; color:var(--text); padding:6px 7px; font-size:11px; margin:0 0 6px; }
   .session { width:100%; text-align:left; border:1px solid #1b2a37; background:#091119; color:var(--text); border-radius:8px; padding:7px 8px; margin:2px 0; display:block; }
   .session:hover { border-color:#36556e; background:#0e1a24; }
   .session.active { border-color:#3d647e; background:#11212e; }
@@ -182,6 +183,7 @@ UI_HTML = r"""<!doctype html>
       </div>
       <div class="card">
         <div class="sessions-head"><h3>Sessions</h3><button class="mini" id="newSession" title="New session">+ new</button></div>
+        <input class="session-search" id="sessionSearch" placeholder="filter by task or session id…">
         <div id="sessionList"><div class="tip">No sessions yet.</div></div>
       </div>
       <div class="card">
@@ -258,7 +260,7 @@ const S = {
     read_only: false, mcp_config: '', shell_mode: 'allow', http_approval: 'never'
   },
   task: '', events: [], eventKey: '', active: false, runId: '', sessionId: '',
-  selectedSession: '', sessions: [], tab: 'engagement', autoScroll: true, newDraft: false
+  selectedSession: '', sessions: [], sessionFilter: '', tab: 'engagement', autoScroll: true, newDraft: false
 };
 const GROUPS = [
   {id:'engagement', label:'Engagement', fields:[
@@ -483,8 +485,12 @@ function renderEvents(data) {
 function renderSessions(sessions) {
   S.sessions = sessions || [];
   const el = $('sessionList');
-  if (!S.sessions.length) { el.innerHTML = '<div class="tip">No sessions yet.</div>'; return; }
-  el.innerHTML = S.sessions.map(s => `<button class="session ${S.selectedSession===s.id?'active':''}" data-session="${esc(s.id)}"><div class="sid">${esc(s.id)}</div><div class="stask">${esc(s.role || '')} · ${esc((s.task||'').slice(0,60))}</div></button>`).join('');
+  const rows = S.sessions.filter(s => {
+    const q = (S.sessionFilter || '').toLowerCase();
+    return !q || String(s.id).toLowerCase().includes(q) || String(s.task || '').toLowerCase().includes(q) || String(s.role || '').toLowerCase().includes(q);
+  });
+  if (!rows.length) { el.innerHTML = '<div class="tip">No matching sessions.</div>'; return; }
+  el.innerHTML = rows.map(s => `<button class="session ${S.selectedSession===s.id?'active':''}" data-session="${esc(s.id)}"><div class="sid">${esc(s.id)}</div><div class="stask">${esc(s.role || '')} · ${esc((s.task||'').slice(0,60))}</div></button>`).join('');
   el.querySelectorAll('[data-session]').forEach(b => b.onclick = () => {
     S.selectedSession = b.dataset.session; S.newDraft = false; S.events = []; S.eventKey = '';
     $('empty').style.display = 'none'; refresh();
@@ -529,6 +535,7 @@ async function refresh() {
 $('settingsBtn').onclick = () => openSettings();
 $('testProvider').onclick = testProvider;
 $('newSession').onclick = newSession;
+$('sessionSearch').oninput = () => { S.sessionFilter = $('sessionSearch').value; renderSessions(S.sessions); };
 $('closeSettings').onclick = () => $('settings').close();
 $('saveSettings').onclick = () => { $('settings').close(); syncScope(); };
 $('startBtn').onclick = start;

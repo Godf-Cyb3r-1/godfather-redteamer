@@ -339,7 +339,7 @@ class RunManager:
             log_path = self.run_dir / "run.log"
             if log_path.exists():
                 log = log_path.read_text(encoding="utf-8", errors="replace")[-30000:]
-        sessions = Session.list(self.home, limit=30)
+        sessions = Session.list(self.home, limit=100)
         session = self._session()
         return {
             "active": active,

@@ -202,6 +202,16 @@ class Session:
             "events": self.log.seq,
             "dir": str(self.dir),
             "engagement_dir": str(self.engagement_dir),
+            "scope": {
+                "engagement": (self.meta.get("scope") or {}).get("engagement"),
+                "authorized_by": (self.meta.get("scope") or {}).get("authorized_by"),
+                "expires": (self.meta.get("scope") or {}).get("expires"),
+                "targets": [
+                    item.get("value")
+                    for item in ((self.meta.get("scope") or {}).get("targets") or [])
+                    if isinstance(item, dict)
+                ],
+            },
         }
 
     def export(self) -> dict[str, Any]:
