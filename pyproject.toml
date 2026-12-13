@@ -9,6 +9,7 @@ description = "A scope-gated agent harness for authorized red-team work"
 readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "MIT" }
+dependencies = ["Pillow>=10"]
 authors = [{ name = "RedLoop contributors" }]
 keywords = ["security", "red-team", "agent", "harness", "mcp"]
 classifiers = [
