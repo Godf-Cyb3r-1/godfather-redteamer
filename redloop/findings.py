@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import secrets
 import sqlite3
 import time
@@ -14,6 +15,7 @@ from .tools.base import ToolContext, ToolResult, ToolSpec
 from .util import ensure_dir, iso_ts, json_dumps
 
 SEVERITIES = ["critical", "high", "medium", "low", "info"]
+OBJECTIVE_RE = re.compile(r"\b(?:FLAG|CTF|flag|ctf|SECRET|secret)\{[^}\r\n]{4,200}\}")
 STATUSES = ["hypothesis", "confirmed", "reported", "fixed", "accepted", "risk"]
 CONFIDENCES = ["low", "medium", "high"]
 
@@ -231,6 +233,40 @@ class FindingStore:
             "by_severity": {row["severity"]: row["n"] for row in by_sev},
             "by_status": {row["status"]: row["n"] for row in by_status},
         }
+
+
+def record_objective_finding(
+    store: FindingStore,
+    tool: str,
+    args: dict[str, Any],
+    content: str,
+    evidence_id: str | None,
+    session_id: str = "",
+) -> dict[str, Any] | None:
+    """Create a finding when a tool result contains an objective marker."""
+    if not evidence_id or tool in {"read_evidence", "list_evidence", "record_finding", "update_finding"}:
+        return None
+    matches = OBJECTIVE_RE.findall(content or "")
+    if not matches:
+        return None
+    target = str(args.get("url") or args.get("host") or args.get("domain") or args.get("bucket") or "")
+    finding, _ = store.create(
+        title="Objective marker recovered",
+        severity="high",
+        target=target,
+        description=(
+            "A flag/secret-style objective marker was observed in a tool result. "
+            "Review the attached evidence; do not paste the marker into reports."
+        ),
+        impact="The marker indicates the objective was reached in an authorized test.",
+        reproduction=f"{tool} returned an objective marker for {target}",
+        evidence_ids=[evidence_id],
+        confidence="high",
+        status="confirmed",
+        session_id=session_id,
+        created_by="harness",
+    )
+    return finding
 
 
 def build_finding_tools(store: FindingStore) -> list[ToolSpec]:

@@ -357,7 +357,11 @@ Coverage generation skips static assets and non-dynamic pages for authorization/
 
 The system prompt includes a mandatory tool-routing table and a six-step workflow (objective, one hypothesis, smallest test, evidence, finding/kill, validation). `instabox_shell` runs CLI tooling on a configured InstaBox machine through a native bridge; this is the preferred sandbox on hosts that cannot run Docker.
 
-## 7.17 Scope and approvals remain mandatory
+## 7.17 Web control panel
+
+`redloop/ui` (implemented in `webui.py`) is a loopback-only control panel. It builds a scope and config from the form, writes them under `REDLOOP_HOME/ui-runs/<run-id>/`, and launches the normal CLI as a managed child process. The UI never bypasses the scope gate; it just removes the hand-written JSON step. It shows the live log, process state, and session links.
+
+## 7.18 Scope and approvals remain mandatory
 
 The protocol/artifact/chain tools do not bypass the scope gate. `http_request` checks every URL and redirect hop; direct socket code (`http2_probe`) re-checks host, port, and resolved IPs; bucket/source-map/APK URL fetches check scope before the first byte. Active flows (`csrf_probe`, `fsm_probe`, `mfa_probe`, `sso_probe`, `session_fixation_probe`, `chain_execute` writes) check `allow_active` and the scope's write/exploit grant even when invoked by the planner.
 

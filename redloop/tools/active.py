@@ -350,7 +350,11 @@ def build_active_tools() -> list[ToolSpec]:
                     ids.extend(str(value) for value in range(start, end + 1))
                 else:
                     ids.append(chunk)
-        ids = ids[: min(max(int(args.get("max_ids") or 200), 1), 500)]
+        requested = len(ids)
+        max_ids = min(max(int(args.get("max_ids") or 200), 1), 500)
+        if requested > max_ids:
+            step = requested / max_ids
+            ids = [ids[min(requested - 1, int(index * step))] for index in range(max_ids)]
         if not ids:
             return ToolResult("no ids to enumerate", is_error=True)
         method = str(args.get("method") or "GET").upper()
@@ -359,6 +363,14 @@ def build_active_tools() -> list[ToolSpec]:
         if method in {"POST", "PUT", "PATCH"} and not ctx.config.allow_active:
             return ToolResult("state-changing id enumeration requires --allow-active", is_error=True)
         headers = args.get("headers") if isinstance(args.get("headers"), dict) else {}
+        identity = str(args.get("identity") or "").strip()
+        if identity:
+            from .external import _identity_session
+
+            identity_headers, identity_error = _identity_session(ctx, identity)
+            if identity_headers is None:
+                return ToolResult(f"identity session failed: {identity_error}", is_error=True)
+            headers = {**headers, **identity_headers}
         pattern = re.compile(
             str(args.get("pattern") or r"\b(?:FLAG|CTF|flag|ctf|SECRET|secret)\{[^}\r\n]{4,200}\}")
         )
@@ -403,6 +415,9 @@ def build_active_tools() -> list[ToolSpec]:
             json_dumps(
                 {
                     "template": template,
+                    "requested": requested,
+                    "selected": len(ids),
+                    "truncated": requested > len(ids),
                     "count": len(results),
                     "statuses": sorted(value for value in statuses if value is not None),
                     "hits": hits,
@@ -433,7 +448,7 @@ def build_active_tools() -> list[ToolSpec]:
         ),
         ToolSpec(
             name="id_enumerate",
-            description="Fetch a URL template with {id} across a range/list, compare status/length, and surface objective/flag-like hits with evidence.",
+            description="Fetch a URL template with {id} across a range/list, compare status/length, and surface objective/flag-like hits with evidence. Seed ranges from observed numeric IDs and check the truncated/selected fields.",
             parameters={
                 "type": "object",
                 "properties": {
@@ -441,6 +456,7 @@ def build_active_tools() -> list[ToolSpec]:
                     "ids": {},
                     "method": {"type": "string", "enum": ["GET", "HEAD", "POST", "PUT", "PATCH"]},
                     "headers": {"type": "object"},
+                    "identity": {"type": "string"},
                     "pattern": {"type": "string"},
                     "max_ids": {"type": "integer"},
                     "concurrency": {"type": "integer"},

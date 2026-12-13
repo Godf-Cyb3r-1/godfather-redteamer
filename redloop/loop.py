@@ -10,6 +10,8 @@ from .config import Config
 from .context.compiler import ContextCompiler
 from .context.store import ContextStore, estimate_tokens
 from .cookies import CookieJar
+from .coverage.feedback import record_tool_result
+from .findings import FindingStore, record_objective_finding
 from .reason.signals import observe_tool
 from .llm import Provider, build_tool_schemas
 from .policy import Policy
@@ -193,6 +195,12 @@ class AgentLoop:
                         pass
                 if self.knowledge is not None and not result.is_error:
                     self._auto_knowledge_from_tool(call.name, result.content)
+                if self.coverage is not None:
+                    try:
+                        record_tool_result(self.coverage, self.graph, call.name, call.arguments, result)
+                    except Exception:
+                        pass
+                self._auto_objective_finding(call.name, call.arguments, result)
                 if self.projector is not None:
                     try:
                         self.projector.project_tool(
@@ -232,6 +240,26 @@ class AgentLoop:
         self.session.append("turn/end", {"turn": turn, "reason": "max_steps", "steps": budget})
         self.session.log.sync()
         return f"Stopped after {budget} steps without finishing."
+
+    def _auto_objective_finding(self, name: str, args: dict[str, Any], result: Any) -> None:
+        try:
+            evidence_id = result.evidence_id or (result.meta or {}).get("evidence_id")
+            if not evidence_id:
+                payload = json.loads(result.content)
+                if isinstance(payload, dict):
+                    evidence_id = payload.get("evidence_id")
+            finding = record_objective_finding(
+                FindingStore(self.session.engagement_dir),
+                name,
+                args,
+                result.content,
+                evidence_id,
+                session_id=self.session.id,
+            )
+            if finding:
+                self.session.append("finding/auto", {"finding": finding, "tool": name})
+        except Exception:
+            pass
 
     def _auto_knowledge(self, question: str, source: str) -> None:
         if self.knowledge is None or self.graph is None:
@@ -332,6 +360,7 @@ class AgentLoop:
                     pass
             if self.knowledge is not None and not result.is_error:
                 self._auto_knowledge_from_tool(action.tool, result.content)
+            self._auto_objective_finding(action.tool, action.args, result)
             if self.projector is not None:
                 try:
                     self.projector.project_tool(

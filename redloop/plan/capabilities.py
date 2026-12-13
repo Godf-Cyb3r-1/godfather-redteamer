@@ -47,6 +47,10 @@ CAPABILITIES: dict[str, Capability] = {
         "tls.inspect", "tls_info", ("transport.tls",), 1.0, 0.0,
         "inspect certificate, issuer, SAN, and negotiated parameters",
     ),
+    "recon.crawl": Capability(
+        "recon.crawl", "crawl", ("recon.coverage",), 1.5, 0.1,
+        "bounded crawl from the host root to seed endpoints and parameters",
+    ),
     "dns.enumerate": Capability(
         "dns.enumerate", "subdomain_enum", ("recon.coverage",), 3.0, 0.2,
         "certificate transparency plus bounded DNS wordlist",
@@ -221,6 +225,15 @@ def _id_template(url: str) -> str | None:
     return urlunsplit((parts.scheme, parts.netloc, template, parts.query, parts.fragment))
 
 
+def _id_window(url: str) -> str:
+    match = re.search(r"/(\d+)(?=/|$)", urlsplit(url).path or "")
+    if not match:
+        return "1-500"
+    seed = int(match.group(1))
+    start = max(0, seed - 100)
+    return f"{start}-{start + 499}"
+
+
 def _object_from_path(path: str) -> str:
     for segment in reversed(str(path or "").strip("/").split("/")):
         raw = segment
@@ -278,7 +291,7 @@ def build_action(obligation: dict[str, Any], graph: Any, config: Config) -> Plan
             if template and prop in {"authz.object", "tenant.isolation"}:
                 return _action(
                     CAPABILITIES["id.enumerate"],
-                    {"url": template, "ids": "1-100", "max_ids": 100},
+                    {"url": template, "ids": _id_window(url), "max_ids": 500, **({"identity": identities[0]} if identities else {})},
                     obligation,
                     f"enumerate object IDs on {template} (no identities configured)",
                 )
@@ -292,7 +305,7 @@ def build_action(obligation: dict[str, Any], graph: Any, config: Config) -> Plan
                 if template and prop in {"authz.object", "tenant.isolation"}:
                     return _action(
                         CAPABILITIES["id.enumerate"],
-                        {"url": template, "ids": "1-100", "max_ids": 100},
+                        {"url": template, "ids": _id_window(url), "max_ids": 500, **({"identity": identities[0]} if identities else {})},
                         obligation,
                         f"enumerate object IDs on {template} (only one identity configured)",
                     )
@@ -552,12 +565,6 @@ def build_action(obligation: dict[str, Any], graph: Any, config: Config) -> Plan
         host = str(props.get("host") or (node.get("key") if node else ""))
         if not host:
             return None
-        try:
-            is_ip = bool(ipaddress.ip_address(host))
-        except ValueError:
-            is_ip = False
-        if not is_ip:
-            return _action(CAPABILITIES["dns.enumerate"], {"domain": host}, obligation, f"enumerate subdomains of {host}")
         ports = []
         if graph is not None and node:
             for edge in graph.list_edges(src=node["id"], edge_type="HAS_SERVICE", limit=50):
@@ -566,12 +573,16 @@ def build_action(obligation: dict[str, Any], graph: Any, config: Config) -> Plan
                     port = (service.get("props") or {}).get("port")
                     if port:
                         ports.append(int(port))
-        ports = sorted(set(ports)) or [80, 443]
+        ports = sorted(set(ports)) or [443, 80]
+        port = 443 if 443 in ports else ports[0]
+        scheme = "https" if port in {443, 8443} else "http"
+        host_part = f"[{host}]" if ":" in host and not host.startswith("[") else host
+        crawl_url = f"{scheme}://{host_part}:{port}/"
         return _action(
-            CAPABILITIES["ports.probe"],
-            {"host": host, "ports": ports},
+            CAPABILITIES["recon.crawl"],
+            {"url": crawl_url, "max_pages": 20, "max_depth": 2},
             obligation,
-            f"check known ports on {host}: {ports}",
+            f"crawl {crawl_url} to seed the surface",
         )
 
     return None

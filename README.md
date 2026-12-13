@@ -44,7 +44,15 @@ scopes/example.scope.json    # replace targets with your authorization
 mcp.example.json             # optional MCP servers
 ```
 
-### 2. Run the offline demo (no network, no API key)
+### 2. Open the local control panel
+
+```bash
+python3 -m redloop ui --port 8787
+```
+
+Open `http://127.0.0.1:8787/`. The UI takes the task, targets, authorization, model, parallelism, and permission toggles. It creates the scope/config internally; you do not need to hand-write a `scope.json`.
+
+### 3. Run the offline demo (no network, no API key)
 
 ```bash
 REDLOOP_HOME="$PWD/.tmp/home" \
@@ -57,7 +65,7 @@ python3 -m redloop run \
 
 You should see a scope check, a finding written, and a `finish` summary.
 
-### 3. Run against a model
+### 4. Run against a model
 
 ```bash
 export REDLOOP_API_KEY="..."
@@ -252,6 +260,19 @@ Useful `run` flags:
 `--yes` is convenient in a disposable lab. It is a bad default on a production engagement.
 
 ---
+
+## Web control panel
+
+`python3 -m redloop ui` starts a loopback-only control panel with a live log and session list. The form includes:
+
+- task and targets (domain, IP, CIDR, or URL)
+- engagement name, authorizing party, expiry, role
+- model, base URL, write-only API key, temperature, max tokens, max turns
+- mode, autonomy, parallel workers, planner batch, subagent depth
+- active/write testing, MCP, installs, red-team, until-coverage, auto-knowledge, shell-network, read-only
+- max cycles, wall-clock minutes, cycle turns, MCP config path, identities JSON
+
+It writes an internal `scope.json`/`config.json` under `REDLOOP_HOME/ui-runs/<id>/`, launches the normal `redloop run` process, and shows the run log plus sessions. The scope gate still applies; the UI cannot create authorization.
 
 ## Tools
 
@@ -934,6 +955,7 @@ RedLoop borrows the harness shape, not the code. If you need sandboxed execution
 - [x] Continuous coverage driver with closure and no-progress stop conditions
 - [x] Login-backed identity sessions, form bodies, ID enumeration, objective signals, coverage hygiene, closure gate
 - [x] Enforced tool routing/workflow and InstaBox remote sandbox backend
+- [x] Local web control panel with internal scope/config generation
 - [x] Cross-platform CI (Linux, macOS, Windows)
 - [ ] `redloop serve` prompt API and ACP endpoint
 - [ ] Compaction / token budgeting

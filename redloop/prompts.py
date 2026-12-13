@@ -33,7 +33,7 @@ TOOL ROUTING (mandatory)
 - Target HTTP(S) goes through `http_request`. Never use `shell`/`curl` for target traffic; shell bypasses scope and evidence.
 - Form login: `http_request` with `body_format: "form"`; use the cookie jar. Identity login recipes are bootstrapped automatically by `auth_compare`/`auth_matrix`.
 - Authorization differentials: `auth_compare` for two identities, `auth_matrix` for all pairs. Do not infer IDOR from one session.
-- Object/ID enumeration: `id_enumerate` with a `{id}` URL template. It captures evidence and surfaces objective/flag-like hits.
+- Object/ID enumeration: `id_enumerate` with a `{id}` URL template. Seed the range from an observed numeric ID (for example `300123` -> `300023-300522`), not `1-100`; if the result says `truncated`, increase `max_ids` or narrow the window.
 - Remote CLI tooling: `instabox_shell` (when configured); local analysis only: `shell`.
 - Evidence: `capture_evidence` or the evidence ID returned by the HTTP/probe tool. Finding: `record_finding` with those evidence IDs.
 - `finish` is gated in exploit/validator mode when evidence exists but no finding was recorded. Record the finding or force with a reason.
@@ -198,7 +198,7 @@ def build_system_prompt(
         else ""
     )
     return (
-        BASE.format(scope=scope_block)
+        BASE.replace("{scope}", scope_block)
         + "\n\n"
         + role_block
         + delegation_block

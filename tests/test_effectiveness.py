@@ -8,6 +8,8 @@ from urllib.parse import parse_qs
 
 from redloop.config import Config
 from redloop.cookies import CookieJar
+from redloop.coverage.feedback import record_tool_result
+from redloop.findings import FindingStore, record_objective_finding
 from redloop.coverage.obligations import generate_obligations
 from redloop.policy import AutoApprover, Policy
 from redloop.reason.signals import SignalStore, observe_tool
@@ -194,6 +196,53 @@ class EffectivenessTests(unittest.TestCase):
             self.assertEqual(payload["hits"][0]["id"], "42")
             self.assertIn("FLAG{effectiveness_test}", payload["hits"][0]["hits"])
 
+    def test_llm_id_enumeration_updates_coverage(self):
+        from redloop.coverage.obligations import ObligationStore
+        from redloop.tools.base import ToolResult
+
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            coverage = ObligationStore(home)
+            obligation, _ = coverage.upsert(
+                "endpoint:GET:127.0.0.1:/orders/42",
+                "authz.object",
+                {"host": "127.0.0.1", "path": "/orders/42", "method": "GET"},
+                5,
+            )
+            result = ToolResult(
+                json.dumps(
+                    {
+                        "differential": True,
+                        "hits": [{"id": "42"}],
+                        "evidence_id": "ev_test",
+                    }
+                )
+            )
+            record_tool_result(
+                coverage,
+                None,
+                "id_enumerate",
+                {"url": self.base("/orders/{id}")},
+                result,
+            )
+            self.assertEqual(coverage.get(obligation["id"])["status"], "inconclusive")
+
+    def test_id_enumerate_reports_truncation(self):
+        from redloop.tools.base import ToolResult
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ctx, registry = self.context(Path(tmp))
+            result = registry.execute(
+                "id_enumerate",
+                {"url": self.base("/orders/{id}"), "ids": "1-500", "max_ids": 10},
+                ctx,
+            )
+            self.assertFalse(result.is_error, result.content)
+            payload = json.loads(result.content)
+            self.assertTrue(payload["truncated"])
+            self.assertEqual(payload["requested"], 500)
+            self.assertEqual(payload["selected"], 10)
+
     def test_static_assets_do_not_generate_authz_noise(self):
         with tempfile.TemporaryDirectory() as tmp:
             graph = GraphStore(Path(tmp) / "graph.db")
@@ -218,6 +267,21 @@ class EffectivenessTests(unittest.TestCase):
             self.assertNotIn("authz.object", static_props)
             self.assertNotIn("tenant.isolation", static_props)
             self.assertIn("authz.object", order_props)
+
+    def test_objective_marker_auto_finding(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = FindingStore(Path(tmp))
+            finding = record_objective_finding(
+                store,
+                "id_enumerate",
+                {"url": self.base("/orders/{id}")},
+                json.dumps({"hits": [{"id": "42", "hits": ["FLAG{effectiveness_test}"]}]}),
+                "ev_test",
+            )
+            self.assertIsNotNone(finding)
+            self.assertEqual(finding["status"], "confirmed")
+            self.assertIn("ev_test", finding["evidence_ids"])
+            self.assertEqual(len(store.list()), 1)
 
     def test_objective_candidate_signal(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -282,6 +346,16 @@ class EffectivenessTests(unittest.TestCase):
             )
             self.assertFalse(forced.is_error)
             self.assertTrue(forced.meta.get("forced"))
+
+    def test_prompt_with_braced_tool_examples(self):
+        from redloop.prompts import build_system_prompt
+
+        with tempfile.TemporaryDirectory() as tmp:
+            scope = Scope({"engagement": "prompt", "targets": [{"kind": "domain", "value": "app.example.com"}]})
+            config = Config.from_dict({}, home=Path(tmp))
+            prompt = build_system_prompt("exploit", scope, config, ["http_request", "id_enumerate"])
+            self.assertIn("TOOL ROUTING", prompt)
+            self.assertIn("id_enumerate", prompt)
 
     def test_shell_target_network_guard(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -37,6 +37,7 @@ from .reason.executor import ChainExecutor
 from .reason.signals import SignalStore
 from .scope import Scope
 from .server import serve
+from .webui import serve_ui
 from .session import Session, default_home, engagement_dir, sessions_root
 from .skills import SkillRegistry, build_skill_tools
 from .tools.base import ToolContext, ToolSpec
@@ -517,6 +518,14 @@ def cmd_report(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_ui(args: argparse.Namespace) -> int:
+    cfg = load_config(args.config)
+    if not cfg.workspace.is_absolute():
+        cfg = Config.from_dict({**cfg.raw, "workspace": str(Path.cwd() / cfg.workspace)}, home=cfg.home)
+    serve_ui(cfg.home, cfg, host=args.host, port=args.port)
+    return 0
+
+
 def cmd_serve(args: argparse.Namespace) -> int:
     cfg = load_config(args.config)
     scope = Scope.from_file(args.scope)
@@ -977,6 +986,11 @@ def build_parser() -> argparse.ArgumentParser:
     report.add_argument("--format", choices=["md", "html", "latex"], default="md")
     report.add_argument("--title")
     report.set_defaults(func=cmd_report)
+
+    ui = sub.add_parser("ui", help="run the local web control panel")
+    ui.add_argument("--host", default="127.0.0.1")
+    ui.add_argument("--port", type=int, default=8787)
+    ui.set_defaults(func=cmd_ui)
 
     serve = sub.add_parser("serve", help="run the read-only local dashboard")
     serve.add_argument("--scope", required=True)
