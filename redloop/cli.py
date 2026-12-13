@@ -29,18 +29,22 @@ from .prompts import build_system_prompt
 from .redact import redact_args
 from .report import write_report
 from .report_export import export_report
+from .reason.chains import find_chains
 from .scope import Scope
 from .server import serve
 from .session import Session, default_home, engagement_dir, sessions_root
 from .skills import SkillRegistry, build_skill_tools
 from .tools.base import ToolSpec
 from .tools.http import build_http_tool
+from .tools.active import build_active_tools
 from .tools.external import build_external_tools
+from .tools.intake import build_intake_tools
 from .tools.mcp import build_mcp_tools
 from .tools.misc import build_misc_tools
 from .tools.network import build_network_tools
 from .tools.planning import build_planning_tools
 from .tools.proof import build_proof_tools
+from .tools.reasoning import build_chain_tools
 from .tools.registry import ToolRegistry
 from .tools.shell import build_shell_tool
 from .tools.sandbox import build_sandbox_tools
@@ -129,10 +133,13 @@ def _registry(config: Config, eng_dir: Path, with_mcp: bool = True) -> tuple[Too
     specs.append(build_http_tool())
     specs.extend(build_network_tools())
     specs.extend(build_external_tools())
+    specs.extend(build_active_tools())
+    specs.extend(build_intake_tools())
     specs.extend(build_toolchain_tools())
     specs.extend(build_sandbox_tools())
     specs.extend(build_browser_tools())
     specs.extend(build_proof_tools())
+    specs.extend(build_chain_tools())
     specs.extend(build_evidence_tools(EvidenceStore(eng_dir, redact=config.redact_evidence, max_bytes=config.max_evidence_bytes)))
     specs.extend(build_finding_tools(FindingStore(eng_dir)))
     specs.append(build_subagent_tool())
@@ -752,6 +759,42 @@ def cmd_plan(args: argparse.Namespace) -> int:
     return 1
 
 
+def cmd_chain(args: argparse.Namespace) -> int:
+    cfg = load_config(args.config)
+    scope = Scope.from_file(args.scope)
+    eng_dir = engagement_dir(cfg.home, scope)
+    graph = GraphStore(eng_dir / "graph.db")
+    chains = find_chains(graph, limit=args.limit)
+    print(
+        json_dumps(
+            {
+                "count": len(chains),
+                "chains": [
+                    {
+                        "score": chain.score,
+                        "impact": chain.impact,
+                        "rationale": chain.rationale,
+                        "targets": chain.targets,
+                        "steps": [
+                            {
+                                "capability": step.capability,
+                                "finding_id": step.finding_id,
+                                "title": step.title,
+                                "severity": step.severity,
+                                "evidence_ids": step.evidence_ids,
+                            }
+                            for step in chain.steps
+                        ],
+                    }
+                    for chain in chains
+                ],
+            },
+            indent=2,
+        )
+    )
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="redloop", description="Scope-gated red-team agent harness")
     parser.add_argument("--version", action="version", version=__version__)
@@ -858,6 +901,12 @@ def build_parser() -> argparse.ArgumentParser:
     plan.add_argument("--scope", required=True)
     plan.add_argument("--limit", type=int, default=10)
     plan.set_defaults(func=cmd_plan)
+
+    chain = sub.add_parser("chain", help="rank evidence-backed attack chains")
+    chain.add_argument("action", choices=["list"])
+    chain.add_argument("--scope", required=True)
+    chain.add_argument("--limit", type=int, default=10)
+    chain.set_defaults(func=cmd_chain)
 
     sessions = sub.add_parser("sessions", help="list, show, replay, or export sessions")
     sessions.add_argument("action", choices=["list", "show", "replay", "export"])

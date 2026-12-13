@@ -121,6 +121,10 @@ def build_http_tool() -> ToolSpec:
                 return ToolResult(f"RATE LIMIT: {exc}", is_error=True)
 
             request_headers = dict(headers)
+            if ctx.cookies is not None:
+                cookie = ctx.cookies.header(host)
+                if cookie and "Cookie" not in request_headers:
+                    request_headers["Cookie"] = cookie
             if current_body is None:
                 request_headers.pop("Content-Type", None)
             conn: http.client.HTTPConnection | http.client.HTTPSConnection
@@ -146,6 +150,10 @@ def build_http_tool() -> ToolSpec:
                     body_preview += f"\n[... response truncated at {max_bytes} bytes ...]"
                 body_preview = redact_body(body_preview, content_type)
                 status = resp.status
+                if ctx.cookies is not None:
+                    set_cookies = [value for key_name, value in resp_headers if key_name.lower() == "set-cookie"]
+                    if set_cookies:
+                        ctx.cookies.update(host, set_cookies)
 
                 if parts.scheme == "https" and getattr(conn, "sock", None):
                     try:

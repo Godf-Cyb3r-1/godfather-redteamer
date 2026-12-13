@@ -13,6 +13,7 @@ from typing import Any
 
 from . import properties
 from . import lattice
+from ..intake.openapi import STATE_ACTIONS
 from ..util import ensure_dir, iso_ts, json_dumps
 from ..world import schema
 
@@ -285,6 +286,12 @@ def generate_obligations(graph: Any, config: Any = None) -> list[dict[str, Any]]
             add(endpoint, "state.idempotency", {"state": "unknown"})
             add(endpoint, "race.condition", {"concurrency": "parallel"})
             add(endpoint, "business.invariant", {"state": "unknown", "role": "unknown"})
+        action = next((token for token in STATE_ACTIONS if token in path.lower()), None)
+        if action:
+            add(endpoint, "state.transition", {"state": action, "role": "unknown"})
+            if method in properties.WRITE_METHODS:
+                add(endpoint, "state.idempotency", {"state": action})
+                add(endpoint, "race.condition", {"concurrency": "parallel", "state": action})
         if any(hint in path.lower() for hint in properties.HIGH_VALUE_PATH_HINTS):
             for context in lattice.identity_contexts(config, "authz.function"):
                 add(endpoint, "authz.function", context)

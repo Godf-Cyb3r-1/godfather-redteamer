@@ -45,13 +45,20 @@ API_PATHS = [
 ]
 
 
-def _fetch(ctx: ToolContext, url: str, headers: dict[str, str] | None = None) -> tuple[ToolResult, dict[str, Any]]:
+def _fetch(
+    ctx: ToolContext,
+    url: str,
+    headers: dict[str, str] | None = None,
+    method: str = "GET",
+    body: Any = None,
+) -> tuple[ToolResult, dict[str, Any]]:
     result = ctx.registry.execute(
         "http_request",
         {
             "url": url,
-            "method": "GET",
+            "method": method,
             "headers": headers or {},
+            "body": body,
             "timeout": 20,
             "max_bytes": 500_000,
         },
@@ -68,14 +75,14 @@ def _fetch(ctx: ToolContext, url: str, headers: dict[str, str] | None = None) ->
     return result, data
 
 
-def _project(ctx: ToolContext, url: str, result: ToolResult) -> None:
+def _project(ctx: ToolContext, url: str, result: ToolResult, method: str = "GET", body: Any = None) -> None:
     if ctx.graph is None:
         return
-    ref = hashlib.sha256(url.encode()).hexdigest()[:12]
+    ref = hashlib.sha256((url + method).encode()).hexdigest()[:12]
     GraphProjector(ctx.graph, ctx.scope).project_tool(
         ctx.session,
         "http_request",
-        {"url": url, "method": "GET"},
+        {"url": url, "method": method, "body": body},
         result.content,
         result.meta or {},
         seq=None,
@@ -224,8 +231,14 @@ def build_external_tools() -> list[ToolSpec]:
         url = str(args.get("url") or "").strip()
         identity_a = str(args.get("identity_a") or "").strip()
         identity_b = str(args.get("identity_b") or "").strip()
+        method = str(args.get("method") or "GET").upper()
+        body = args.get("body")
         if not url or not identity_a or not identity_b:
             return ToolResult("url, identity_a, and identity_b are required", is_error=True)
+        if method not in {"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"}:
+            return ToolResult("unsupported method", is_error=True)
+        if method not in {"GET", "HEAD"} and not ctx.config.allow_active:
+            return ToolResult("state-changing auth comparison requires --allow-active", is_error=True)
         headers_a = _identity_headers(ctx, identity_a)
         headers_b = _identity_headers(ctx, identity_b)
         if headers_a is None or headers_b is None:
@@ -233,8 +246,8 @@ def build_external_tools() -> list[ToolSpec]:
                 f"unknown identity; configured: {', '.join(sorted(ctx.config.identities)) or '(none)'}",
                 is_error=True,
             )
-        result_a, data_a = _fetch(ctx, url, headers_a)
-        result_b, data_b = _fetch(ctx, url, headers_b)
+        result_a, data_a = _fetch(ctx, url, headers_a, method=method, body=body)
+        result_b, data_b = _fetch(ctx, url, headers_b, method=method, body=body)
         if result_a.is_error or result_b.is_error:
             return ToolResult(
                 json_dumps(
@@ -245,8 +258,8 @@ def build_external_tools() -> list[ToolSpec]:
                 ),
                 is_error=True,
             )
-        _project(ctx, url, result_a)
-        _project(ctx, url, result_b)
+        _project(ctx, url, result_a, method=method, body=body)
+        _project(ctx, url, result_b, method=method, body=body)
         body_a = str(data_a.get("body_preview") or "")
         body_b = str(data_b.get("body_preview") or "")
         keys_a = _json_keys(body_a)
@@ -273,8 +286,14 @@ def build_external_tools() -> list[ToolSpec]:
 
     def auth_matrix(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
         url = str(args.get("url") or "").strip()
+        method = str(args.get("method") or "GET").upper()
+        body = args.get("body")
         if not url:
             return ToolResult("url is required", is_error=True)
+        if method not in {"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"}:
+            return ToolResult("unsupported method", is_error=True)
+        if method not in {"GET", "HEAD"} and not ctx.config.allow_active:
+            return ToolResult("state-changing auth matrix requires --allow-active", is_error=True)
         configured = list((ctx.config.identities or {}).keys())
         identities = [str(item) for item in (args.get("identities") or configured)]
         identities = [item for item in identities if item in configured]
@@ -286,12 +305,12 @@ def build_external_tools() -> list[ToolSpec]:
 
         def run_pair(pair: tuple[str, str]) -> dict[str, Any]:
             left, right = pair
-            result_left, data_left = _fetch(ctx, url, _identity_headers(ctx, left))
-            result_right, data_right = _fetch(ctx, url, _identity_headers(ctx, right))
+            result_left, data_left = _fetch(ctx, url, _identity_headers(ctx, left), method=method, body=body)
+            result_right, data_right = _fetch(ctx, url, _identity_headers(ctx, right), method=method, body=body)
             if result_left.is_error or result_right.is_error:
                 return {"identity_a": left, "identity_b": right, "error": True}
-            _project(ctx, url, result_left)
-            _project(ctx, url, result_right)
+            _project(ctx, url, result_left, method=method, body=body)
+            _project(ctx, url, result_right, method=method, body=body)
             body_left = str(data_left.get("body_preview") or "")
             body_right = str(data_right.get("body_preview") or "")
             keys_left = _json_keys(body_left)
@@ -420,6 +439,8 @@ def build_external_tools() -> list[ToolSpec]:
                     "url": {"type": "string"},
                     "identity_a": {"type": "string"},
                     "identity_b": {"type": "string"},
+                    "method": {"type": "string", "enum": ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"]},
+                    "body": {},
                 },
                 "required": ["url", "identity_a", "identity_b"],
             },
@@ -435,6 +456,8 @@ def build_external_tools() -> list[ToolSpec]:
                     "url": {"type": "string"},
                     "identities": {"type": "array", "items": {"type": "string"}},
                     "max_pairs": {"type": "integer"},
+                    "method": {"type": "string", "enum": ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"]},
+                    "body": {},
                 },
                 "required": ["url"],
             },

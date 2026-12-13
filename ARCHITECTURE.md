@@ -293,6 +293,22 @@ Six role presets: `lead`, `recon`, `analyst`, `exploit`, `validator`, `reporter`
 
 Planner batches use `exec/scheduler.py`, not free-form model tool calls. A batch is one synthetic assistant message with multiple tool calls, executed with per-host limits and a circuit breaker, then written back serially so projections stay consistent.
 
+## 7.9 Chain engine
+
+`reason/chains.py` maps findings to capabilities and searches for paths to `data`, `admin`, `ato`, or `rce` using A*. Edges are static enablers (`info_leak -> object_id`, `object_id -> data`, `token -> ato`, ...) but a path is only emitted when the corresponding finding nodes exist. Each step carries its finding ID, severity, confidence, and evidence IDs.
+
+The chain is a hypothesis composition tool, not proof by itself. It ranks what to validate next.
+
+## 7.10 Schema intake and state
+
+`intake/openapi.py` parses OpenAPI JSON and creates endpoints, parameters, object types, and state-action nodes. `tools/intake.py` also performs GraphQL introspection and a WebSocket handshake. State-action paths generate `state.transition`, `state.idempotency`, and `race.condition` obligations.
+
+## 7.11 Active probes and auth depth
+
+`tools/active.py` adds `input_probe` (baseline vs markers, reflection/status/error differentials) and `mass_assignment_probe` (privilege/billing fields on write endpoints). Both are active HTTP actions and go through policy.
+
+`http_request` maintains a per-session cookie jar. `auth_compare`/`auth_matrix` accept method and body, allowing state-changing authorization comparisons when active mode is enabled.
+
 ## 8. Findings and evidence
 
 Findings are SQLite rows, keyed by `id`, deduplicated by `(title, target)` while not fixed. Fields: severity, status, confidence, target, CWE, CVSS, description, impact, reproduction, evidence IDs, remediation, references, session, author.

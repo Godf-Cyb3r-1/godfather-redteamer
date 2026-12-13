@@ -13,6 +13,7 @@ from .coverage.analyze import analyze
 from .coverage.obligations import ObligationStore
 from .evidence import EvidenceStore
 from .findings import FindingStore
+from .reason.chains import find_chains
 from .report import SEV_ORDER
 from .scope import Scope
 from .util import ensure_dir
@@ -113,6 +114,13 @@ def render_html(scope: Scope, engagement_dir: Path, title: str | None = None) ->
     coverage = ObligationStore(engagement_dir)
     stats = coverage.stats()
     analysis = analyze_from_store(engagement_dir, scope, coverage)
+    chains = []
+    try:
+        from .world.graph import GraphStore
+
+        chains = find_chains(GraphStore(engagement_dir / "graph.db"), limit=10)
+    except Exception:
+        chains = []
     counts = _severity_counts(findings)
     owasp_counts = Counter(_owasp_for(finding) for finding in findings)
     rows = []
@@ -148,6 +156,14 @@ def render_html(scope: Scope, engagement_dir: Path, title: str | None = None) ->
                 f'<h4>References</h4><ul>{"".join(f"<li>{_text(ref)}</li>" for ref in (finding.get("references") or [])) or "<li>None.</li>"}</ul>'
                 f'</article>'
             )
+
+    chain_rows = []
+    for chain in chains:
+        chain_rows.append(
+            f'<div class="finding"><h3>{_text(chain.rationale)}</h3>'
+            f'<p class="small">Score {chain.score} · impact {_text(chain.impact)} · targets {_text(", ".join(chain.targets))}</p>'
+            f'<ol>{"".join(f"<li><b>{_text(step.capability)}</b> — {_text(step.title)} ({_text(step.severity)}, confidence {step.confidence})</li>" for step in chain.steps)}</ol></div>'
+        )
 
     return f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
@@ -204,8 +220,9 @@ th,td{{border:1px solid var(--line);padding:8px 10px;text-align:left;vertical-al
 <table><tr><th>Obligations</th><td>{stats.get("total", 0)}</td></tr><tr><th>Covered/NA</th><td>{stats.get("by_status", {}).get("covered", 0) + stats.get("by_status", {}).get("na", 0)}</td></tr><tr><th>Inconclusive</th><td>{stats.get("by_status", {}).get("inconclusive", 0)}</td></tr><tr><th>Open</th><td>{stats.get("by_status", {}).get("open", 0)}</td></tr></table>
 </section>
 <section><h2>5. Findings</h2>{''.join(finding_html) or '<p>No findings were recorded.</p>'}</section>
-<section><h2>6. Evidence index</h2><table><thead><tr><th>ID</th><th>Kind</th><th>Label</th><th>SHA-256</th></tr></thead><tbody>{''.join(f"<tr><td><code>{_text(e.get('id'))}</code></td><td>{_text(e.get('kind'))}</td><td>{_text(e.get('label'))}</td><td><code>{_text(e.get('sha256'))}</code></td></tr>" for e in evidence)}</tbody></table></section>
-<section><h2>7. Remediation priorities</h2><p>Fix critical and high findings first, then close authorization and tenant-isolation gaps. Re-test the same obligations after remediation and update the evidence chain.</p></section>
+<section><h2>6. Attack chains</h2>{''.join(chain_rows) or '<p>No evidence-backed multi-step chains were recorded.</p>'}</section>
+<section><h2>7. Evidence index</h2><table><thead><tr><th>ID</th><th>Kind</th><th>Label</th><th>SHA-256</th></tr></thead><tbody>{''.join(f"<tr><td><code>{_text(e.get('id'))}</code></td><td>{_text(e.get('kind'))}</td><td>{_text(e.get('label'))}</td><td><code>{_text(e.get('sha256'))}</code></td></tr>" for e in evidence)}</tbody></table></section>
+<section><h2>8. Remediation priorities</h2><p>Fix critical and high findings first, then close authorization and tenant-isolation gaps. Re-test the same obligations after remediation and update the evidence chain.</p></section>
 </main></body></html>"""
 
 
@@ -227,6 +244,12 @@ def analyze_from_store(engagement_dir: Path, scope: Scope, store: ObligationStor
 def render_latex(scope: Scope, engagement_dir: Path, title: str | None = None) -> str:
     findings = FindingStore(engagement_dir).list(limit=1000)
     counts = _severity_counts(findings)
+    try:
+        from .world.graph import GraphStore
+
+        chains = find_chains(GraphStore(engagement_dir / "graph.db"), limit=10)
+    except Exception:
+        chains = []
     lines = [
         r"\documentclass[11pt]{article}",
         r"\usepackage[a4paper,margin=22mm]{geometry}",
@@ -325,6 +348,17 @@ def render_latex(scope: Scope, engagement_dir: Path, title: str | None = None) -
     lines.extend([r"\section{Evidence}"] )
     for item in EvidenceStore(engagement_dir).list(limit=500):
         lines.append(r"\noindent\texttt{" + _latex(item.get("id")) + "} --- " + _latex(item.get("label")) + r"\\")
+    lines.append(r"\section{Attack chains}")
+    if chains:
+        for chain in chains:
+            lines.append(r"\subsection*{" + _latex(chain.rationale) + "}")
+            lines.append(r"Score " + str(chain.score) + r"; impact " + _latex(chain.impact) + r".\\")
+            lines.append(r"\begin{enumerate}")
+            for step in chain.steps:
+                lines.append(r"\item \textbf{" + _latex(step.capability) + "} --- " + _latex(step.title) + r" (" + _latex(step.severity) + r")")
+            lines.append(r"\end{enumerate}")
+    else:
+        lines.append("No evidence-backed multi-step chains were recorded.")
     lines.append(r"\end{document}")
     return "\n".join(lines)
 

@@ -214,6 +214,7 @@ python3 -m redloop context show --scope <file> --id <bundle-id>
 python3 -m redloop plan next --scope <file>
 python3 -m redloop plan stats --scope <file>
 python3 -m redloop plan attempts --scope <file>
+python3 -m redloop chain list --scope <file>
 python3 -m redloop serve --scope <file> [--host 127.0.0.1] [--port 8787]
 python3 -m redloop sessions list
 python3 -m redloop sessions replay <id>
@@ -262,6 +263,9 @@ Useful `run` flags:
 | `api_discover` | recon | Probe OpenAPI, GraphQL, actuator, and versioned API paths |
 | `auth_compare` | recon | Same request as two configured identities; diff status/length/JSON keys |
 | `auth_matrix` | recon | All configured identity pairs on one URL; authorization matrix |
+| `input_probe` / `mass_assignment_probe` | http | Marker payload and privilege-field differentials with evidence |
+| `openapi_ingest` / `graphql_introspect` / `websocket_probe` | recon | Schema/state/type intake and WebSocket handshake |
+| `chain_analysis` | local | Rank evidence-backed attack chains |
 | `spawn_workers` | subagent | Run up to `parallel_workers` specialist children concurrently |
 | `tool_status` / `tool_plan` / `tool_ensure` | local/shell | Detect, plan, and dynamically install CLI tools |
 | `sandbox_backends` / `sandboxed_shell` | local/shell | Bubblewrap/firejail/Docker execution |
@@ -463,6 +467,45 @@ When MCP is enabled, the planner/agent gets wrappers around the local servers:
 - `tools_recommend`, `tools_check` → **tool-enforcer** external tool mapping and installation checks
 
 These are allowlisted through `mcp_allowed`; the wrappers never bypass it.
+
+---
+
+## P1 additions
+
+### Chain engine
+
+`redloop chain list --scope <file>` composes findings into ranked paths:
+
+```text
+info_leak -> object_id -> data
+object_id -> data
+```
+
+Each chain has an impact score, confidence, targets, finding IDs, and evidence IDs. Edges are usable only when both findings exist; the search is A* over capability names (`info_leak`, `object_id`, `auth_bypass`, `ssrf`, `file_read`, `token`, `write`, `admin`, `rce`, `ato`, `data`).
+
+### Schema intake
+
+```bash
+openapi_ingest {"url": "https://app.example.com/openapi.json"}
+openapi_ingest {"path": "specs/openapi.json", "base_url": "https://app.example.com"}
+graphql_introspect {"url": "https://app.example.com/graphql"}
+websocket_probe {"url": "wss://app.example.com/socket"}
+```
+
+OpenAPI ingestion creates endpoints, query/body parameters, object types, and state actions (`create`, `invite`, `accept`, `transfer`, `delete`, ...). GraphQL introspection creates type/field nodes. WebSocket probing performs a scoped handshake and reports the upgrade response.
+
+### Active probes
+
+```bash
+input_probe {"url": "...?q=1", "parameter": "q", "location": "query"}
+mass_assignment_probe {"url": "https://app.example.com/api/users/1", "method": "PATCH"}
+```
+
+`input_probe` sends a baseline and marker payloads, then reports reflection, status/length deltas, error markers, and evidence. `mass_assignment_probe` sends privilege/billing fields to a write endpoint. Both are active HTTP actions and require `--allow-active` (or `auto`).
+
+### Auth depth
+
+`http_request` now maintains a per-session cookie jar; `auth_compare` and `auth_matrix` accept `method` and `body`, so state-changing authorization comparisons can be tested when active mode is enabled.
 
 ---
 
@@ -759,6 +802,7 @@ RedLoop borrows the harness shape, not the code. If you need sandboxed execution
 - [x] Dynamic toolchain, browser/proxy profiles, sandboxed shell
 - [x] Parallel specialist workers and planner batch execution
 - [x] Delegation QA, annotated proof frames, HTML/LaTeX reports with OWASP matrix
+- [x] Chain A*, OpenAPI/GraphQL/WebSocket intake, active input probes, cookie jar
 - [x] Cross-platform CI (Linux, macOS, Windows)
 - [ ] Chain search over capability gains (A*)
 - [ ] Active exploit capability contracts + state-machine inference
@@ -800,6 +844,8 @@ redloop/
     plan/             # capabilities, VOI, planner, controller
     exec/             # health-aware scheduler, sandbox
     integrations/     # graphicle, skills-picker, tool-enforcer, browser/proxy
+    intake/           # OpenAPI/GraphQL schema intake
+    reason/           # chain A* and evidence-backed composition
     toolchain.py      # dynamic CLI tool detection and install plans
     tools/            # tool specs and handlers
   skills/             # built-in skill library

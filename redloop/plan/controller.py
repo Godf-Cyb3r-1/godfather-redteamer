@@ -73,6 +73,17 @@ class AutonomousController:
             else:
                 status = "covered"
                 note += " | no differential across identity pairs"
+        elif action.tool in {"input_probe", "mass_assignment_probe"}:
+            try:
+                payload = json.loads(content)
+            except json.JSONDecodeError:
+                payload = {}
+            if payload.get("differential"):
+                status = "inconclusive"
+                note += " | differential observed; validate before reporting"
+            else:
+                status = "covered"
+                note += " | no differential observed"
         elif action.tool in {"tls_info", "subdomain_enum", "api_discover", "crawl", "js_analyze", "port_check"}:
             status = "covered"
         else:

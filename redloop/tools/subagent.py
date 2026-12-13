@@ -102,6 +102,7 @@ def build_subagent_tool() -> ToolSpec:
             graph=ctx.graph,
             coverage=ctx.coverage,
             context_store=ctx.context_store,
+            cookies=ctx.cookies,
         )
         try:
             summary = loop.run(task, max_turns=max_turns)
@@ -200,6 +201,7 @@ def build_parallel_subagent_tool() -> ToolSpec:
             graph=ctx.graph,
             coverage=ctx.coverage,
             context_store=ctx.context_store,
+            cookies=ctx.cookies,
         )
         summary = loop.run(task, max_turns=max_turns)
         findings = [f for f in FindingStore(ctx.engagement_dir).list(limit=500) if f.get("session_id") == child.id]

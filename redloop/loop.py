@@ -8,6 +8,7 @@ from typing import Any
 from .config import Config
 from .context.compiler import ContextCompiler
 from .context.store import ContextStore, estimate_tokens
+from .cookies import CookieJar
 from .llm import Provider, build_tool_schemas
 from .policy import Policy
 from .redact import redact_args
@@ -36,6 +37,7 @@ class AgentLoop:
         context_store: ContextStore | None = None,
         controller: Any = None,
         scheduler: Any = None,
+        cookies: Any = None,
     ):
         self.session = session
         self.provider = provider
@@ -53,6 +55,7 @@ class AgentLoop:
         self.context_store = context_store
         self.controller = controller
         self.scheduler = scheduler
+        self.cookies = cookies or CookieJar()
         self._planner_ran = False
         self.context = ContextCompiler(session, config, context_store) if context_store is not None or config.context_mode != "full" else None
         self.projector = None
@@ -75,6 +78,7 @@ class AgentLoop:
             graph=graph,
             coverage=coverage,
             context_store=context_store,
+            cookies=self.cookies,
         )
     def run(self, task: str, max_turns: int | None = None) -> str:
         self.turn += 1

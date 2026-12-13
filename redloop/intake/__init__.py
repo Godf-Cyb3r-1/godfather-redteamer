@@ -1,0 +1,1 @@
+"""Schema intake package."""

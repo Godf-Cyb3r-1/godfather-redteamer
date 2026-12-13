@@ -60,6 +60,14 @@ CAPABILITIES: dict[str, Capability] = {
         "js.extract", "js_analyze", ("recon.coverage",), 1.0, 0.0,
         "extract routes and parameters from JavaScript",
     ),
+    "input.probe": Capability(
+        "input.probe", "input_probe", ("input.injection",), 2.0, 0.35,
+        "baseline vs marker payloads on one parameter; reflection/status/error differential",
+    ),
+    "mass.probe": Capability(
+        "mass.probe", "mass_assignment_probe", ("input.mass_assignment",), 2.0, 0.4,
+        "send privilege/billing fields to a write endpoint and inspect acceptance",
+    ),
 }
 
 
@@ -189,6 +197,34 @@ def build_action(obligation: dict[str, Any], graph: Any, config: Config) -> Plan
         if not url:
             return None
         return _action(CAPABILITIES["http.method"], {"url": url, "method": "HEAD"}, obligation, f"HEAD {url}")
+
+    if prop in {"input.injection", "input.mass_assignment"}:
+        if not getattr(config, "redteam", False):
+            return None
+        url = endpoint_url(graph, subject)
+        if not url:
+            return None
+        if prop == "input.injection":
+            parameter = str(context.get("parameter") or "")
+            location = str(context.get("location") or "query")
+            if not parameter:
+                return None
+            method = str(props.get("method") or "GET").upper()
+            return _action(
+                CAPABILITIES["input.probe"],
+                {"url": url, "parameter": parameter, "location": location, "method": method if method in {"GET", "POST", "PUT", "PATCH"} else "GET"},
+                obligation,
+                f"probe {parameter} ({location}) on {url}",
+            )
+        method = str(props.get("method") or "POST").upper()
+        if method not in {"POST", "PUT", "PATCH"}:
+            method = "PATCH"
+        return _action(
+            CAPABILITIES["mass.probe"],
+            {"url": url, "method": method},
+            obligation,
+            f"mass-assignment fields on {method} {url}",
+        )
 
     if prop == "transport.tls":
         host = ""

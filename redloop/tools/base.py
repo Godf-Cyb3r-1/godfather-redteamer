@@ -35,6 +35,7 @@ class ToolContext:
     graph: Any = None
     coverage: Any = None
     context_store: Any = None
+    cookies: Any = None
 
 
 @dataclass

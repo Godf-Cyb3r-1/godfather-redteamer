@@ -80,6 +80,30 @@ class GraphProjector:
     def project_endpoint_hint(self, url: str, method: str = "GET", source: str = "js") -> None:
         self._endpoint(url, method, {}, self._prov(source))
 
+    def project_api_endpoint(
+        self,
+        url: str,
+        method: str,
+        parameters: list[tuple[str, str]],
+        source: str = "openapi",
+    ) -> str | None:
+        body = {name: "" for location, name in parameters if location == "body"}
+        _, _, endpoint = self._endpoint(url, method, {"body": body}, self._prov(source))
+        if not endpoint:
+            return None
+        for location, name in parameters:
+            if location == "query":
+                param = entities.parameter_id(endpoint, location, name)
+                self.graph.upsert_node(
+                    param,
+                    schema.PARAMETER,
+                    name,
+                    props={"location": location, "name": name, "endpoint": endpoint},
+                    provenance=self._prov(source),
+                )
+                self.graph.upsert_edge(endpoint, param, schema.HAS_PARAMETER, provenance=self._prov(source))
+        return endpoint
+
     def project_host_hint(self, host: str, source: str = "recon") -> None:
         self._host(host, self._prov(source), props={"source": source})
 
