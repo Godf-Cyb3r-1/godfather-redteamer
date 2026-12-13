@@ -304,6 +304,19 @@ def render_latex(scope: Scope, engagement_dir: Path, title: str | None = None) -
                     r"\paragraph{Observation}" + _latex(finding.get("description")),
                     r"\paragraph{Impact}" + _latex(finding.get("impact") or "Not recorded."),
                     r"\paragraph{Steps to reproduce}" + r"\begin{verbatim}" + str(finding.get("reproduction") or "Not recorded.") + r"\end{verbatim}",
+                    r"\paragraph{Proof of concept}",
+                ]
+            )
+            for evidence_id in finding.get("evidence_ids") or []:
+                try:
+                    record = EvidenceStore(engagement_dir).get(str(evidence_id))
+                except FileNotFoundError:
+                    continue
+                proof_path = _evidence_path(record)
+                if proof_path and Path(proof_path).suffix.lower() in {".png", ".jpg", ".jpeg", ".webp"} and Path(proof_path).exists():
+                    lines.append(r"\begin{center}\includegraphics[width=0.95\linewidth]{\detokenize{" + proof_path + r"}}\end{center}")
+            lines.extend(
+                [
                     r"\paragraph{Remediation}" + _latex(finding.get("remediation") or "Not recorded."),
                 ]
             )
