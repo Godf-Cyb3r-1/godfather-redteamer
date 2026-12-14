@@ -507,6 +507,19 @@ def build_protocol_tools() -> list[ToolSpec]:
         if not after.allowed:
             return ToolResult(f"SCOPE DENIED after resolution: {after.reason}", is_error=True)
         in_scope = sorted(host for host in hosts if ctx.scope.check_host(host).allowed)
+        if ctx.graph is not None:
+            from ..world.projector import GraphProjector
+
+            projector = GraphProjector(ctx.graph, ctx.scope)
+            for host in in_scope:
+                projector.project_host_hint(host, "passive_dns")
+            if addresses:
+                projector.project_tool(
+                    ctx.session,
+                    "dns_lookup",
+                    {"host": domain},
+                    json_dumps({"host": domain, "addresses": addresses}),
+                )
         return ToolResult(
             json_dumps(
                 {
