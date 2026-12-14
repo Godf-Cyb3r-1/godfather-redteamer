@@ -382,7 +382,9 @@ class RunManager:
                 session = Session.load(self.home, session_id)
             except Exception:
                 session = None
-        if session is None:
+        elif self.active():
+            # Follow the live run; never attach the last finished run to an
+            # idle workspace with no selected session.
             session = self._session()
         events: list[dict[str, Any]] = []
         if session is not None:

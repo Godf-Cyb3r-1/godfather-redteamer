@@ -143,6 +143,23 @@ class WebUITests(unittest.TestCase):
             self.assertEqual(explicit["session_id"], session.id)
             self.assertEqual(explicit["session_scope"]["targets"][0]["value"], "app.example.com")
 
+            # Once a run has finished, the manager still remembers its
+            # session, but an idle chat() with no selection must not attach it.
+            class FinishedProc:
+                returncode = 0
+
+                def poll(self):
+                    return 0
+
+            manager.process = FinishedProc()
+            manager.started_at = "2000-01-01T00:00:00+00:00"
+            manager.session_id = session.id
+            self.assertFalse(manager.active())
+            idle_after = manager.chat()
+            self.assertEqual(idle_after["session_id"], "")
+            self.assertEqual(idle_after["events"], [])
+            self.assertEqual(manager.chat(session.id)["session_id"], session.id)
+
     def test_progress_is_scoped_to_the_viewed_session(self):
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)
