@@ -497,6 +497,7 @@ The campaign is stored in `<engagement>/campaign.db`. The lead uses:
 campaign_status
 campaign_next {"limit": 5}
 campaign_delegate {"task_id": "...", "max_turns": 16}
+campaign_delegate {"task_ids": ["...", "..."], "max_turns": 16}   # resource-aware parallel workers
 campaign_update {"task_id": "...", "status": "done|blocked|skipped|pending", "result": "...", "evidence": ["ev_..."]}
 campaign_plan
 ```
@@ -506,6 +507,34 @@ A phase gate blocks test/probe tools during recon/surface. Before any delegation
 The reporter task calls `write_report` (`md`, `html`, or `latex`) and writes to `<engagement>/reports/` by default. Continuous mode stops on `campaign_complete` when all phases and the report are done, or on the usual wall-clock/cycle/no-progress limits.
 
 The planner still ranks coverage obligations for the test phase, but coverage is now an **audit layer**, not the campaign driver. Untestable identity obligations are not generated without configured identities, and object-ID path variants are collapsed into one endpoint family.
+
+## Master orchestration and resource-aware workers
+
+The lead (orchestrator) does not fan out blindly. It runs a master planning step before parallel work:
+
+```text
+health_check  -> live CPU load, memory, disk, active workers, host health, MCP sessions, safe capacity
+master_plan   -> decision: execute | delegate | plan | wait | finish
+```
+
+- `execute` returns the highest-VOI direct tool actions, capped by current worker capacity.
+- `delegate` returns the next campaign tasks, capped by current capacity; pass them as `campaign_delegate(task_ids=[...])` or `spawn_workers(tasks=[...])`.
+- `plan` means no executable action remains (closed gate or needs judgment); `wait` means capacity is saturated/critical; `finish` closes the campaign.
+- In `autonomy=planner`, the loop runs `master_plan` automatically each step and executes the decision through the scheduler instead of a fixed batch.
+
+**Resource checks decide worker additions.** `exec/resources.py` samples CPU load per core, available memory (`/proc/meminfo`), free disk, and active workers. Capacity is recomputed before every Scheduler submission and every worker wave:
+
+| Health signal | Effect |
+|---|---|
+| load/core ≥ 1.5, memory < 256 MB, or disk < 200 MB | critical → 1 worker total |
+| load/core ≥ 0.9 or memory < 512 MB | throttled → reduced slots |
+| load/core ≥ 0.6 or memory < 1 GB | guarded → one fewer slot |
+| healthy | up to `parallel_workers` (hard cap `max_parallel_workers`) |
+| active workers already fill capacity | saturated → new work deferred |
+
+`Scheduler` (planner direct actions) and `spawn_workers` / `campaign_delegate(task_ids=...)` (specialist delegations) both reserve capacity in waves. Tasks that do not fit are returned as `deferred` with the health reason instead of being launched; the orchestrator re-checks health before retrying them. `system/health` and `master/plan` events record every decision in the session log.
+
+**Shared tool sessions.** One `MCPManager` and one `MCPClient` per MCP server are shared by the lead and all workers for the entire run. Client creation and first start are lock-protected, so concurrent workers reuse the same running browser/proxy/knowledge session instead of spawning duplicates. `health_check` reports running MCP sessions, PIDs, and call/error counters.
 
 ## Learning and host hygiene
 

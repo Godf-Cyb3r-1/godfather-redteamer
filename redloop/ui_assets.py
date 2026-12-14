@@ -287,7 +287,7 @@ const S = {
     include_subdomains: true, allow_private_networks: false, identities: '',
     model: '', base_url: '', api_key: '', api_key_file: '', preset: 'Custom', temperature: 0.2,
     max_tokens: 8192, max_turns: 25, mode: 'auto', autonomy: 'hybrid', role: 'lead',
-    parallel_workers: 3, planner_batch: 8, max_subagent_depth: 1, max_cycles: 8,
+    parallel_workers: 3, max_parallel_workers: 8, planner_batch: 8, max_subagent_depth: 1, max_cycles: 8,
     max_wall_minutes: 30, cycle_turns: 20, context_mode: 'dag_rag', context_budget: 24000,
     no_progress_limit: 5, allow_active: true, allow_mcp: true, allow_install: true,
     redteam: true, until_coverage: true, auto_knowledge: true, allow_shell_network: false,
@@ -322,7 +322,8 @@ const GROUPS = [
     {key:'mode', label:'Mode', type:'select', options:['auto','lab','engagement','recon']},
     {key:'autonomy', label:'Autonomy', type:'select', options:['hybrid','planner','llm']},
     {key:'role', label:'Role', type:'select', options:['lead','recon','analyst','exploit','validator','reporter']},
-    {key:'parallel_workers', label:'Parallel workers', type:'number'},
+    {key:'parallel_workers', label:'Parallel workers (requested)', type:'number'},
+    {key:'max_parallel_workers', label:'Max parallel workers (hard cap)', type:'number'},
     {key:'planner_batch', label:'Planner batch', type:'number'},
     {key:'max_subagent_depth', label:'Subagent depth', type:'number'},
     {key:'max_cycles', label:'Max cycles', type:'number'},
@@ -516,6 +517,7 @@ async function loadDefaults() {
     if (d.max_tokens) S.settings.max_tokens = d.max_tokens;
     if (d.max_turns) S.settings.max_turns = d.max_turns;
     if (d.parallel_workers) S.settings.parallel_workers = d.parallel_workers;
+    if (d.max_parallel_workers) S.settings.max_parallel_workers = d.max_parallel_workers;
     if (d.planner_batch) S.settings.planner_batch = d.planner_batch;
   } catch (e) {}
   syncScope();

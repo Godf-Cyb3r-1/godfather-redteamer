@@ -119,14 +119,27 @@ class MCPClient:
         self.proc: subprocess.Popen[str] | None = None
         self._lock = threading.Lock()
         self._write_lock = threading.Lock()
+        self._start_lock = threading.Lock()
         self._next_id = 0
         self._pending: dict[int, Future] = {}
         self._stderr_lines: list[str] = []
         self._closed = False
+        self._calls = 0
+        self._errors = 0
+        self._started_at: float | None = None
+        self._last_call_ms: float = 0.0
 
     def start(self) -> None:
-        if self.proc:
-            return
+        # One client/session per server, shared by every worker. Serialize the
+        # first start so concurrent workers never spawn duplicate sessions.
+        with self._start_lock:
+            if self.proc is not None and self.proc.poll() is None:
+                return
+            if self._closed:
+                raise MCPError(f"MCP server {self.name!r} is closed")
+            self._start()
+
+    def _start(self) -> None:
         if not self.command:
             raise MCPError(f"MCP server {self.name!r} has no command")
         env = os.environ.copy()
@@ -167,6 +180,7 @@ class MCPClient:
                 timeout=15,
             )
         self.notify("notifications/initialized", {})
+        self._started_at = time.time()
 
     def _read_stdout(self) -> None:
         assert self.proc and self.proc.stdout
@@ -241,12 +255,40 @@ class MCPClient:
 
     def call_tool(self, name: str, arguments: dict[str, Any], timeout: float = 120) -> dict[str, Any]:
         self.start()
-        result = self.request(
-            "tools/call",
-            {"name": name, "arguments": arguments or {}},
-            timeout=timeout,
-        )
+        started = time.monotonic()
+        try:
+            result = self.request(
+                "tools/call",
+                {"name": name, "arguments": arguments or {}},
+                timeout=timeout,
+            )
+        except Exception:
+            with self._lock:
+                self._errors += 1
+            raise
+        finally:
+            with self._lock:
+                self._calls += 1
+                self._last_call_ms = (time.monotonic() - started) * 1000.0
         return result or {}
+
+    def stats(self) -> dict[str, Any]:
+        with self._lock:
+            calls, errors, last_ms, started_at = (
+                self._calls,
+                self._errors,
+                self._last_call_ms,
+                self._started_at,
+            )
+        return {
+            "name": self.name,
+            "pid": self.proc.pid if self.proc is not None and self.proc.poll() is None else None,
+            "running": bool(self.proc is not None and self.proc.poll() is None),
+            "started_at": started_at,
+            "calls": calls,
+            "errors": errors,
+            "last_call_ms": round(last_ms, 1),
+        }
 
     def close(self) -> None:
         if self._closed:
@@ -274,6 +316,7 @@ class MCPManager:
         self.servers = servers
         self.log_dir = log_dir
         self._clients: dict[str, MCPClient] = {}
+        self._lock = threading.Lock()
 
     def enabled(self) -> list[str]:
         return [name for name, cfg in self.servers.items() if (cfg or {}).get("enabled", True)]
@@ -284,9 +327,10 @@ class MCPManager:
         cfg = self.servers[name] or {}
         if not cfg.get("enabled", True):
             raise MCPError(f"MCP server {name!r} is disabled")
-        if name not in self._clients:
-            self._clients[name] = MCPClient(name, cfg, log_dir=self.log_dir)
-        return self._clients[name]
+        with self._lock:
+            if name not in self._clients:
+                self._clients[name] = MCPClient(name, cfg, log_dir=self.log_dir)
+            return self._clients[name]
 
     def list_tools(self, name: str) -> list[dict[str, Any]]:
         return self.client(name).list_tools()
@@ -301,7 +345,19 @@ class MCPManager:
             rows.append(f"{name} ({cfg.get('command', '?')})")
         return rows
 
+    def stats(self) -> dict[str, Any]:
+        with self._lock:
+            clients = list(self._clients.values())
+        rows = {client.name: client.stats() for client in clients}
+        return {
+            "running": sum(1 for row in rows.values() if row.get("running")),
+            "sessions": len(rows),
+            "servers": rows,
+        }
+
     def close_all(self) -> None:
-        for client in self._clients.values():
+        with self._lock:
+            clients = list(self._clients.values())
+            self._clients.clear()
+        for client in clients:
             client.close()
-        self._clients.clear()

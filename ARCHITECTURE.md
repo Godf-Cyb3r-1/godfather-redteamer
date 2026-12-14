@@ -227,6 +227,16 @@ Priority is a base value per property plus method/path/parameter weighting. Phas
 
 The top-level UI role defaults to `lead`; specialists (`recon`, `analyst`, `exploit`, `validator`, `reporter`) are delegated children. Recon's role tool set is mapping-only, so a recon child cannot run probes. The reporter child gets `write_report` (`tools/report.py`), which wraps `report_export.export_report`.
 
+## 7.2.1.1 Master orchestration and resource health
+
+`orchestrator.py` holds `MasterPlanner`, which decides one move per step: `execute` (direct high-VOI tool actions), `delegate` (next campaign tasks), `plan` (closed gate or no executable action), `wait` (resource saturation), or `finish` (campaign/coverage complete). Its decision includes live `capacity` from `exec/resources.py`; delegation and execute plans are capped by `capacity.workers`. `master.record()` appends a `master/plan` event. Tools `health_check` and `master_plan` (`tools/orchestration.py`) expose the same state to hybrid/LLM agents.
+
+`exec/resources.py` samples CPU count/load per core, available memory from `/proc/meminfo`, disk free, and active workers. `WorkerCapacity` is computed from those metrics (healthy/guarded/throttled/critical/saturated) and `reserve()`/`release()` provide an atomic active-worker budget shared by Scheduler and subagent workers. `config.max_parallel_workers`, `min_free_memory_mb`, and `min_free_disk_mb` bound capacity.
+
+`exec/scheduler.py` submits actions in waves: before each wave it recomputes capacity with current in-flight futures plus other active workers. If no slots remain, unsubmitted actions return `resource_deferred` errors instead of launching. `spawn_workers` (`tools/subagent.py::_run_in_waves`) uses the same reserved budget; waves shrink as health drops, and tasks beyond capacity are returned in `deferred`. `CampaignOrchestrator.delegate_many()` runs multiple tasks through `spawn_workers` and maps ordered worker results back to campaign tasks; deferred tasks return to `pending`. In `autonomy=planner`, `AgentLoop` runs `master.plan()` each step and executes its decision through `_run_plan_batch`.
+
+MCP sessions are shared: `MCPManager` keeps one lock-protected `MCPClient` per server, and `MCPClient.start` is serialized so concurrent workers reuse the existing process/session. Client call/error counters and running PIDs are exposed by `MCPManager.stats()` and `health_check`.
+
 ## 7.2.2 Lessons and host hygiene
 
 `lessons.py` persists operator feedback, tool-failure patterns, and delegation QA gaps in `<REDLOOP_HOME>/lessons.db`. Defaults cover host normalization, in-scope/corp confirmation, argument types, workflow order, and phase gates. `AgentLoop` injects `[LEARNED LESSONS]` with IDs at every run; `workflow_plan` requires at least one applicable lesson ID in its `lessons` field, and the `workflow/plan` event records the cited IDs. Tool errors are observed automatically; `record_lesson`/`list_lessons` and the UI `/learn <lesson>` command provide explicit feedback.

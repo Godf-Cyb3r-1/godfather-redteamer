@@ -86,6 +86,8 @@ ALWAYS_ALLOWED = {
     "campaign_status",
     "campaign_next",
     "campaign_delegate",
+    "master_plan",
+    "health_check",
     "campaign_update",
     "campaign_plan",
     "workflow_plan",
@@ -844,6 +846,130 @@ class CampaignOrchestrator:
             meta={"campaign_task": task_id, "child_session": (data or {}).get("session_id")},
         )
 
+    def delegate_many(
+        self,
+        ctx: ToolContext,
+        task_ids: list[str] | None = None,
+        limit: int = 4,
+        max_turns: int = 16,
+    ) -> ToolResult:
+        """Delegate several campaign tasks as resource-aware parallel workers."""
+        requested = [str(item) for item in (task_ids or []) if str(item).strip()]
+        if requested:
+            tasks = [self.store.get(task_id) for task_id in requested]
+        else:
+            tasks = self.next_tasks(limit=max(1, int(limit)))
+        runnable: list[dict[str, Any]] = []
+        skipped: list[dict[str, Any]] = []
+        for task in tasks:
+            if not task:
+                continue
+            if task["status"] in FINAL_STATUSES:
+                skipped.append({"task_id": task["id"], "reason": f"already {task['status']}"})
+                continue
+            gate = self.gate(task["phase"])
+            if not gate["open"]:
+                skipped.append(
+                    {"task_id": task["id"], "reason": f"gate closed: {gate['reason']}"}
+                )
+                continue
+            self.store.update(task["id"], status="running")
+            runnable.append(task)
+        if not runnable:
+            return ToolResult(
+                json_dumps(
+                    {
+                        "delegated": 0,
+                        "skipped": skipped,
+                        "phase": self.phase(),
+                        "next": self.status()["next"],
+                    }
+                ),
+                is_error=True,
+            )
+        prepared = [
+            {
+                "role": task["role"],
+                "task": self._delegation_prompt(task),
+                "max_turns": max(1, min(int(max_turns), 30)),
+            }
+            for task in runnable
+        ]
+        result = ctx.registry.execute("spawn_workers", {"tasks": prepared}, ctx)
+        try:
+            payload = json.loads(result.content)
+        except (json.JSONDecodeError, TypeError):
+            payload = {}
+        workers = payload.get("workers") or []
+        deferred = payload.get("deferred") or []
+        deferred_indexes = {int(item.get("index") or 0) for item in deferred}
+        by_index = {int(item.get("index") or 0): item for item in workers}
+        outcomes: list[dict[str, Any]] = []
+        for index, task in enumerate(runnable):
+            if index in deferred_indexes:
+                self.store.update(
+                    task["id"],
+                    status="pending",
+                    result="deferred by resource health: " + str(deferred[0].get("reason") or "")[:1000],
+                )
+                outcomes.append(
+                    {"task_id": task["id"], "status": "deferred", "reason": deferred[0].get("reason")}
+                )
+                continue
+            data = by_index.get(index) or {}
+            if data.get("error"):
+                self.store.update(task["id"], status="blocked", result=str(data["error"])[:8000])
+                outcomes.append(
+                    {"task_id": task["id"], "status": "blocked", "error": data["error"]}
+                )
+                continue
+            gaps = data.get("qa_gaps") or []
+            findings = data.get("findings") or []
+            child_status = str(data.get("status") or "complete").lower()
+            status = "blocked" if gaps or child_status in {"blocked", "aborted"} else "done"
+            self.store.update(
+                task["id"],
+                status=status,
+                result=str(data.get("summary") or "")[:8000],
+                evidence=[str(f.get("id")) for f in findings if isinstance(f, dict) and f.get("id")],
+            )
+            for finding in findings:
+                if isinstance(finding, dict):
+                    self.on_finding(finding)
+            outcomes.append(
+                {
+                    "task_id": task["id"],
+                    "status": status,
+                    "summary": str(data.get("summary") or "")[:2000],
+                    "qa_gaps": gaps,
+                    "session_id": data.get("session_id"),
+                }
+            )
+        if result.is_error and not workers and not deferred:
+            for task in runnable:
+                self.store.update(task["id"], status="blocked", result=result.content[:8000])
+        self.refresh()
+        return ToolResult(
+            json_dumps(
+                {
+                    "delegated": len(runnable),
+                    "outcomes": outcomes,
+                    "skipped": skipped,
+                    "capacity": payload.get("capacity"),
+                    "waves": payload.get("waves"),
+                    "deferred": deferred,
+                    "phase": self.phase(),
+                    "next": self.status()["next"],
+                }
+            ),
+            meta={
+                "delegated": len(runnable),
+                "done": sum(1 for row in outcomes if row.get("status") == "done"),
+                "deferred": len(deferred),
+                "capacity": payload.get("capacity"),
+            },
+        )
+
     def _delegation_prompt(self, task: dict[str, Any]) -> str:
         return "\n".join(
             [
@@ -922,9 +1048,17 @@ def build_campaign_tools(campaign: CampaignOrchestrator) -> list[ToolSpec]:
         )
 
     def campaign_delegate(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
+        task_ids = args.get("task_ids")
+        if isinstance(task_ids, list) and task_ids:
+            return campaign.delegate_many(
+                ctx,
+                [str(item) for item in task_ids],
+                limit=int(args.get("limit") or len(task_ids)),
+                max_turns=int(args.get("max_turns") or 16),
+            )
         task_id = str(args.get("task_id") or "")
         if not task_id:
-            return ToolResult("task_id is required", is_error=True)
+            return ToolResult("task_id or task_ids is required", is_error=True)
         return campaign.delegate(ctx, task_id, int(args.get("max_turns") or 16))
 
     def campaign_update(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
@@ -963,14 +1097,20 @@ def build_campaign_tools(campaign: CampaignOrchestrator) -> list[ToolSpec]:
         ),
         ToolSpec(
             name="campaign_delegate",
-            description="Delegate one campaign task to its specialist role, track the result, and return the next tasks.",
+            description=(
+                "Delegate one campaign task (task_id) or several tasks (task_ids) to their specialist "
+                "roles. Multiple tasks run as resource-aware parallel workers in health-sized waves; "
+                "tasks that exceed safe capacity are returned as deferred."
+            ),
             parameters={
                 "type": "object",
                 "properties": {
                     "task_id": {"type": "string"},
+                    "task_ids": {"type": "array", "items": {"type": "string"}},
+                    "limit": {"type": "integer"},
                     "max_turns": {"type": "integer"},
                 },
-                "required": ["task_id"],
+                "required": [],
             },
             handler=campaign_delegate,
             action="subagent",

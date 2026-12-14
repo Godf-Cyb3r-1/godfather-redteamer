@@ -227,6 +227,82 @@ class CampaignTests(unittest.TestCase):
             self.assertEqual(len(validations), 1)
             self.assertEqual(validations[0]["parent"], "find_1")
 
+    def test_delegate_many_updates_tasks_and_defers_resource_blocked(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            campaign = CampaignOrchestrator(
+                home, FakeGraph(), FakeCoverage(), FakeFindings(), scope_for(), config_for(home)
+            )
+            tasks = campaign.store.list(phase="recon")[:3]
+            self.assertEqual(len(tasks), 3)
+
+            def fake_spawn_workers(ctx, args):
+                return ToolResult(
+                    json.dumps(
+                        {
+                            "workers": [
+                                {
+                                    "index": 0,
+                                    "role": "recon",
+                                    "session_id": "child-0",
+                                    "status": "complete",
+                                    "summary": "WHAT: a HOW: b WHY: c EVIDENCE: ev_0 GAPS: none",
+                                    "qa_gaps": [],
+                                    "findings": [],
+                                },
+                                {
+                                    "index": 1,
+                                    "role": "recon",
+                                    "session_id": "child-1",
+                                    "status": "complete",
+                                    "summary": "WHAT: a HOW: b WHY: c EVIDENCE: ev_1 GAPS: none",
+                                    "qa_gaps": [],
+                                    "findings": [],
+                                },
+                            ],
+                            "deferred": [
+                                {"index": 2, "role": "recon", "reason": "memory pressure"}
+                            ],
+                            "capacity": {"workers": 2, "reason": "memory pressure"},
+                            "waves": 1,
+                        }
+                    ),
+                    meta={"workers": 2, "deferred": 1},
+                )
+
+            registry = ToolRegistry(
+                [
+                    ToolSpec(
+                        "spawn_workers",
+                        "fake",
+                        {"type": "object", "properties": {}},
+                        fake_spawn_workers,
+                        action="subagent",
+                    )
+                ]
+            )
+            ctx = ToolContext(
+                session=SimpleNamespace(id="lead"),
+                scope=campaign.scope,
+                config=campaign.config,
+                registry=registry,
+                policy=None,
+                provider=None,
+                role="lead",
+                depth=0,
+                engagement_dir=home,
+            )
+            result = campaign.delegate_many(ctx, [task["id"] for task in tasks])
+            self.assertFalse(result.is_error, result.content)
+            payload = json.loads(result.content)
+            self.assertEqual(payload["delegated"], 3)
+            statuses = [row["status"] for row in payload["outcomes"]]
+            self.assertEqual(statuses, ["done", "done", "deferred"])
+            self.assertEqual(len(payload["deferred"]), 1)
+            self.assertEqual(campaign.store.get(tasks[0]["id"])["status"], "done")
+            self.assertEqual(campaign.store.get(tasks[1]["id"])["status"], "done")
+            self.assertEqual(campaign.store.get(tasks[2]["id"])["status"], "pending")
+
     def test_report_and_completion(self):
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)

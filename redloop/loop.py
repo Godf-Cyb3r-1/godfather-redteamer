@@ -49,6 +49,9 @@ class AgentLoop:
         campaign: Any = None,
         workflow: WorkflowState | None = None,
         lessons: LessonStore | None = None,
+        system_health: Any = None,
+        master: Any = None,
+        mcp_manager: Any = None,
     ):
         self.session = session
         self.provider = provider
@@ -72,6 +75,9 @@ class AgentLoop:
         self.campaign = campaign
         self.workflow = workflow
         self.lessons = lessons
+        self.system_health = system_health
+        self.master = master
+        self.mcp_manager = mcp_manager
         self._planner_ran = False
         self.context = ContextCompiler(session, config, context_store) if context_store is not None or config.context_mode != "full" else None
         self.projector = None
@@ -99,6 +105,9 @@ class AgentLoop:
             knowledge=knowledge,
             workflow=self.workflow,
             lessons=self.lessons,
+            system_health=self.system_health,
+            master=self.master,
+            mcp_manager=self.mcp_manager,
         )
     def _workflow_note(self) -> str:
         workflow = self.workflow
@@ -159,6 +168,29 @@ class AgentLoop:
         for step in range(1, budget + 1):
             self._drain_inbox()
             if (
+                self.master is not None
+                and self.config.autonomy == "planner"
+                and (self.workflow is None or self.workflow.plan_recorded)
+            ):
+                master_plan = self.master.plan(limit=self.config.planner_batch)
+                self.master.record(self.session, master_plan)
+                if master_plan.decision == "delegate":
+                    batch = master_plan.actions_for_execution()
+                    if batch:
+                        self._run_plan_batch(batch, turn, step)
+                        continue
+                elif master_plan.decision == "execute":
+                    if master_plan.actions:
+                        self._run_plan_batch(master_plan.actions, turn, step)
+                        continue
+                elif master_plan.decision == "wait":
+                    time.sleep(1.0)
+                    continue
+                elif master_plan.decision == "finish":
+                    if self._planner_ran and self.config.planner_auto_finish:
+                        return self._auto_finish(turn, step, [])
+                # decision "plan": fall through to the model step.
+            elif (
                 self.campaign is not None
                 and self.config.autonomy == "planner"
                 and (self.workflow is None or self.workflow.plan_recorded)
@@ -167,7 +199,7 @@ class AgentLoop:
                 if campaign_batch:
                     self._run_plan_batch(campaign_batch, turn, step)
                     continue
-            if (
+            elif (
                 self.controller is not None
                 and self.config.autonomy == "planner"
                 and (self.workflow is None or self.workflow.plan_recorded)
@@ -494,7 +526,11 @@ class AgentLoop:
         from .exec.scheduler import HealthMonitor, Scheduler
 
         self._planner_ran = True
-        scheduler = self.scheduler or Scheduler(HealthMonitor())
+        scheduler = self.scheduler or Scheduler(
+            HealthMonitor(),
+            max_workers=max(1, int(getattr(self.config, "max_parallel_workers", 8) or 8)),
+            system_health=self.system_health,
+        )
         calls = []
         action_calls: dict[int, str] = {}
         lines = ["Autonomous planner batch:"]

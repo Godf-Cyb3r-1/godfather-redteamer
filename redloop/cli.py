@@ -18,7 +18,9 @@ from .coverage.obligations import ObligationStore
 from .coverage.tools import build_coverage_audit_tool, build_coverage_tools
 from .evidence import EvidenceStore, build_evidence_tools
 from .exec.continuous import ContinuousRunner
+from .exec.resources import SystemHealth
 from .exec.scheduler import HealthMonitor, Scheduler
+from .orchestrator import MasterPlanner
 from .findings import FindingStore, build_finding_tools
 from .chat import answer_question
 from .intent import classify
@@ -55,6 +57,7 @@ from .tools.base import ToolContext, ToolSpec
 from .tools.http import build_http_tool
 from .tools.active import build_active_tools
 from .tools.external import build_external_tools
+from .tools.orchestration import build_orchestration_tools
 from .tools.intake import build_intake_tools
 from .tools.mcp import build_mcp_tools
 from .tools.misc import build_misc_tools
@@ -450,7 +453,17 @@ def cmd_run(args: argparse.Namespace) -> int:
     ledger = AttemptLedger(eng_dir)
     signals = SignalStore(eng_dir)
     controller = AutonomousController(graph, coverage, cfg, ledger, signals=signals)
-    scheduler = Scheduler(HealthMonitor())
+    system_health = SystemHealth(
+        disk_path=cfg.home,
+        min_free_memory_mb=cfg.min_free_memory_mb,
+        min_free_disk_mb=cfg.min_free_disk_mb,
+        hard_limit=cfg.max_parallel_workers,
+    )
+    scheduler = Scheduler(
+        HealthMonitor(),
+        max_workers=cfg.max_parallel_workers,
+        system_health=system_health,
+    )
     for spec in build_planning_tools(controller):
         registry.register(spec)
     registry.register(build_coverage_audit_tool(coverage, graph, cfg))
@@ -460,6 +473,10 @@ def cmd_run(args: argparse.Namespace) -> int:
         findings_store = FindingStore(eng_dir)
         campaign = CampaignOrchestrator(eng_dir, graph, coverage, findings_store, scope, cfg)
         for spec in build_campaign_tools(campaign):
+            registry.register(spec)
+    master = MasterPlanner(campaign, controller, system_health, cfg, coverage)
+    if role == "lead":
+        for spec in build_orchestration_tools(master, manager, scheduler.monitor):
             registry.register(spec)
     lessons = LessonStore(cfg.home / "lessons.db")
     mcp_summary = ", ".join(manager.summaries()) if manager else ""
@@ -548,6 +565,9 @@ def cmd_run(args: argparse.Namespace) -> int:
         campaign=campaign,
         workflow=WorkflowState.from_session(session),
         lessons=lessons,
+        system_health=system_health,
+        master=master,
+        mcp_manager=manager,
     )
     loop.printer = printer
     try:

@@ -40,6 +40,9 @@ class ToolContext:
     knowledge: Any = None
     workflow: Any = None
     lessons: Any = None
+    system_health: Any = None
+    master: Any = None
+    mcp_manager: Any = None
 
 
 @dataclass

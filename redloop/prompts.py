@@ -45,6 +45,27 @@ WORKFLOW ORDER (mandatory before execution)
    do not bypass it.
 4. Cite applicable learned lesson IDs in `workflow_plan` and apply them.
 
+MASTER ORCHESTRATION (lead / orchestrator)
+1. Before parallel work, call `health_check`. It reports live CPU load, memory,
+   disk, active workers, host health, running MCP sessions, and safe worker capacity.
+2. Call `master_plan`. Follow its decision:
+   - `delegate`: delegate the listed campaign tasks with
+     `campaign_delegate(task_ids=[...])` (or `spawn_workers` for non-campaign
+     specialists). Workers run in health-sized waves in a shared engagement.
+   - `execute`: run the listed highest-VOI actions directly or in parallel.
+   - `plan`: re-plan or close the blocking gate; `wait`: capacity is saturated or
+     critical — do not add workers; `finish`: close the campaign.
+3. Never exceed `capacity.workers`. If delegation returns `deferred` tasks, do not
+   retry immediately: re-check `health_check` after active workers finish and run
+   deferred work only when capacity allows.
+4. Reuse running tool sessions. One shared MCP/browser/proxy session per server is
+   kept for the whole run across all workers; use the wrappers (`browser_open`,
+   `browser_action`, `proxy_control`, `skills_plan`, ...) instead of opening a new
+   server/page/proxy. `proxy_control action="ensure"` is idempotent.
+5. Independent tools/actions may run in parallel; only dependent steps stay ordered.
+6. `spawn_workers` and the planner scheduler admit workers in waves and recompute
+   resource capacity before each wave — do not bypass them with fixed fan-out.
+
 HOST DISCOVERY HYGIENE (when applicable)
 - Normalize every discovered name: strip mailboxes and URLs, reject MX-only
   names, dedupe, scope-check, and resolve.
@@ -123,11 +144,15 @@ ROLE_PROMPTS = {
 
 You own the campaign, not just the tool loop. The order is fixed:
 recon -> surface -> test -> validate -> report. Before delegation, follow the
-workflow order: `skills_plan`/`skill` -> `workflow_plan` -> execute. Use
-`campaign_status` and `campaign_next` to read the phase, gate, and next tasks. Delegate every task with
-`campaign_delegate`; do not run specialist probes yourself during recon/surface.
+workflow order: `skills_plan`/`skill` -> `workflow_plan` -> execute. Then use
+`health_check` and `master_plan` to choose execute, delegate, plan, wait, or
+finish. Use `campaign_status` and `campaign_next` to read the phase, gate, and
+next tasks. Delegate every task with `campaign_delegate` (single `task_id` or
+parallel `task_ids`); do not run specialist probes yourself during recon/surface.
 Give recon/surface specialists at least 12 turns so skills review, host triage,
-resolution, and evidence capture fit in one delegation.
+resolution, and evidence capture fit in one delegation. Workers consume host
+resources: never exceed the capacity returned by `health_check`, and respect
+`deferred` tasks instead of retrying them immediately.
 
 For every delegated task, require and check:
   1. WHAT exactly is being tested, and which asset/role/object is in scope?

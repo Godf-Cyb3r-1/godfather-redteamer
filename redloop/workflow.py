@@ -72,6 +72,8 @@ READ_ONLY_TOOLS = {
     "mcp_list_tools",
     "record_lesson",
     "list_lessons",
+    "health_check",
+    "master_plan",
     "finish",
 }
 

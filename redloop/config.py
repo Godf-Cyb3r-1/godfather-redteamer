@@ -41,6 +41,9 @@ DEFAULTS: dict[str, Any] = {
     "planner_auto_finish": True,
     "allow_install": False,
     "parallel_workers": 3,
+    "max_parallel_workers": 8,
+    "min_free_memory_mb": 256,
+    "min_free_disk_mb": 200,
     "redteam": False,
     "delegation_qa_rounds": 2,
     "knowledge_auto_ingest": True,
@@ -96,6 +99,9 @@ class Config:
     planner_auto_finish: bool
     allow_install: bool
     parallel_workers: int
+    max_parallel_workers: int
+    min_free_memory_mb: int
+    min_free_disk_mb: int
     redteam: bool
     delegation_qa_rounds: int
     knowledge_auto_ingest: bool
@@ -164,6 +170,9 @@ class Config:
             planner_auto_finish=bool(merged["planner_auto_finish"]),
             allow_install=bool(merged["allow_install"]),
             parallel_workers=int(merged["parallel_workers"]),
+            max_parallel_workers=int(merged.get("max_parallel_workers", 8)),
+            min_free_memory_mb=int(merged.get("min_free_memory_mb", 256)),
+            min_free_disk_mb=int(merged.get("min_free_disk_mb", 200)),
             redteam=bool(merged["redteam"]),
             delegation_qa_rounds=int(merged["delegation_qa_rounds"]),
             knowledge_auto_ingest=bool(merged["knowledge_auto_ingest"]),

@@ -18,6 +18,56 @@ from ..workflow import WorkflowState
 QA_LABELS = ("WHAT:", "HOW:", "WHY:", "EVIDENCE:", "GAPS:")
 
 
+def _run_in_waves(
+    items: list[Any],
+    runner: Any,
+    health: Any = None,
+    requested: int = 3,
+) -> tuple[list[Any], list[Any], list[dict[str, Any]], int]:
+    """Run items in waves sized by live worker capacity.
+
+    Returns (results, deferred_items, capacity_history, waves). With no health
+    monitor the requested width is used as before. With a monitor, capacity is
+    reserved before each wave and released after it, so concurrent callers and
+    other scheduler work share the same active-worker budget.
+    """
+    queue = list(items)
+    results: list[Any] = []
+    deferred: list[Any] = []
+    history: list[dict[str, Any]] = []
+    waves = 0
+    while queue:
+        if health is not None:
+            capacity, granted = health.reserve(
+                requested=min(len(queue), max(1, int(requested)))
+            )
+            history.append(capacity.as_dict())
+            history = history[-20:]
+            if granted <= 0:
+                deferred = list(queue)
+                break
+        else:
+            granted = min(len(queue), max(1, int(requested)))
+        batch = queue[:granted]
+        del queue[:granted]
+        waves += 1
+        try:
+            with ThreadPoolExecutor(max_workers=granted) as pool:
+                futures = {pool.submit(runner, item): item for item in batch}
+                for future in as_completed(futures):
+                    item = futures[future]
+                    try:
+                        results.append(future.result())
+                    except Exception as exc:  # noqa: BLE001
+                        results.append(
+                            {"error": f"{type(exc).__name__}: {exc}", "item": item}
+                        )
+        finally:
+            if health is not None and granted:
+                health.release(granted)
+    return results, deferred, history, waves
+
+
 def _qa_gaps(summary: str, child: Session, findings: list[dict[str, Any]]) -> list[str]:
     gaps = []
     upper = (summary or "").upper()
@@ -121,6 +171,8 @@ def build_subagent_tool() -> ToolSpec:
             knowledge=ctx.knowledge,
             workflow=WorkflowState(),
             lessons=ctx.lessons,
+            system_health=ctx.system_health,
+            mcp_manager=ctx.mcp_manager,
         )
         try:
             summary = loop.run(task, max_turns=max_turns)
@@ -189,7 +241,7 @@ def build_subagent_tool() -> ToolSpec:
 
 
 def build_parallel_subagent_tool() -> ToolSpec:
-    def run_one(ctx: ToolContext, role: str, task: str, max_turns: int) -> dict[str, Any]:
+    def run_one(ctx: ToolContext, role: str, task: str, max_turns: int, index: int = 0) -> dict[str, Any]:
         allowed = ROLE_TOOL_SETS.get(role)
         child_registry = ctx.registry.subset(allowed)
         child_prompt = build_system_prompt(
@@ -236,6 +288,8 @@ def build_parallel_subagent_tool() -> ToolSpec:
             knowledge=ctx.knowledge,
             workflow=WorkflowState(),
             lessons=ctx.lessons,
+            system_health=ctx.system_health,
+            mcp_manager=ctx.mcp_manager,
         )
         summary = loop.run(task, max_turns=max_turns)
         findings = [f for f in FindingStore(ctx.engagement_dir).list(limit=500) if f.get("session_id") == child.id]
@@ -257,7 +311,9 @@ def build_parallel_subagent_tool() -> ToolSpec:
             except Exception:
                 pass
         return {
+            "index": index,
             "role": role,
+            "task": task[:300],
             "session_id": child.id,
             "status": _finish_status(child),
             "summary": summary,
@@ -275,9 +331,8 @@ def build_parallel_subagent_tool() -> ToolSpec:
             return ToolResult("tasks is required", is_error=True)
         if ctx.depth >= ctx.config.max_subagent_depth:
             return ToolResult("subagent depth limit reached", is_error=True)
-        limit = min(len(tasks), max(1, int(ctx.config.parallel_workers)))
         prepared = []
-        for item in tasks[:limit]:
+        for index, item in enumerate(tasks):
             role = str((item or {}).get("role") or "").lower()
             task = str((item or {}).get("task") or "").strip()
             if role not in ROLE_DESCRIPTIONS or not task:
@@ -286,20 +341,65 @@ def build_parallel_subagent_tool() -> ToolSpec:
                 max_turns = min(max(int((item or {}).get("max_turns") or 10), 1), 30)
             except (TypeError, ValueError):
                 max_turns = 10
-            prepared.append((role, task, max_turns))
-        results = []
-        with ThreadPoolExecutor(max_workers=limit) as pool:
-            futures = {pool.submit(run_one, ctx, role, task, turns): role for role, task, turns in prepared}
-            for future in as_completed(futures):
-                try:
-                    results.append(future.result())
-                except Exception as exc:  # noqa: BLE001
-                    results.append({"role": futures[future], "error": f"{type(exc).__name__}: {exc}"})
-        return ToolResult(json_dumps({"workers": results}), meta={"workers": len(results)})
+            prepared.append((index, role, task, max_turns))
+
+        health = getattr(ctx, "system_health", None)
+        requested = max(1, int(getattr(ctx.config, "parallel_workers", 3) or 3))
+
+        def runner(item: tuple[int, str, str, int]) -> dict[str, Any]:
+            index, role, task, turns = item
+            try:
+                return run_one(ctx, role, task, turns, index)
+            except Exception as exc:  # noqa: BLE001
+                return {
+                    "index": index,
+                    "role": role,
+                    "error": f"{type(exc).__name__}: {exc}",
+                }
+
+        results, deferred_items, capacity_history, waves = _run_in_waves(
+            prepared, runner, health=health, requested=requested
+        )
+        deferred_reason = (
+            capacity_history[-1].get("reason") if capacity_history else "resource capacity exhausted"
+        )
+        deferred = [
+            {
+                "index": index,
+                "role": role,
+                "task": task[:300],
+                "reason": deferred_reason,
+                "capacity": capacity_history[-1] if capacity_history else None,
+            }
+            for index, role, task, _turns in deferred_items
+        ]
+        results.sort(key=lambda row: int(row.get("index") or 0))
+        payload = {
+            "workers": results,
+            "deferred": deferred,
+            "waves": waves,
+            "capacity": capacity_history[-1] if capacity_history else None,
+            "capacity_history": capacity_history,
+            "active_workers": health.active() if health is not None else None,
+        }
+        return ToolResult(
+            json_dumps(payload),
+            meta={
+                "workers": len(results),
+                "deferred": len(deferred),
+                "waves": waves,
+                "capacity": payload["capacity"],
+            },
+        )
 
     return ToolSpec(
         name="spawn_workers",
-        description="Run multiple specialist child sessions concurrently (recon/analyst/exploit/validator), each with its own session and restricted tools.",
+        description=(
+            "Run specialist child sessions in resource-aware waves (recon/analyst/exploit/validator). "
+            "Each wave is sized by live CPU/memory/disk health and active-worker count. Tasks beyond "
+            "the current safe capacity are returned as deferred, not run. Workers share the parent "
+            "engagement state and the already-running MCP/browser/proxy sessions."
+        ),
         parameters={
             "type": "object",
             "properties": {
