@@ -301,6 +301,16 @@ Toggle **Stealth mode (low-observability / DFIR-aware traffic)** in Settings →
 
 The mode shapes RedLoop's own traffic and concurrency. It does not alter target-side logs, and no client-side toggle can guarantee that traffic is untraceable — treat it as reducing obvious tool-generated anomalies, not as an anonymity layer.
 
+### Local trace cleanup (opt-in)
+
+Settings → Permissions → **Remove local RedLoop traces after confirmed finding** (or `--cleanup-traces`) runs after a session finishes. It fires only when the engagement has a confirmed non-info finding and deletes RedLoop's own local trace files under `REDLOOP_HOME`:
+
+- session `events.jsonl`, `chat.jsonl`, `inbox*.jsonl`
+- session `artifacts/` files
+- the UI run's `run.log`
+
+It keeps `session.json`, findings, evidence, reports, and every target-side log untouched. Paths are allowlisted to `REDLOOP_HOME/sessions/<id>` and `REDLOOP_HOME/ui-runs/<id>`; anything outside those roots is never touched.
+
 ## Tools
 
 | Tool | Action | What it does |
