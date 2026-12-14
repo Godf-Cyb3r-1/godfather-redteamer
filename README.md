@@ -520,7 +520,7 @@ Every agent prompt includes `[LEARNED LESSONS]` with lesson IDs. `workflow_plan`
 Host discovery is normalized before probing:
 
 - `subdomain_enum` and `passive_dns` strip mailboxes, URLs, wildcards, and MX-only names; dedupe; scope-check; and return `rejected`/`mx_only` lists.
-- `host_triage` normalizes a discovered list, resolves every in-scope candidate (up to `max_hosts`, default 300), and returns `accepted`, `rejected`, `resolved`, `unresolved`, and `deferred`.
+- `host_triage` normalizes a discovered list, resolves every in-scope candidate (up to `max_hosts`, default 300), and returns `accepted`, `rejected`, `resolved`, `unresolved`, `deferred`, plus `addresses` for the first 20 resolved hosts and per-category counts. The result stays compact so it is not truncated.
 - Unresolved hosts are recorded with the reason; in-scope internal/corp-looking hosts are never silently skipped.
 - The chat dossier filters mailbox/MX entries from the asset inventory as well.
 
