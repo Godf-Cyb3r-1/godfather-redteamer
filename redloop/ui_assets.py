@@ -327,7 +327,8 @@ function md(v, streaming) {
   if (streaming) {
     const fences = (source.match(/```/g) || []).length;
     if (fences % 2 === 1) source += '\n```';
-    source = source.replace(/(\*\*|__)$/, '');
+    if (source.endsWith('**') && (source.match(/\*\*/g) || []).length % 2 === 1) source = source.slice(0, -2);
+    if (source.endsWith('__') && (source.match(/__/g) || []).length % 2 === 1) source = source.slice(0, -2);
   }
   const blocks = [];
   const codes = [];
