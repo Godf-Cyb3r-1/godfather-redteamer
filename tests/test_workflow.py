@@ -164,6 +164,81 @@ class WorkflowGateTests(unittest.TestCase):
             self.assertEqual(workflow.lessons, ["les_test"])
             self.assertTrue(check_workflow(workflow, "http_request")[0])
 
+    def test_loop_keeps_recorded_plan_across_turn(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            scope = make_scope()
+            session = Session.create(
+                home=home,
+                task="resume plan",
+                role="lead",
+                provider_name="mock",
+                model="mock",
+                scope=scope,
+                system_prompt="test",
+                cwd=home,
+            )
+            http_calls = []
+
+            def fake_http(ctx, args):
+                http_calls.append(args)
+                return ToolResult("HTTP OK")
+
+            registry = ToolRegistry(
+                build_misc_tools()
+                + [
+                    ToolSpec(
+                        "http_request",
+                        "fake",
+                        {"type": "object", "properties": {}},
+                        fake_http,
+                        action="local",
+                    )
+                ]
+            )
+            provider = MockProvider(
+                [
+                    {
+                        "content": "execute the recorded plan",
+                        "tool_calls": [
+                            {"name": "http_request", "arguments": {"url": "https://example.com/"}}
+                        ],
+                    },
+                    {
+                        "content": "done",
+                        "tool_calls": [
+                            {"name": "finish", "arguments": {"summary": "done", "force": True}}
+                        ],
+                    },
+                ]
+            )
+            config = Config.from_dict({"workspace": tmp, "max_turns": 4}, home=home)
+            workflow = WorkflowState(skills_reviewed=True, plan_recorded=True, steps=["probe"])
+            loop = AgentLoop(
+                session=session,
+                provider=provider,
+                registry=registry,
+                scope=scope,
+                config=config,
+                role="lead",
+                policy=Policy(config, scope, AutoApprover(True)),
+                system_prompt="test",
+                workflow=workflow,
+            )
+            result = loop.run("resume", max_turns=4)
+            self.assertEqual(result, "done")
+            self.assertEqual(len(http_calls), 1)
+            self.assertIs(loop.workflow, workflow)
+            self.assertTrue(loop.workflow.plan_recorded)
+            self.assertIn("already recorded", loop._workflow_note())
+            gate_errors = [
+                event
+                for event in session.events()
+                if event["type"] == "tool/result"
+                and "WORKFLOW GATE" in str(event["data"].get("content"))
+            ]
+            self.assertEqual(gate_errors, [])
+
     def test_loop_blocks_execution_until_planned(self):
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)

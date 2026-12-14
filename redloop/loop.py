@@ -100,6 +100,31 @@ class AgentLoop:
             workflow=self.workflow,
             lessons=self.lessons,
         )
+    def _workflow_note(self) -> str:
+        workflow = self.workflow
+        if workflow is None:
+            return ""
+        if workflow.plan_recorded:
+            steps = len(workflow.steps)
+            return (
+                "[WORKFLOW CONTROL] A plan is already recorded for this session "
+                f"({steps} steps). Do not repeat skills review or workflow_plan. "
+                "Execute that plan and delegate the pending tasks. Call workflow_plan "
+                "again only if the objective changes."
+            )
+        if workflow.skills_reviewed:
+            return (
+                "[WORKFLOW CONTROL] Skills review is complete. Record the plan now: "
+                "workflow_plan(objective=..., skills=[...], steps=[...], obligations=[...]). "
+                "Then execute it."
+            )
+        return (
+            "[WORKFLOW CONTROL] Before any delegation or active/test tool:\n"
+            "1. Call skills_plan(task=...) or skill(id=...) and review the skill output.\n"
+            "2. Call workflow_plan(objective=..., skills=[...], steps=[...], obligations=[...]).\n"
+            "3. Execute the plan. State-only tools are allowed before the plan."
+        )
+
     def run(self, task: str, max_turns: int | None = None) -> str:
         self.turn += 1
         turn = self.turn
@@ -107,17 +132,6 @@ class AgentLoop:
         self.session.append("user/message", {"content": task, "source": "user"})
         self._auto_knowledge(task, "task")
         budget = max(1, int(max_turns or self.config.max_turns))
-        if self.workflow is not None:
-            self.workflow = WorkflowState()
-            self.ctx.workflow = self.workflow
-        workflow_note = ""
-        if self.workflow is not None:
-            workflow_note = (
-                "[WORKFLOW CONTROL] Before any delegation or active/test tool:\n"
-                "1. Call skills_plan(task=...) or skill(id=...) and review the skill output.\n"
-                "2. Call workflow_plan(objective=..., skills=[...], steps=[...], obligations=[...]).\n"
-                "3. Execute the plan. State-only tools are allowed before the plan."
-            )
         lesson_note = ""
         if self.lessons is not None:
             phase = ""
@@ -187,7 +201,9 @@ class AgentLoop:
             else:
                 messages = [{"role": "system", "content": self.system_prompt}] + self.session.messages()
             notes = "\n\n".join(
-                part for part in (workflow_note, lesson_note, campaign_note, plan_note) if part
+                part
+                for part in (self._workflow_note(), lesson_note, campaign_note, plan_note)
+                if part
             )
             if notes:
                 messages = [messages[0], {"role": "user", "content": notes}] + messages[1:]
