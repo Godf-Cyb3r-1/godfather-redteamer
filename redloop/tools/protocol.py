@@ -468,12 +468,14 @@ def build_protocol_tools() -> list[ToolSpec]:
             return ToolResult(f"SCOPE DENIED: {decision.reason}", is_error=True)
         types = [str(item).upper() for item in (args.get("types") or ["A", "AAAA", "CNAME", "MX", "NS", "TXT"])][:8]
         use_ct = bool(args.get("use_ct", True))
+        subdomains_allowed = ctx.scope.allows_subdomains(domain)
+        ct_skipped = bool(use_ct and not subdomains_allowed)
         resolve_public = bool(args.get("resolve_public", True))
         name_values: set[str] = {domain}
         mx_values: set[str] = set()
         records: list[dict[str, Any]] = []
         errors: list[str] = []
-        if use_ct:
+        if use_ct and subdomains_allowed:
             try:
                 from .external import _crtsh
 
@@ -551,6 +553,8 @@ def build_protocol_tools() -> list[ToolSpec]:
                     "rejected": normalized["rejected"][:100],
                     "errors": errors[:20],
                     "differential": len(in_scope) > 1,
+                    "subdomains_allowed": subdomains_allowed,
+                    "ct_skipped": ct_skipped,
                 }
             )
         )

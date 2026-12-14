@@ -299,6 +299,18 @@ class Scope:
             return False
         return (now or datetime.now(timezone.utc)) > self.expires
 
+    def allows_subdomains(self, host: str) -> bool:
+        """Return True when some domain target for this host grants subdomains."""
+        host = normalize_host(host)
+        if not host:
+            return False
+        return any(
+            target.kind == "domain"
+            and target.include_subdomains
+            and target.matches_host(host)
+            for target in self.targets
+        )
+
     def action_allowed(self, action: str) -> bool:
         action = action.lower()
         if action in self.forbidden_actions or "*" in self.forbidden_actions:

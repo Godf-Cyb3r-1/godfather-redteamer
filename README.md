@@ -131,7 +131,7 @@ The `--provider mock` path exists only for deterministic tests and offline smoke
 
 Semantics:
 
-- `domain` grants the exact host, plus subdomains when `include_subdomains` is true. A trailing-dot or bracket variant is normalized.
+- `domain` grants the exact host, plus subdomains when `include_subdomains` is true. A trailing-dot or bracket variant is normalized. When `include_subdomains` is false, `subdomain_enum` returns only the apex without CT or wordlist lookups, and `passive_dns` skips CT subdomain expansion.
 - `cidr` and `ip` require the resolved address to fall inside the range.
 - `url` grants its origin and path subtree: `https://app.example.com/` covers every path on that origin, and `https://app.example.com/admin` covers `/admin` and `/admin/...` but not `/administrator`. Wildcards keep `fnmatch` semantics (`https://api.example.com/v1/*`). A domain/ip/cidr target also grants the host.
 - `ports` restricts matching to those ports; omit to allow any port.

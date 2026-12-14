@@ -295,7 +295,8 @@ const S = {
   },
   task: '', events: [], eventKey: '', active: false, runId: '', sessionId: '',
   selectedSession: '', sessions: [], sessionFilter: '', tab: 'engagement', autoScroll: true, newDraft: false,
-  localChat: [], streaming: false, streamText: ''
+  localChat: [], streaming: false, streamText: '',
+  appliedScopeSession: '', appliedScopeSig: ''
 };
 const GROUPS = [
   {id:'engagement', label:'Engagement', fields:[
@@ -477,7 +478,20 @@ function applySessionScope(scope) {
   if (scope.expires) S.settings.expires = scope.expires;
   S.settings.include_subdomains = scope.targets.some(t => t.include_subdomains !== false);
   S.settings.allow_private_networks = !!scope.allow_private_networks;
+  S.appliedScopeSession = S.selectedSession;
+  S.appliedScopeSig = scopeSignature();
   syncScope();
+}
+function scopeSignature() {
+  const targets = String(S.settings.targets || '').split('\n').map(x => x.trim()).filter(Boolean).sort();
+  return JSON.stringify({
+    targets,
+    authorized_by: String(S.settings.authorized_by || '').trim(),
+    engagement: String(S.settings.engagement || '').trim(),
+    expires: String(S.settings.expires || '').trim(),
+    include_subdomains: !!S.settings.include_subdomains,
+    allow_private_networks: !!S.settings.allow_private_networks
+  });
 }
 function syncScope() {
   const targets = String(S.settings.targets || '').split('\n').map(x=>x.trim()).filter(Boolean);
@@ -487,6 +501,9 @@ function syncScope() {
   $('sideModel').textContent = S.settings.model || '—';
   $('sideMode').textContent = (S.settings.mode || '—') + ' / ' + (S.settings.autonomy || '—');
   $('scopeChip').innerHTML = targets.length ? `⚙ <b>${targets.length} target${targets.length===1?'':'s'}</b> · ${esc(S.settings.authorized_by || 'authorization needed')}` : '⚙ <b>No targets configured</b> — open settings';
+}
+function scopeChanged() {
+  return !!(S.selectedSession && !S.newDraft && scopeSignature() !== S.appliedScopeSig);
 }
 function payload(task) { return {...S.settings, task, resume_session: S.selectedSession || ''}; }
 async function loadDefaults() {
@@ -551,6 +568,12 @@ async function start() {
   if (!$('task').value.trim() && S.selectedSession) $('task').value = 'Continue the engagement from where it left off.';
   const task = $('task').value.trim();
   if (!task) { $('task').focus(); toast('Describe the task first'); return; }
+  // Changing targets/authorization/subdomain policy must not silently resume
+  // an old session whose stored scope differs from the form.
+  if (scopeChanged()) {
+    S.selectedSession = ''; S.newDraft = true;
+    toast('Scope settings changed — starting a new session');
+  }
   const sessionId = S.active ? (S.sessionId || S.selectedSession || '') : (S.selectedSession || '');
   $('startBtn').disabled = true; $('startBtn').textContent = 'Checking…';
   try {
@@ -715,6 +738,7 @@ function renderSessions(sessions) {
 }
 function newSession() {
   S.selectedSession = ''; S.newDraft = true; S.events = []; S.eventKey = ''; S.sessionId = ''; S.localChat = [];
+  S.appliedScopeSession = ''; S.appliedScopeSig = '';
   $('messages').style.display = 'none'; $('messages').innerHTML = ''; $('empty').style.display = '';
   $('task').value = ''; $('task').focus(); $('startBtn').textContent = 'Start new scan'; syncScope();
   document.body.classList.remove('rail-open');
@@ -731,7 +755,7 @@ async function refresh() {
     const r = await fetch(endpoint); const d = await r.json();
     S.active = !!d.active; S.sessionId = d.session_id || '';
     if (!S.selectedSession && !S.newDraft && d.active && d.session_id) S.selectedSession = d.session_id;
-    if (d.session_scope && !S.newDraft) applySessionScope(d.session_scope);
+    if (d.session_scope && !S.newDraft && S.selectedSession && S.appliedScopeSession !== S.selectedSession) applySessionScope(d.session_scope);
     if (S.newDraft && !S.selectedSession) { d.events = []; d.session_id = ''; }
     renderSessions(d.sessions || []);
     $('statusPill').className = 'pill ' + (d.active ? 'live' : (d.returncode && d.returncode !== 0 ? 'error' : ''));

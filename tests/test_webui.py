@@ -322,6 +322,15 @@ class WebUITests(unittest.TestCase):
 
 
 class UiRenderingTests(unittest.TestCase):
+    def test_scope_edits_are_not_overwritten_by_session_refresh(self):
+        from redloop.ui_assets import UI_HTML
+
+        self.assertIn("function scopeSignature()", UI_HTML)
+        self.assertIn("function scopeChanged()", UI_HTML)
+        self.assertIn("appliedScopeSession !== S.selectedSession", UI_HTML)
+        self.assertIn("Scope settings changed — starting a new session", UI_HTML)
+        self.assertIn("appliedScopeSession: ''", UI_HTML)
+
     def test_chat_ordering_empty_state_and_mobile_sessions(self):
         from redloop.ui_assets import UI_HTML
 

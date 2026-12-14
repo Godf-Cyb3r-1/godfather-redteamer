@@ -11,6 +11,7 @@ from redloop.session import Session
 from redloop.tools.base import ToolContext
 from redloop.tools.external import BUILTIN_SUBDOMAINS, _wordlist, build_external_tools
 from redloop.tools.http import build_http_tool
+from redloop.tools.protocol import build_protocol_tools
 from redloop.tools.registry import ToolRegistry
 from redloop.world.graph import GraphStore
 
@@ -123,6 +124,102 @@ class ExternalToolTests(unittest.TestCase):
             graph=graph,
         )
         return ctx, registry
+
+    def test_subdomain_enum_respects_scope_include_subdomains(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            scope = Scope(
+                {
+                    "engagement": "no-sub",
+                    "targets": [{"kind": "domain", "value": "example.com", "include_subdomains": False}],
+                    "allowed_actions": ["recon"],
+                }
+            )
+            config = Config.from_dict({"workspace": tmp}, home=home)
+            session = Session.create(
+                home=home,
+                task="no subdomains",
+                role="recon",
+                provider_name="mock",
+                model="mock",
+                scope=scope,
+                system_prompt="test",
+                cwd=home,
+            )
+            registry = ToolRegistry(build_external_tools())
+            ctx = ToolContext(
+                session=session,
+                scope=scope,
+                config=config,
+                registry=registry,
+                policy=None,
+                provider=None,
+                role="recon",
+                depth=0,
+                engagement_dir=session.engagement_dir,
+                graph=None,
+            )
+            result = registry.execute(
+                "subdomain_enum",
+                {"domain": "example.com", "use_ct": True, "wordlist": "common"},
+                ctx,
+            )
+            self.assertFalse(result.is_error, result.content)
+            payload = json.loads(result.content)
+            self.assertFalse(payload["subdomains_allowed"])
+            self.assertEqual(payload["hosts"], ["example.com"])
+            self.assertIn("skipped CT and wordlist", payload["note"])
+
+    def test_passive_dns_skips_ct_when_subdomains_disallowed(self):
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            scope = Scope(
+                {
+                    "engagement": "no-sub-dns",
+                    "targets": [{"kind": "domain", "value": "example.com", "include_subdomains": False}],
+                    "allowed_actions": ["recon"],
+                }
+            )
+            config = Config.from_dict({"workspace": tmp}, home=home)
+            session = Session.create(
+                home=home,
+                task="no ct",
+                role="recon",
+                provider_name="mock",
+                model="mock",
+                scope=scope,
+                system_prompt="test",
+                cwd=home,
+            )
+            registry = ToolRegistry(build_protocol_tools())
+            ctx = ToolContext(
+                session=session,
+                scope=scope,
+                config=config,
+                registry=registry,
+                policy=None,
+                provider=None,
+                role="recon",
+                depth=0,
+                engagement_dir=session.engagement_dir,
+                graph=None,
+            )
+            addr = [(2, 1, 6, "", ("93.184.216.34", 0))]
+            with patch("redloop.tools.protocol.socket.getaddrinfo", return_value=addr), patch(
+                "redloop.tools.external._crtsh", side_effect=AssertionError("CT must not run")
+            ):
+                result = registry.execute(
+                    "passive_dns",
+                    {"domain": "example.com", "use_ct": True, "resolve_public": False},
+                    ctx,
+                )
+            self.assertFalse(result.is_error, result.content)
+            payload = json.loads(result.content)
+            self.assertFalse(payload["subdomains_allowed"])
+            self.assertTrue(payload["ct_skipped"])
+            self.assertIn("93.184.216.34", payload["addresses"])
 
     def test_wordlist_aliases_and_missing_files(self):
         self.assertEqual(_wordlist("common"), BUILTIN_SUBDOMAINS)

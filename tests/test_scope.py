@@ -35,6 +35,26 @@ class ScopeTests(unittest.TestCase):
         self.assertFalse(scope.check_url("https://example.com.evil.com/").allowed)
         self.assertFalse(scope.check_url("https://evil.com/?x=example.com").allowed)
 
+    def test_allows_subdomains_flag(self):
+        with_sub = Scope(
+            {
+                "engagement": "sub",
+                "targets": [{"kind": "domain", "value": "example.com", "include_subdomains": True}],
+                "allowed_actions": ["recon"],
+            }
+        )
+        without_sub = Scope(
+            {
+                "engagement": "no-sub",
+                "targets": [{"kind": "domain", "value": "example.com", "include_subdomains": False}],
+                "allowed_actions": ["recon"],
+            }
+        )
+        self.assertTrue(with_sub.allows_subdomains("example.com"))
+        self.assertTrue(with_sub.allows_subdomains("api.example.com"))
+        self.assertFalse(without_sub.allows_subdomains("example.com"))
+        self.assertFalse(without_sub.allows_subdomains("api.example.com"))
+
     def test_port_restriction(self):
         scope = make_scope()
         self.assertTrue(scope.check_url("https://example.com/").allowed)

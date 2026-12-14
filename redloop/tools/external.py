@@ -361,6 +361,26 @@ def build_external_tools() -> list[ToolSpec]:
         decision = ctx.scope.check_host(domain)
         if not decision.allowed:
             return ToolResult(f"SCOPE DENIED: {decision.reason}", is_error=True)
+        if not ctx.scope.allows_subdomains(domain):
+            # Do not query CT, resolve wordlist candidates, or touch subdomains
+            # when the scope target does not include them.
+            return ToolResult(
+                json_dumps(
+                    {
+                        "domain": domain,
+                        "hosts": [domain],
+                        "count": 1,
+                        "rejected": [],
+                        "ct_error": "",
+                        "wordlist_error": "",
+                        "subdomains_allowed": False,
+                        "note": (
+                            "include_subdomains is false for this target; "
+                            "skipped CT and wordlist subdomain enumeration"
+                        ),
+                    }
+                )
+            )
         max_hosts = min(max(int(args.get("max_hosts") or 300), 1), 1000)
         hosts: set[str] = {domain}
         ct_error = ""
@@ -401,6 +421,7 @@ def build_external_tools() -> list[ToolSpec]:
                     "rejected": normalized["rejected"][:50],
                     "ct_error": ct_error,
                     "wordlist_error": wordlist_error,
+                    "subdomains_allowed": True,
                 }
             )
         )
