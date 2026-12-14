@@ -504,8 +504,9 @@ function renderEvents(data) {
     }
   }
   for (const qa of chat) {
+    const meta = [qa.intent || qa.kind || 'answer', qa.topic].filter(Boolean).join(' · ');
     if (qa.question) html.push(`<div class="msg user"><div class="bubble"><div class="content">${md(qa.question)}</div></div></div>`);
-    if (qa.answer) html.push(`<div class="msg assistant"><div class="avatar">AI</div><div class="bubble"><div class="content">${md(qa.answer)}</div><div class="meta">engagement state</div></div></div>`);
+    if (qa.answer) html.push(`<div class="msg assistant"><div class="avatar">AI</div><div class="bubble"><div class="content">${md(qa.answer)}</div><div class="meta">${esc(meta || 'engagement state')}</div></div></div>`);
   }
   for (const qa of local) {
     if (qa.question) html.push(`<div class="msg user"><div class="bubble"><div class="content">${md(qa.question)}</div></div></div>`);

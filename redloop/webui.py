@@ -437,7 +437,15 @@ class RunManager:
                 rows.append(item)
         return rows[-200:]
 
-    def _append_chat(self, session: Session | None, question: str, answer: str, kind: str = "answer") -> None:
+    def _append_chat(
+        self,
+        session: Session | None,
+        question: str,
+        answer: str,
+        kind: str = "answer",
+        intent: str = "",
+        topic: str = "",
+    ) -> None:
         if session is None:
             return
         path = session.dir / "chat.jsonl"
@@ -445,7 +453,14 @@ class RunManager:
             with open(path, "a", encoding="utf-8") as handle:
                 handle.write(
                     json.dumps(
-                        {"time": iso_ts(), "kind": kind, "question": question, "answer": answer},
+                        {
+                            "time": iso_ts(),
+                            "kind": kind,
+                            "intent": intent,
+                            "topic": topic,
+                            "question": question,
+                            "answer": answer,
+                        },
                         ensure_ascii=False,
                     )
                     + "\n"
@@ -485,14 +500,14 @@ class RunManager:
                 if queued.get("active")
                 else "BTW note saved for the next run."
             )
-            self._append_chat(session, text, answer, kind="btw")
+            self._append_chat(session, text, answer, kind="btw", intent="btw")
             return {"handled": True, "intent": "btw", "answer": answer, **queued}
 
         if intent.kind == "stop":
             result = self.stop()
             answer = "Stopped the active run." if result.get("stopped") else "No active run."
             session = self._session_for(session_id)
-            self._append_chat(session, text, answer, kind="control")
+            self._append_chat(session, text, answer, kind="control", intent="stop")
             return {
                 "handled": True,
                 "intent": "stop",
@@ -504,7 +519,7 @@ class RunManager:
         if intent.kind == "greeting":
             answer = "Hello. Ask for findings, coverage, campaign status, surface, report, or activity — or give me a task."
             session = self._session_for(session_id)
-            self._append_chat(session, text, answer, kind="greeting")
+            self._append_chat(session, text, answer, kind="greeting", intent="greeting")
             return {
                 "handled": True,
                 "intent": "greeting",
@@ -519,7 +534,7 @@ class RunManager:
                 "and start or continue a campaign with a task or `continue`."
             )
             session = self._session_for(session_id)
-            self._append_chat(session, text, answer, kind="help")
+            self._append_chat(session, text, answer, kind="help", intent="help")
             return {
                 "handled": True,
                 "intent": "help",
@@ -543,7 +558,14 @@ class RunManager:
                 question=text,
                 topic=intent.topics or intent.topic,
             )
-        self._append_chat(session, text, answer, kind="answer")
+        self._append_chat(
+            session,
+            text,
+            answer,
+            kind="answer",
+            intent="question",
+            topic=", ".join(intent.topics or (intent.topic,)),
+        )
         return {
             "handled": True,
             "intent": "question",
