@@ -60,6 +60,7 @@ class IntentTests(unittest.TestCase):
         ):
             self.assertEqual(classify_intent(text), "run", text)
         self.assertEqual(classify_intent("/btw check the admin panel"), "btw")
+        self.assertEqual(classify_intent("/learn normalize hosts before probing"), "learn")
         self.assertEqual(classify_intent(""), "empty")
         self.assertEqual(classify_intent("hi"), "greeting")
         self.assertEqual(classify_intent("hello there"), "greeting")
@@ -214,6 +215,24 @@ class IntentTests(unittest.TestCase):
             run = manager.ask("continue", session.id)
             self.assertFalse(run["handled"])
             self.assertEqual(run["intent"], "run")
+
+    def test_learn_command_records_lesson(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            session = make_session(home)
+            manager = RunManager(home, Config.from_dict({"workspace": tmp}, home=home))
+            result = manager.ask(
+                "/learn Normalize discovered hosts before probing and resolve every candidate.",
+                session.id,
+            )
+            self.assertTrue(result["handled"])
+            self.assertEqual(result["intent"], "learn")
+            from redloop.lessons import LessonStore
+
+            texts = [row["text"] for row in LessonStore(home / "lessons.db").list()]
+            self.assertTrue(
+                any("Normalize discovered hosts before probing" in text for text in texts)
+            )
 
     def test_ask_greeting_stop_report_and_general_fallback(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -12,6 +12,7 @@ from .context.store import ContextStore, estimate_tokens
 from .cookies import CookieJar
 from .coverage.feedback import record_tool_result
 from .findings import FindingStore, record_objective_finding
+from .lessons import LessonStore
 from .reason.signals import observe_tool
 from .llm import Provider, build_tool_schemas
 from .policy import Policy
@@ -47,6 +48,7 @@ class AgentLoop:
         knowledge: Any = None,
         campaign: Any = None,
         workflow: WorkflowState | None = None,
+        lessons: LessonStore | None = None,
     ):
         self.session = session
         self.provider = provider
@@ -69,6 +71,7 @@ class AgentLoop:
         self.knowledge = knowledge
         self.campaign = campaign
         self.workflow = workflow
+        self.lessons = lessons
         self._planner_ran = False
         self.context = ContextCompiler(session, config, context_store) if context_store is not None or config.context_mode != "full" else None
         self.projector = None
@@ -95,6 +98,7 @@ class AgentLoop:
             signals=signals,
             knowledge=knowledge,
             workflow=self.workflow,
+            lessons=self.lessons,
         )
     def run(self, task: str, max_turns: int | None = None) -> str:
         self.turn += 1
@@ -113,6 +117,19 @@ class AgentLoop:
                 "1. Call skills_plan(task=...) or skill(id=...) and review the skill output.\n"
                 "2. Call workflow_plan(objective=..., skills=[...], steps=[...], obligations=[...]).\n"
                 "3. Execute the plan. State-only tools are allowed before the plan."
+            )
+        lesson_note = ""
+        if self.lessons is not None:
+            phase = ""
+            if self.campaign is not None:
+                try:
+                    phase = self.campaign.phase()
+                except Exception:
+                    phase = ""
+                if phase == "done":
+                    phase = ""
+            lesson_note = self.lessons.prompt_block(
+                role=self.role, phase=phase, limit=8
             )
         campaign_note = ""
         if self.campaign is not None:
@@ -169,7 +186,9 @@ class AgentLoop:
                 messages = [{"role": "system", "content": self.system_prompt}] + bundle.messages
             else:
                 messages = [{"role": "system", "content": self.system_prompt}] + self.session.messages()
-            notes = "\n\n".join(part for part in (workflow_note, campaign_note, plan_note) if part)
+            notes = "\n\n".join(
+                part for part in (workflow_note, lesson_note, campaign_note, plan_note) if part
+            )
             if notes:
                 messages = [messages[0], {"role": "user", "content": notes}] + messages[1:]
             stream_id = f"turn-{turn}-step-{step}"
@@ -299,6 +318,11 @@ class AgentLoop:
                         self.workflow.skills_reviewed = True
                     if call.name == "workflow_plan":
                         self.workflow.plan_recorded = True
+                if self.lessons is not None and result.is_error:
+                    try:
+                        self.lessons.observe_tool_result(call.name, call.arguments, result)
+                    except Exception:
+                        pass
                 if self.campaign is not None and call.name == "record_finding" and not result.is_error:
                     try:
                         self.campaign.refresh()

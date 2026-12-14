@@ -227,6 +227,12 @@ Priority is a base value per property plus method/path/parameter weighting. Phas
 
 The top-level UI role defaults to `lead`; specialists (`recon`, `analyst`, `exploit`, `validator`, `reporter`) are delegated children. Recon's role tool set is mapping-only, so a recon child cannot run probes. The reporter child gets `write_report` (`tools/report.py`), which wraps `report_export.export_report`.
 
+## 7.2.2 Lessons and host hygiene
+
+`lessons.py` persists operator feedback, tool-failure patterns, and delegation QA gaps in `<REDLOOP_HOME>/lessons.db`. Defaults cover host normalization, in-scope/corp confirmation, argument types, workflow order, and phase gates. `AgentLoop` injects `[LEARNED LESSONS]` with IDs at every run; `workflow_plan` requires at least one applicable lesson ID in its `lessons` field, and the `workflow/plan` event records the cited IDs. Tool errors are observed automatically; `record_lesson`/`list_lessons` and the UI `/learn <lesson>` command provide explicit feedback.
+
+`targets.py` owns hostname hygiene. `normalize_host` rejects mailboxes and malformed names; `normalize_hosts` dedupes, rejects MX-only/MX-like entries, and scope-checks; `resolve_hosts` marks every candidate resolved or unresolved with its reason. `subdomain_enum` and `passive_dns` use this normalization and return `rejected`/`mx_only` lists. `host_triage` is the model-facing tool for discovered lists. The chat dossier filters mailbox/MX entries from graph and evidence assets. In-scope internal/corp-looking hosts are retained for resolution, never silently skipped.
+
 ## 7.3 Context compiler: DAG + RAG
 
 `ContextCompiler` runs before every model step and returns a `ContextBundle`.

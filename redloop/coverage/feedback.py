@@ -29,6 +29,7 @@ TOOL_PROPERTIES: dict[str, set[str]] = {
     "http2_probe": {"transport.http2"},
     "passive_dns": {"recon.passive_dns"},
     "crawl": {"recon.coverage"},
+    "host_triage": {"recon.coverage"},
     "js_analyze": {"recon.coverage"},
     "api_discover": {"recon.coverage"},
 }

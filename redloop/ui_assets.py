@@ -229,7 +229,7 @@ UI_HTML = r"""<!doctype html>
               </div>
             </div>
           </div>
-          <div class="hint">Enter to send · Shift+Enter for a new line · answers stream from engagement state · workflow: skills → plan → execute · /btw &lt;note&gt; queues a side note (works stopped too)</div>
+          <div class="hint">Enter to send · Shift+Enter for a new line · answers stream from engagement state · workflow: skills → plan → execute · /btw &lt;note&gt; queues a side note · /learn &lt;lesson&gt; teaches the agent</div>
         </div>
       </div>
     </section>
@@ -469,7 +469,7 @@ async function start() {
     if (final.handled) {
       $('task').value = '';
       if (!final.session_id) S.localChat.push({time: Date.now(), question: task, answer: final.answer});
-      toast(final.intent === 'btw' ? (final.queued ? 'BTW queued' : 'BTW not queued') : (final.intent === 'stop' ? 'Stop requested' : 'Answered'));
+      toast(final.intent === 'btw' ? (final.queued ? 'BTW queued' : 'BTW not queued') : (final.intent === 'learn' ? 'Lesson recorded' : (final.intent === 'stop' ? 'Stop requested' : 'Answered')));
       await refresh();
       return;
     }

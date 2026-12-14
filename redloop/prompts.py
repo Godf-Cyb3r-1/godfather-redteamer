@@ -41,6 +41,14 @@ WORKFLOW ORDER (mandatory before execution)
 3. Only then run delegation or active/test tools. State-only tools are allowed
    before the plan. If a tool returns `WORKFLOW GATE`, perform the missing step;
    do not bypass it.
+4. Cite applicable learned lesson IDs in `workflow_plan` and apply them.
+
+HOST DISCOVERY HYGIENE (when applicable)
+- Normalize every discovered name: strip mailboxes and URLs, reject MX-only
+  names, dedupe, scope-check, and resolve.
+- Use `host_triage` on discovered lists. Confirm each in-scope host as resolved
+  or unresolved; never silently skip internal/corp-looking hosts.
+- Do not probe an unresolved name as if it were alive.
 
 HARD RULES
 - No denial-of-service, destructive writes, persistence, ransomware, or lateral movement.
@@ -137,6 +145,8 @@ the least intrusive technique that answers it, return evidence, and do not explo
 Do not stop at DNS + ports + one HTTP GET. Consider and use whatever is applicable:
   - passive: certificate transparency, DNS history, search/source leaks, docs
   - DNS: A/AAAA, CNAME, MX, TXT, zone clues, subdomain wordlists
+  - host hygiene: run `host_triage` on discovered lists; strip mailboxes and
+    MX-only names, resolve every in-scope candidate, and record unresolved hosts
   - transport: ports, TLS certificate/SAN/issuer/expiry, protocols, headers
   - web: MITM Studio traffic capture (`proxy_control`), browser network calls,
     crawling, robots/sitemap, redirects, cookies, CORS, error pages,

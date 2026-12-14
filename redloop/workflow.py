@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from typing import Any
 
 
 @dataclass
@@ -12,6 +13,32 @@ class WorkflowState:
     skills: list[str] = field(default_factory=list)
     objective: str = ""
     steps: list[str] = field(default_factory=list)
+    lessons: list[str] = field(default_factory=list)
+
+    @classmethod
+    def from_session(cls, session: Any) -> "WorkflowState":
+        """Replay the last recorded plan so a resumed session keeps its gate state."""
+        state = cls()
+        if session is None:
+            return state
+        try:
+            events = list(session.events())
+        except Exception:  # noqa: BLE001
+            return state
+        for event in events:
+            if event.get("type") != "workflow/plan":
+                continue
+            data = event.get("data") or {}
+            steps = [str(item) for item in (data.get("steps") or [])]
+            if not steps:
+                continue
+            state.skills = [str(item) for item in (data.get("skills") or [])]
+            state.objective = str(data.get("objective") or "")
+            state.steps = steps
+            state.lessons = [str(item) for item in (data.get("lessons") or [])]
+            state.skills_reviewed = True
+            state.plan_recorded = True
+        return state
 
 
 SKILL_TOOLS = {"skills_plan", "skill", "list_skills"}
@@ -43,6 +70,8 @@ READ_ONLY_TOOLS = {
     "tools_recommend",
     "tools_check",
     "mcp_list_tools",
+    "record_lesson",
+    "list_lessons",
     "finish",
 }
 

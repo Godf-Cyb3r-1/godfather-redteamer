@@ -4,6 +4,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from redloop.config import Config
+from redloop.lessons import LessonStore
 from redloop.llm import MockProvider
 from redloop.loop import AgentLoop
 from redloop.policy import AutoApprover, Policy
@@ -82,6 +83,86 @@ class WorkflowGateTests(unittest.TestCase):
             self.assertTrue(workflow.plan_recorded)
             events = [event["type"] for event in session.events()]
             self.assertIn("workflow/plan", events)
+
+    def test_plan_requires_lesson_citation_when_lessons_exist(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            scope = make_scope()
+            session = Session.create(
+                home=home,
+                task="workflow lessons",
+                role="lead",
+                provider_name="mock",
+                model="mock",
+                scope=scope,
+                system_prompt="test",
+                cwd=home,
+            )
+            lessons = LessonStore(home / "lessons.db")
+            workflow = WorkflowState(skills_reviewed=True)
+            ctx = ToolContext(
+                session=session,
+                scope=scope,
+                config=Config.from_dict({"workspace": tmp}, home=home),
+                registry=None,
+                policy=None,
+                provider=None,
+                role="lead",
+                depth=0,
+                engagement_dir=session.engagement_dir,
+                workflow=workflow,
+                lessons=lessons,
+            )
+            spec = build_workflow_tool()
+            result = spec.handler(
+                ctx,
+                {"objective": "test", "steps": ["run"], "skills": ["skill-a"]},
+            )
+            self.assertTrue(result.is_error)
+            self.assertIn("lesson", result.content.lower())
+            lesson_id = lessons.list()[0]["id"]
+            result = spec.handler(
+                ctx,
+                {
+                    "objective": "test",
+                    "steps": ["run"],
+                    "skills": ["skill-a"],
+                    "lessons": [lesson_id],
+                },
+            )
+            self.assertFalse(result.is_error, result.content)
+            self.assertTrue(workflow.plan_recorded)
+            self.assertEqual(workflow.lessons, [lesson_id])
+
+    def test_from_session_replays_recorded_plan(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            session = Session.create(
+                home=home,
+                task="resume workflow",
+                role="lead",
+                provider_name="mock",
+                model="mock",
+                scope=make_scope(),
+                system_prompt="test",
+                cwd=home,
+            )
+            session.append(
+                "workflow/plan",
+                {
+                    "objective": "resume recon",
+                    "skills": ["recon-coverage"],
+                    "lessons": ["les_test"],
+                    "steps": ["triage hosts", "probe"],
+                    "obligations": [],
+                },
+            )
+            workflow = WorkflowState.from_session(session)
+            self.assertTrue(workflow.plan_recorded)
+            self.assertTrue(workflow.skills_reviewed)
+            self.assertEqual(workflow.skills, ["recon-coverage"])
+            self.assertEqual(workflow.lessons, ["les_test"])
+            self.assertTrue(check_workflow(workflow, "http_request")[0])
 
     def test_loop_blocks_execution_until_planned(self):
         with tempfile.TemporaryDirectory() as tmp:

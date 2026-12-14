@@ -379,7 +379,10 @@ def build_external_tools() -> list[ToolSpec]:
             except OSError:
                 continue
             hosts.add(candidate)
-        in_scope = sorted(h for h in hosts if ctx.scope.check_host(h).allowed)
+        from ..targets import normalize_hosts
+
+        normalized = normalize_hosts(sorted(hosts), ctx.scope, reject_mx_like=True)
+        in_scope = normalized["accepted"][:max_hosts]
         if ctx.graph is not None:
             projector = GraphProjector(ctx.graph, ctx.scope)
             for host in in_scope:
@@ -388,8 +391,9 @@ def build_external_tools() -> list[ToolSpec]:
             json_dumps(
                 {
                     "domain": domain,
-                    "hosts": in_scope[:max_hosts],
+                    "hosts": in_scope,
                     "count": len(in_scope),
+                    "rejected": normalized["rejected"][:50],
                     "ct_error": ct_error,
                 }
             )

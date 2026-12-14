@@ -119,6 +119,7 @@ def build_subagent_tool() -> ToolSpec:
             signals=ctx.signals,
             knowledge=ctx.knowledge,
             workflow=WorkflowState(),
+            lessons=ctx.lessons,
         )
         try:
             summary = loop.run(task, max_turns=max_turns)
@@ -133,6 +134,16 @@ def build_subagent_tool() -> ToolSpec:
             summary = loop.run(_qa_feedback(task, qa_gaps), max_turns=max_turns)
             findings = [f for f in FindingStore(ctx.engagement_dir).list(limit=500) if f.get("session_id") == child.id]
             qa_gaps = _qa_gaps(summary, child, findings)
+        if qa_gaps and ctx.lessons is not None:
+            try:
+                ctx.lessons.record(
+                    "Delegation QA gap: " + "; ".join(qa_gaps),
+                    tags=["delegation", "qa"],
+                    applies_to=["recon", "surface", "test", "validate", "report"],
+                    source=f"subagent:{role}",
+                )
+            except Exception:
+                pass
         return ToolResult(
             json_dumps(
                 {
@@ -222,6 +233,7 @@ def build_parallel_subagent_tool() -> ToolSpec:
             signals=ctx.signals,
             knowledge=ctx.knowledge,
             workflow=WorkflowState(),
+            lessons=ctx.lessons,
         )
         summary = loop.run(task, max_turns=max_turns)
         findings = [f for f in FindingStore(ctx.engagement_dir).list(limit=500) if f.get("session_id") == child.id]
@@ -232,6 +244,16 @@ def build_parallel_subagent_tool() -> ToolSpec:
             summary = loop.run(_qa_feedback(task, qa_gaps), max_turns=max_turns)
             findings = [f for f in FindingStore(ctx.engagement_dir).list(limit=500) if f.get("session_id") == child.id]
             qa_gaps = _qa_gaps(summary, child, findings)
+        if qa_gaps and ctx.lessons is not None:
+            try:
+                ctx.lessons.record(
+                    "Delegation QA gap: " + "; ".join(qa_gaps),
+                    tags=["delegation", "qa"],
+                    applies_to=["recon", "surface", "test", "validate", "report"],
+                    source=f"subagent:{role}",
+                )
+            except Exception:
+                pass
         return {
             "role": role,
             "session_id": child.id,

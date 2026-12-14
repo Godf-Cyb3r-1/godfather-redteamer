@@ -10,6 +10,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any
 
 from .base import ToolContext, ToolResult, ToolSpec
+from ..targets import normalize_hosts, resolve_hosts
 from ..util import json_dumps
 
 
@@ -179,7 +180,77 @@ def build_network_tools() -> list[ToolSpec]:
             return ToolResult(f"TLS probe failed: {type(exc).__name__}: {exc}", is_error=True)
         return ToolResult(json_dumps(payload))
 
+    def host_triage(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
+        raw = args.get("hosts")
+        if isinstance(raw, str):
+            values = [part for part in raw.replace(",", " ").split() if part]
+        elif isinstance(raw, list):
+            values = raw
+        else:
+            return ToolResult("hosts must be an array or a whitespace/comma string", is_error=True)
+        raw_mx = args.get("mx_only") or []
+        if isinstance(raw_mx, str):
+            raw_mx = raw_mx.replace(",", " ").split()
+        mx_only = {
+            str(item).strip().lower().rstrip(".")
+            for item in raw_mx
+            if str(item).strip()
+        }
+        normalized = normalize_hosts(
+            values, ctx.scope, mx_only=mx_only, reject_mx_like=True
+        )
+        max_hosts = min(max(int(args.get("max_hosts") or 60), 1), 300)
+        if bool(args.get("resolve", True)):
+            resolved = resolve_hosts(
+                normalized["accepted"], ctx.scope, max_hosts=max_hosts
+            )
+        else:
+            resolved = {"resolved": [], "unresolved": [], "rejected": []}
+        if ctx.graph is not None:
+            from ..world.projector import GraphProjector
+
+            projector = GraphProjector(ctx.graph, ctx.scope)
+            for host in normalized["accepted"][:max_hosts]:
+                projector.project_host_hint(host, "host_triage")
+        return ToolResult(
+            json_dumps(
+                {
+                    "accepted": normalized["accepted"][:max_hosts],
+                    "rejected": normalized["rejected"][:100],
+                    "mx_only": sorted(mx_only)[:100],
+                    "resolved": resolved["resolved"][:max_hosts],
+                    "unresolved": resolved["unresolved"][:max_hosts],
+                    "rejected_after_resolution": resolved["rejected"][:100],
+                    "count": len(normalized["accepted"]),
+                }
+            )
+        )
+
     return [
+        ToolSpec(
+            name="host_triage",
+            description=(
+                "Normalize discovered hostnames, strip mailboxes and MX-only names, dedupe, "
+                "scope-check, resolve, and return resolved/unresolved/rejected lists."
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "hosts": {
+                        "oneOf": [
+                            {"type": "array", "items": {"type": "string"}},
+                            {"type": "string"},
+                        ]
+                    },
+                    "mx_only": {"type": "array", "items": {"type": "string"}},
+                    "max_hosts": {"type": "integer"},
+                    "resolve": {"type": "boolean"},
+                },
+                "required": ["hosts"],
+            },
+            handler=host_triage,
+            action="recon",
+        ),
         ToolSpec(
             name="dns_lookup",
             description="Resolve an in-scope hostname and show its addresses. Scope is re-checked after resolution.",

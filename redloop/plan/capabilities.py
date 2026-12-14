@@ -63,6 +63,10 @@ CAPABILITIES: dict[str, Capability] = {
         "dns.enumerate", "subdomain_enum", ("recon.coverage",), 3.0, 0.2,
         "certificate transparency plus bounded DNS wordlist",
     ),
+    "recon.host_triage": Capability(
+        "recon.host_triage", "host_triage", ("recon.coverage",), 2.0, 0.1,
+        "normalize discovered names, strip mailboxes/MX-only entries, resolve and classify hosts",
+    ),
     "ports.probe": Capability(
         "ports.probe", "port_check", ("recon.coverage",), 2.0, 0.2,
         "bounded TCP connect check",

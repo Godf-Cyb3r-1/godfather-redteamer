@@ -28,6 +28,7 @@ from .coverage.obligations import ObligationStore
 from .findings import FindingStore
 from .chat import answer_question
 from .intent import classify
+from .lessons import LessonStore
 from .llm import OpenAICompatProvider
 from .scope import Scope
 from .session import Session, engagement_dir
@@ -485,6 +486,28 @@ class RunManager:
         active = bool(self.active() and self.session_id == session.id)
         return {"queued": True, "session_id": session.id, "active": active}
 
+    def learn(self, text: str, session_id: str | None = None) -> dict[str, Any]:
+        raw = str(text or "").strip()
+        note = raw[6:].strip() if raw.lower().startswith("/learn") else raw
+        if not note:
+            return {"handled": True, "intent": "learn", "answer": "Use /learn <lesson>."}
+        store = LessonStore(self.home / "lessons.db")
+        row = store.record(note, tags=["operator"], applies_to=[], source="ui")
+        answer = (
+            f"Lesson recorded: {note[:400]}"
+            if row
+            else "Lesson was too short to record."
+        )
+        session = self._session_for(session_id)
+        self._append_chat(session, raw, answer, kind="learn", intent="learn")
+        return {
+            "handled": True,
+            "intent": "learn",
+            "answer": answer,
+            "lesson_id": row.get("id") if row else "",
+            "session_id": session.id if session else "",
+        }
+
     def ask(self, text: str, session_id: str | None = None) -> dict[str, Any]:
         text = str(text or "").strip()
         intent = classify(text)
@@ -504,6 +527,9 @@ class RunManager:
             )
             self._append_chat(session, text, answer, kind="btw", intent="btw")
             return {"handled": True, "intent": "btw", "answer": answer, **queued}
+
+        if intent.kind == "learn":
+            return self.learn(text, session_id)
 
         if intent.kind == "stop":
             result = self.stop()

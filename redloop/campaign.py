@@ -79,6 +79,7 @@ TARGET_TOOLS = {
     "dns_lookup",
     "port_check",
     "tls_info",
+    "host_triage",
     "cloud_bucket_probe",
 } | TEST_TOOLS
 ALWAYS_ALLOWED = {
@@ -90,6 +91,8 @@ ALWAYS_ALLOWED = {
     "workflow_plan",
     "skills_plan",
     "skill",
+    "record_lesson",
+    "list_lessons",
     "spawn_subagent",
     "spawn_workers",
     "finish",
@@ -573,9 +576,9 @@ class CampaignOrchestrator:
                     _, is_new = self.store.add(
                         "surface",
                         "recon",
-                        f"Complete recon on discovered host {host}",
+                        f"Normalize, resolve, and confirm discovered host {host}",
                         host,
-                        "Host inventory, resolution, and reachable service evidence.",
+                        "Alive or unresolved with reason; reject mailboxes and MX-only names.",
                         6,
                         parent=str(gap.get("id") or ""),
                     )

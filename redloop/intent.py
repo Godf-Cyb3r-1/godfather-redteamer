@@ -20,14 +20,16 @@ from urllib.parse import urlsplit
 from .campaign import CampaignStore, PHASES
 from .coverage.obligations import ObligationStore
 from .findings import FindingStore
+from .lessons import LessonStore
 from .session import Session
+from .targets import looks_like_mx, normalize_host
 from .world import schema
 from .world.graph import GraphStore
 
 
 @dataclass(frozen=True)
 class Intent:
-    kind: str  # btw | question | stop | greeting | help | run | objective | empty
+    kind: str  # btw | learn | question | stop | greeting | help | run | objective | empty
     topic: str = "general"
     topics: tuple[str, ...] = ()
     reason: str = ""
@@ -150,6 +152,8 @@ def classify(text: str) -> Intent:
     lowered = raw.lower()
     if lowered.startswith("/btw"):
         return Intent("btw", reason="explicit side note")
+    if lowered.startswith("/learn"):
+        return Intent("learn", reason="operator lesson")
     normalized = lowered.strip(" \t\r\n?!.")
     if not normalized:
         return Intent("empty")
@@ -290,8 +294,9 @@ def _assets_block(session: Session) -> list[str]:
             graph = GraphStore(graph_path)
             for node in graph.list_nodes(schema.HOST, limit=10000):
                 key = str(node.get("key") or "")
-                host = key.split(":", 1)[1] if key.startswith("host:") else key
-                if host:
+                raw_host = key.split(":", 1)[1] if key.startswith("host:") else key
+                host, reason = normalize_host(raw_host)
+                if not reason and not looks_like_mx(host):
                     discovered_hosts.append(host)
             for node in graph.list_nodes(schema.PARAMETER, limit=10000):
                 props = node.get("props") or {}
@@ -311,8 +316,9 @@ def _assets_block(session: Session) -> list[str]:
                     continue
                 method = str(props.get("method") or "GET").upper()
                 status = props.get("status")
-                host = urlsplit(url).hostname or ""
-                if not host:
+                raw_host = urlsplit(url).hostname or ""
+                host, reason = normalize_host(raw_host)
+                if reason or looks_like_mx(host):
                     continue
                 tested[(method, url)] = {
                     "method": method,
@@ -335,8 +341,9 @@ def _assets_block(session: Session) -> list[str]:
                     continue
                 method = str(metadata.get("method") or "GET").upper()
                 status = metadata.get("status")
-                host = urlsplit(url).hostname or ""
-                if not host:
+                raw_host = urlsplit(url).hostname or ""
+                host, reason = normalize_host(raw_host)
+                if reason or looks_like_mx(host):
                     continue
                 tested[(method, url)] = {
                     "method": method,
@@ -449,6 +456,19 @@ def _campaign_block(engagement_dir: Path) -> list[str]:
             f"- [{task.get('status')}] {task.get('phase')}/{task.get('role')}: "
             f"{task.get('objective')} (target: {task.get('target') or 'n/a'})"
         )
+    return lines
+
+
+def _lessons_block(home: Path) -> list[str]:
+    try:
+        rows = LessonStore(home / "lessons.db").top(limit=12)
+    except Exception:
+        return []
+    if not rows:
+        return []
+    lines = ["**Learned lessons:**"]
+    for row in rows:
+        lines.append(f"- `{row['id']}` {row['text']}")
     return lines
 
 
@@ -621,6 +641,7 @@ def state_context(
         _report_block(engagement_dir),
         _activity_block(session),
         _evidence_block(engagement_dir),
+        _lessons_block(Path(home)),
         _messages_block(session),
     ):
         lines.extend(block)

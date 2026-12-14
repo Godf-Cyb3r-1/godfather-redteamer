@@ -469,14 +469,15 @@ def build_protocol_tools() -> list[ToolSpec]:
         types = [str(item).upper() for item in (args.get("types") or ["A", "AAAA", "CNAME", "MX", "NS", "TXT"])][:8]
         use_ct = bool(args.get("use_ct", True))
         resolve_public = bool(args.get("resolve_public", True))
-        hosts: set[str] = {domain}
+        name_values: set[str] = {domain}
+        mx_values: set[str] = set()
         records: list[dict[str, Any]] = []
         errors: list[str] = []
         if use_ct:
             try:
                 from .external import _crtsh
 
-                hosts.update(_crtsh(domain))
+                name_values.update(_crtsh(domain))
             except Exception as exc:  # noqa: BLE001
                 errors.append(f"ct: {type(exc).__name__}: {exc}")
         if resolve_public:
@@ -494,10 +495,15 @@ def build_protocol_tools() -> list[ToolSpec]:
                     value = str(answer.get("data") or "").rstrip(".").lower()
                     record = {"name": name, "type": str(answer.get("type")), "ttl": answer.get("TTL"), "data": value}
                     records.append(record)
-                    if name:
-                        hosts.add(name)
-                    if record["type"] in {"5", "CNAME"} and value:
-                        hosts.add(value)
+                    record_type = record["type"]
+                    if record_type in {"15", "MX"}:
+                        if value:
+                            mx_values.add(value)
+                    else:
+                        if name:
+                            name_values.add(name)
+                        if record_type in {"5", "CNAME", "2", "NS"} and value:
+                            name_values.add(value)
         try:
             addresses = sorted({info[4][0] for info in socket.getaddrinfo(domain, None)})
         except OSError as exc:
@@ -506,7 +512,20 @@ def build_protocol_tools() -> list[ToolSpec]:
         after = ctx.scope.check_host(domain, resolved_ips=addresses)
         if not after.allowed:
             return ToolResult(f"SCOPE DENIED after resolution: {after.reason}", is_error=True)
-        in_scope = sorted(host for host in hosts if ctx.scope.check_host(host).allowed)
+        from ..targets import normalize_host, normalize_hosts
+
+        name_hosts = set()
+        for value in name_values:
+            host, reason = normalize_host(value)
+            if not reason:
+                name_hosts.add(host)
+        mx_only = set()
+        for value in mx_values:
+            host, reason = normalize_host(value)
+            if not reason and host not in name_hosts:
+                mx_only.add(host)
+        normalized = normalize_hosts(sorted(name_values), ctx.scope, mx_only=mx_only)
+        in_scope = normalized["accepted"]
         if ctx.graph is not None:
             from ..world.projector import GraphProjector
 
@@ -528,6 +547,8 @@ def build_protocol_tools() -> list[ToolSpec]:
                     "addresses": addresses,
                     "hosts": in_scope[:1000],
                     "host_count": len(in_scope),
+                    "mx_only": sorted(mx_only)[:100],
+                    "rejected": normalized["rejected"][:100],
                     "errors": errors[:20],
                     "differential": len(in_scope) > 1,
                 }

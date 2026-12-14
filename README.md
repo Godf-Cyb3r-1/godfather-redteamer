@@ -507,6 +507,30 @@ The reporter task calls `write_report` (`md`, `html`, or `latex`) and writes to 
 
 The planner still ranks coverage obligations for the test phase, but coverage is now an **audit layer**, not the campaign driver. Untestable identity obligations are not generated without configured identities, and object-ID path variants are collapsed into one endpoint family.
 
+## Learning and host hygiene
+
+RedLoop keeps a persistent lesson store at `<REDLOOP_HOME>/lessons.db`. It is seeded with general lessons and grows from:
+
+- tool failures (invalid arguments, scope denials, unresolved DNS, workflow/campaign gate errors)
+- delegation QA gaps
+- operator feedback via `/learn <lesson>` in the UI or the `record_lesson` tool
+
+Every agent prompt includes `[LEARNED LESSONS]` with lesson IDs. `workflow_plan` must cite at least one applicable lesson ID in its `lessons` field before the plan is accepted. The lesson IDs are also part of the `workflow/plan` session event, so the plan shows what was learned and applied. Resumed sessions replay the last recorded plan from the event log, so the workflow gate does not force a repeated skills review after an interruption.
+
+Host discovery is normalized before probing:
+
+- `subdomain_enum` and `passive_dns` strip mailboxes, URLs, wildcards, and MX-only names; dedupe; scope-check; and return `rejected`/`mx_only` lists.
+- `host_triage` normalizes a discovered list, resolves every in-scope candidate, and returns `accepted`, `rejected`, `resolved`, `unresolved`, and `rejected_after_resolution`.
+- Unresolved hosts are recorded with the reason; in-scope internal/corp-looking hosts are never silently skipped.
+- The chat dossier filters mailbox/MX entries from the asset inventory as well.
+
+Example operator feedback:
+
+```text
+/learn Normalize discovered hosts before probing and resolve every in-scope candidate.
+/learn Never skip an in-scope host because it looks internal or corporate; confirm alive or mark unresolved.
+```
+
 ## Autonomous planner (Phase 3)
 
 `--autonomy planner` (default in `--mode auto`) runs the coverage loop without asking the LLM to pick obvious tools:

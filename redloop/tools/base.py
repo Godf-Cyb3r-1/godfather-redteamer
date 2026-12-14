@@ -39,6 +39,7 @@ class ToolContext:
     signals: Any = None
     knowledge: Any = None
     workflow: Any = None
+    lessons: Any = None
 
 
 @dataclass
