@@ -229,7 +229,7 @@ UI_HTML = r"""<!doctype html>
               </div>
             </div>
           </div>
-          <div class="hint">Enter to send · Shift+Enter for a new line · /btw &lt;note&gt; while running · settings are local to this run</div>
+          <div class="hint">Enter to send · Shift+Enter for a new line · status questions are answered from state · /btw &lt;note&gt; queues a side note (works stopped too)</div>
         </div>
       </div>
     </section>
@@ -260,7 +260,8 @@ const S = {
     read_only: false, mcp_config: '', shell_mode: 'allow', http_approval: 'never'
   },
   task: '', events: [], eventKey: '', active: false, runId: '', sessionId: '',
-  selectedSession: '', sessions: [], sessionFilter: '', tab: 'engagement', autoScroll: true, newDraft: false
+  selectedSession: '', sessions: [], sessionFilter: '', tab: 'engagement', autoScroll: true, newDraft: false,
+  localChat: []
 };
 const GROUPS = [
   {id:'engagement', label:'Engagement', fields:[
@@ -408,25 +409,43 @@ async function loadDefaults() {
   syncScope();
 }
 async function start() {
+  if (!$('task').value.trim() && S.selectedSession) $('task').value = 'Continue the engagement from where it left off.';
   const task = $('task').value.trim();
-  if (task.startsWith('/btw ')) {
-    if (!S.active) { toast('/btw needs an active run'); return; }
-    try {
-      const r = await fetch('/api/btw', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({text: task.slice(5).trim()})});
-      const d = await r.json(); if (!r.ok) throw new Error(d.error || ('HTTP ' + r.status));
-      $('task').value = ''; toast('BTW note queued for the next agent step');
-    } catch (e) { toast('BTW failed: ' + e); }
-    return;
-  }
-  if (!task && S.selectedSession) $('task').value = 'Continue the engagement from where it left off.';
-  const finalTask = $('task').value.trim();
-  if (!finalTask) { $('task').focus(); toast('Describe the task first'); return; }
-  if (!S.selectedSession && (!S.settings.targets.trim() || !S.settings.authorized_by.trim())) { openSettings('engagement'); toast('Add targets and the authorizing party'); return; }
-  $('startBtn').disabled = true; $('startBtn').textContent = 'Starting…';
+  if (!task) { $('task').focus(); toast('Describe the task first'); return; }
+  const sessionId = S.active ? (S.sessionId || S.selectedSession || '') : (S.selectedSession || S.sessionId || '');
+  $('startBtn').disabled = true; $('startBtn').textContent = 'Checking…';
   try {
-    const r = await fetch('/api/run', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(payload(finalTask))});
+    // Questions and /btw are answered/queued from state without starting a run.
+    const ar = await fetch('/api/ask', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({text: task, session_id: sessionId})});
+    const ad = await ar.json();
+    if (ar.ok && ad.handled) {
+      $('task').value = '';
+      if (!ad.session_id) S.localChat.push({time: Date.now(), question: task, answer: ad.answer});
+      toast(ad.intent === 'btw' ? 'BTW queued' : 'Answered from engagement state');
+      await refresh();
+      return;
+    }
+    // While a run is active, a non-question message is a side note, not a new run.
+    if (S.active) {
+      const br = await fetch('/api/btw', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({text: task, session_id: sessionId})});
+      const bd = await br.json();
+      if (!br.ok) throw new Error(bd.error || ('HTTP ' + br.status));
+      $('task').value = '';
+      toast('Run active — note queued for the next step');
+      await refresh();
+      return;
+    }
+    if (!S.selectedSession && (!S.settings.targets.trim() || !S.settings.authorized_by.trim())) { openSettings('engagement'); toast('Add targets and the authorizing party'); return; }
+    $('startBtn').textContent = 'Starting…';
+    const r = await fetch('/api/run', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(payload(task))});
     const d = await r.json();
     if (!r.ok) throw new Error(d.error || ('HTTP ' + r.status));
+    if (d.action === 'answer') {
+      $('task').value = '';
+      toast('Answered from engagement state');
+      await refresh();
+      return;
+    }
     S.runId = d.run_id; S.events = []; S.eventKey = ''; S.newDraft = false;
     $('empty').style.display = 'none';
     $('runPill').style.display = 'inline-flex'; $('runPill').textContent = 'run ' + d.run_id;
@@ -442,7 +461,9 @@ async function stop() {
 function eventKey(events) { return events.length + ':' + (events.length ? (events[events.length-1].seq || events.length) : 0); }
 function renderEvents(data) {
   const events = data.events || [];
-  const key = eventKey(events);
+  const chat = data.chat_log || [];
+  const local = S.localChat || [];
+  const key = eventKey(events) + ':' + chat.length + ':' + (chat.length ? (chat[chat.length-1].time || '') : '') + ':local' + local.length;
   if (key === S.eventKey) return;
   S.eventKey = key; S.events = events;
   const messages = $('messages');
@@ -459,6 +480,8 @@ function renderEvents(data) {
       if (d.content || d.reasoning) {
         html.push(`<div class="msg assistant"><div class="avatar">${planner?'PLAN':'AI'}</div><div class="bubble">${d.content?`<div class="content">${md(d.content)}</div>`:''}${d.reasoning?`<details class="reasoning"><summary>Reasoning</summary>${md(d.reasoning)}</details>`:''}<div class="meta">${planner?'planner':esc(d.model||'agent')}${d.finish_reason?' · '+esc(d.finish_reason):''}</div></div></div>`);
       }
+    } else if (ev.type === 'chat/qa') {
+      html.push(`<div class="msg assistant"><div class="avatar">AI</div><div class="bubble"><div class="content">${md(d.answer || '')}</div><div class="meta">engagement state</div></div></div>`);
     } else if (ev.type === 'tool/result') {
       const call = calls.get(d.call_id) || {};
       const args = call.arguments || {};
@@ -480,6 +503,14 @@ function renderEvents(data) {
       html.push(`<div class="sys" style="color:#ffb4ab;border-color:#5c2f2a">error · ${esc(d.message||'')}</div>`);
     }
   }
+  for (const qa of chat) {
+    if (qa.question) html.push(`<div class="msg user"><div class="bubble"><div class="content">${md(qa.question)}</div></div></div>`);
+    if (qa.answer) html.push(`<div class="msg assistant"><div class="avatar">AI</div><div class="bubble"><div class="content">${md(qa.answer)}</div><div class="meta">engagement state</div></div></div>`);
+  }
+  for (const qa of local) {
+    if (qa.question) html.push(`<div class="msg user"><div class="bubble"><div class="content">${md(qa.question)}</div></div></div>`);
+    if (qa.answer) html.push(`<div class="msg assistant"><div class="avatar">AI</div><div class="bubble"><div class="content">${md(qa.answer)}</div><div class="meta">engagement state</div></div></div>`);
+  }
   messages.innerHTML = html.join('');
   messages.style.display = html.length ? 'flex' : 'none';
   if (!html.length && data.active) messages.innerHTML = '<div class="skel" style="width:70%"></div><div class="skel" style="width:45%"></div>';
@@ -496,12 +527,12 @@ function renderSessions(sessions) {
   if (!rows.length) { el.innerHTML = '<div class="tip">No matching sessions.</div>'; return; }
   el.innerHTML = rows.map(s => `<button class="session ${S.selectedSession===s.id?'active':''}" data-session="${esc(s.id)}"><div class="sid">${esc(s.id)}</div><div class="stask">${esc(s.role || '')} · ${esc((s.task||'').slice(0,60))}</div></button>`).join('');
   el.querySelectorAll('[data-session]').forEach(b => b.onclick = () => {
-    S.selectedSession = b.dataset.session; S.newDraft = false; S.events = []; S.eventKey = '';
+    S.selectedSession = b.dataset.session; S.newDraft = false; S.events = []; S.eventKey = ''; S.localChat = [];
     $('empty').style.display = 'none'; refresh();
   });
 }
 function newSession() {
-  S.selectedSession = ''; S.newDraft = true; S.events = []; S.eventKey = ''; S.sessionId = '';
+  S.selectedSession = ''; S.newDraft = true; S.events = []; S.eventKey = ''; S.sessionId = ''; S.localChat = [];
   $('messages').style.display = 'none'; $('messages').innerHTML = ''; $('empty').style.display = '';
   $('task').value = ''; $('task').focus(); syncScope();
 }

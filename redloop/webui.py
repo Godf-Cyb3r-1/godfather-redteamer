@@ -25,6 +25,7 @@ from urllib.parse import unquote, urlsplit
 from .config import Config, load_config
 from .coverage.obligations import ObligationStore
 from .findings import FindingStore
+from .intent import answer_state, classify_intent
 from .llm import OpenAICompatProvider
 from .scope import Scope
 from .session import Session, engagement_dir
@@ -388,22 +389,117 @@ class RunManager:
         if session is not None:
             status["session_task"] = session.meta.get("task") or ""
             status["session_scope"] = session.meta.get("scope") or {}
+            status["chat_log"] = self._chat_log(session)
+        else:
+            status["chat_log"] = []
         return status
 
-    def btw(self, text: str) -> dict[str, Any]:
+    def _session_for(self, session_id: str | None = None) -> Session | None:
+        if session_id:
+            try:
+                return Session.load(self.home, session_id)
+            except Exception:
+                return None
+        if self.active():
+            session = self._session()
+            if session is not None:
+                return session
+        try:
+            rows = Session.list(self.home, limit=1)
+        except Exception:
+            return None
+        if not rows:
+            return None
+        try:
+            return Session.load(self.home, rows[0]["id"])
+        except Exception:
+            return None
+
+    def _chat_log(self, session: Session | None) -> list[dict[str, Any]]:
+        if session is None:
+            return []
+        path = session.dir / "chat.jsonl"
+        if not path.exists():
+            return []
+        rows: list[dict[str, Any]] = []
+        try:
+            lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            return []
+        for line in lines:
+            try:
+                item = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(item, dict):
+                rows.append(item)
+        return rows[-200:]
+
+    def _append_chat(self, session: Session | None, question: str, answer: str, kind: str = "answer") -> None:
+        if session is None:
+            return
+        path = session.dir / "chat.jsonl"
+        try:
+            with open(path, "a", encoding="utf-8") as handle:
+                handle.write(
+                    json.dumps(
+                        {"time": iso_ts(), "kind": kind, "question": question, "answer": answer},
+                        ensure_ascii=False,
+                    )
+                    + "\n"
+                )
+                handle.flush()
+        except OSError:
+            pass
+
+    def btw(self, text: str, session_id: str | None = None) -> dict[str, Any]:
         text = str(text or "").strip()
         if not text:
             raise ValueError("text is required")
-        if not self.active():
-            raise RuntimeError("no active run; start a run before using /btw")
-        session = self._session()
+        session = self._session_for(session_id)
         if session is None:
-            raise RuntimeError("active session not found")
+            raise RuntimeError("no session yet; start a run first")
         inbox = session.dir / "inbox.jsonl"
         with open(inbox, "a", encoding="utf-8") as handle:
             handle.write(json.dumps({"text": text, "source": "btw"}, ensure_ascii=False) + "\n")
             handle.flush()
-        return {"queued": True, "session_id": session.id}
+        active = bool(self.active() and self.session_id == session.id)
+        return {"queued": True, "session_id": session.id, "active": active}
+
+    def ask(self, text: str, session_id: str | None = None) -> dict[str, Any]:
+        text = str(text or "").strip()
+        intent = classify_intent(text)
+        if intent == "btw":
+            note = text[4:].strip() if text.lower().startswith("/btw") else text
+            if not note:
+                return {"handled": True, "intent": "btw", "answer": "Use /btw <note>."}
+            queued = self.btw(note, session_id)
+            session = self._session_for(session_id)
+            answer = (
+                "BTW note queued for the next agent step."
+                if queued.get("active")
+                else "BTW note saved for the next run."
+            )
+            self._append_chat(session, text, answer, kind="btw")
+            return {"handled": True, "intent": "btw", "answer": answer, **queued}
+        if intent != "question":
+            return {"handled": False, "intent": intent}
+        session = self._session_for(session_id)
+        if session is None:
+            return {
+                "handled": True,
+                "intent": "question",
+                "answer": answer_state(self.home, None, active=bool(self.active())),
+                "session_id": "",
+            }
+        answer = answer_state(
+            self.home,
+            session.id,
+            active=bool(self.active() and self.session_id == session.id),
+            question=text,
+        )
+        self._append_chat(session, text, answer, kind="answer")
+        return {"handled": True, "intent": "question", "answer": answer, "session_id": session.id}
 
     def stop(self) -> dict[str, Any]:
         with self.lock:
@@ -519,11 +615,31 @@ def make_handler(home: Path, base_config: Config):
                 except Exception as exc:  # noqa: BLE001
                     self._json(400, {"error": str(exc)})
                 return
+            if path == "/api/ask":
+                try:
+                    length = int(self.headers.get("Content-Length") or 0)
+                    payload = json.loads(self.rfile.read(length).decode("utf-8"))
+                    self._json(
+                        200,
+                        manager.ask(
+                            str(payload.get("text") or ""),
+                            str(payload.get("session_id") or ""),
+                        ),
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    self._json(400, {"error": str(exc)})
+                return
             if path == "/api/btw":
                 try:
                     length = int(self.headers.get("Content-Length") or 0)
                     payload = json.loads(self.rfile.read(length).decode("utf-8"))
-                    self._json(200, manager.btw(str(payload.get("text") or "")))
+                    self._json(
+                        200,
+                        manager.btw(
+                            str(payload.get("text") or ""),
+                            str(payload.get("session_id") or ""),
+                        ),
+                    )
                 except Exception as exc:  # noqa: BLE001
                     self._json(400, {"error": str(exc)})
                 return
@@ -537,6 +653,18 @@ def make_handler(home: Path, base_config: Config):
                 payload = json.loads(self.rfile.read(length).decode("utf-8"))
                 if not isinstance(payload, dict):
                     raise ValueError("JSON object required")
+                task_text = str(payload.get("task") or "").strip()
+                if (
+                    task_text
+                    and not bool(payload.get("force_run"))
+                    and classify_intent(task_text) == "question"
+                ):
+                    answer = manager.ask(
+                        task_text,
+                        str(payload.get("resume_session") or payload.get("session_id") or ""),
+                    )
+                    self._json(200, {"action": "answer", **answer})
+                    return
                 result = manager.start(payload)
                 self._json(200, result)
             except Exception as exc:  # noqa: BLE001

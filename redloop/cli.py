@@ -20,6 +20,7 @@ from .evidence import EvidenceStore, build_evidence_tools
 from .exec.continuous import ContinuousRunner
 from .exec.scheduler import HealthMonitor, Scheduler
 from .findings import FindingStore, build_finding_tools
+from .intent import answer_state, classify_intent
 from .integrations.browser import build_browser_tools
 from .integrations.knowledge import KnowledgeIngestor
 from .integrations.mcp_tools import build_mcp_integration_tools
@@ -306,8 +307,39 @@ def cmd_init(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_ask(args: argparse.Namespace) -> int:
+    cfg = load_config(getattr(args, "config", None))
+    question = " ".join(getattr(args, "question", []) or [])
+    print(
+        answer_state(
+            cfg.home,
+            getattr(args, "session", None),
+            active=False,
+            question=question,
+        )
+    )
+    return 0
+
+
 def cmd_run(args: argparse.Namespace) -> int:
     cfg = _apply_overrides(load_config(args.config), args)
+    task_probe = (
+        getattr(args, "task_text", None) or " ".join(getattr(args, "task", []) or [])
+    ).strip()
+    if (
+        task_probe
+        and not getattr(args, "force_run", False)
+        and classify_intent(task_probe) == "question"
+    ):
+        print(
+            answer_state(
+                cfg.home,
+                getattr(args, "resume", None),
+                active=False,
+                question=task_probe,
+            )
+        )
+        return 0
     if args.scope:
         scope = Scope.from_file(args.scope)
     elif args.resume:
@@ -998,7 +1030,17 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--context-budget", type=int, help="context budget in tokens")
     run.add_argument("--autonomy", choices=["llm", "hybrid", "planner"], help="who chooses the next tool")
     run.add_argument("--redteam", action="store_true", help="maximum-impact exploitation within scope")
+    run.add_argument(
+        "--force-run",
+        action="store_true",
+        help="run even when the task looks like a findings/status question",
+    )
     run.set_defaults(func=cmd_run)
+
+    ask = sub.add_parser("ask", help="answer a findings/status question from engagement state")
+    ask.add_argument("question", nargs="*", help="question text")
+    ask.add_argument("--session", help="session id (omit for the latest session)")
+    ask.set_defaults(func=cmd_ask)
 
     scope = sub.add_parser("scope", help="inspect or check a scope")
     scope.add_argument("--scope", required=True)

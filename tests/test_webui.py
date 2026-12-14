@@ -156,9 +156,61 @@ class WebUITests(unittest.TestCase):
                     urllib.request.urlopen(btw_request, timeout=10)
                 self.assertEqual(btw_error.exception.code, 400)
                 try:
-                    self.assertIn("no active run", btw_error.exception.read().decode("utf-8").lower())
+                    self.assertIn("no session yet", btw_error.exception.read().decode("utf-8").lower())
                 finally:
                     btw_error.exception.close()
+
+                session = Session.create(
+                    home=home,
+                    task="findings test",
+                    role="lead",
+                    provider_name="mock",
+                    model="test-model",
+                    scope=Scope(
+                        {
+                            "engagement": "ui-chat",
+                            "authorized_by": "Test Owner",
+                            "targets": [{"kind": "domain", "value": "example.com"}],
+                            "allowed_actions": ["recon", "http_get"],
+                        }
+                    ),
+                    system_prompt="test",
+                    cwd=home,
+                )
+                btw_request = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/api/btw",
+                    data=json.dumps({"text": "side note", "session_id": session.id}).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(btw_request, timeout=10) as response:
+                    btw_data = json.loads(response.read().decode("utf-8"))
+                self.assertTrue(btw_data["queued"])
+                self.assertTrue((session.dir / "inbox.jsonl").exists())
+
+                ask_request = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/api/ask",
+                    data=json.dumps({"text": "how many findings", "session_id": session.id}).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(ask_request, timeout=10) as response:
+                    ask_data = json.loads(response.read().decode("utf-8"))
+                self.assertTrue(ask_data["handled"])
+                self.assertIn("Findings", ask_data["answer"])
+                self.assertTrue((session.dir / "chat.jsonl").exists())
+
+                run_question = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/api/run",
+                    data=json.dumps({"task": "how many findings?", "session_id": session.id}).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(run_question, timeout=10) as response:
+                    run_data = json.loads(response.read().decode("utf-8"))
+                self.assertEqual(run_data["action"], "answer")
+                self.assertIn("Findings", run_data["answer"])
+
                 request = urllib.request.Request(
                     f"http://127.0.0.1:{port}/api/run",
                     data=json.dumps({"targets": "app.example.com", "authorized_by": "T"}).encode("utf-8"),
