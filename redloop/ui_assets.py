@@ -79,6 +79,15 @@ UI_HTML = r"""<!doctype html>
   .msg .content { white-space:pre-wrap; word-break:break-word; }
   .msg .content code { background:#071018; border:1px solid #1d2b38; padding:1px 5px; border-radius:5px; color:#a5d6ff; font-size:.92em; }
   .msg .content pre { background:#060b10; border:1px solid #1d2b38; border-radius:9px; padding:10px; overflow:auto; font-size:12px; }
+  .msg .content h1, .msg .content h2, .msg .content h3, .msg .content h4 { margin:8px 0 4px; line-height:1.3; color:#e6eef6; }
+  .msg .content h1 { font-size:17px; } .msg .content h2 { font-size:15px; } .msg .content h3 { font-size:13px; }
+  .msg .content ul, .msg .content ol { margin:6px 0 6px 20px; padding:0; }
+  .msg .content li { margin:2px 0; }
+  .msg .content blockquote { margin:6px 0; padding:2px 10px; border-left:3px solid #2a4055; color:#b8c7d6; }
+  .msg .content a { color:#7cc4ff; }
+  .msg .content hr { border:0; border-top:1px solid #1d2b38; margin:9px 0; }
+  .cursor { display:inline-block; margin-left:2px; color:#7cc4ff; animation:blink 1s step-end infinite; }
+  @keyframes blink { 50% { opacity:0; } }
   .msg .meta { display:flex; gap:8px; align-items:center; margin-top:7px; color:var(--muted); font-size:10px; letter-spacing:.4px; text-transform:uppercase; }
   .reasoning { margin-top:9px; border-left:2px solid #2d4d63; padding:2px 0 2px 10px; color:#9eb4c7; font-size:12px; }
   .reasoning summary { cursor:pointer; color:var(--muted); font-size:10px; letter-spacing:.8px; text-transform:uppercase; }
@@ -261,7 +270,7 @@ const S = {
   },
   task: '', events: [], eventKey: '', active: false, runId: '', sessionId: '',
   selectedSession: '', sessions: [], sessionFilter: '', tab: 'engagement', autoScroll: true, newDraft: false,
-  localChat: [], streaming: false
+  localChat: [], streaming: false, streamText: ''
 };
 const GROUPS = [
   {id:'engagement', label:'Engagement', fields:[
@@ -313,12 +322,72 @@ const GROUPS = [
 ];
 function esc(v) { return String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
 function fmt(v) { return esc(v).replace(/\n/g, '<br>'); }
-function md(v) {
-  let x = esc(v || '');
-  x = x.replace(/```([\s\S]*?)```/g, (_, c) => '<pre>' + c + '</pre>');
-  x = x.replace(/`([^`]+)`/g, '<code>$1</code>');
-  x = x.replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>');
-  return x.replace(/\n/g, '<br>');
+function md(v, streaming) {
+  let source = String(v || '');
+  if (streaming) {
+    const fences = (source.match(/```/g) || []).length;
+    if (fences % 2 === 1) source += '\n```';
+    source = source.replace(/(\*\*|__)$/, '');
+  }
+  const blocks = [];
+  const codes = [];
+  let x = esc(source);
+  x = x.replace(/```([\s\S]*?)```/g, (_, c) => {
+    const body = c
+      .replace(/^\n+/, '')
+      .replace(/^(?:js|javascript|ts|typescript|py|python|bash|sh|shell|json|html|css|sql|yaml|yml|http|xml|java|go|rust|php|text|txt|markdown|md)\n/i, '')
+      .replace(/\n+$/, '');
+    blocks.push('<pre>' + body + '</pre>');
+    return '\u0000B' + (blocks.length - 1) + '\u0000';
+  });
+  x = x.replace(/`([^`\n]+)`/g, (_, c) => {
+    codes.push('<code>' + c + '</code>');
+    return '\u0000C' + (codes.length - 1) + '\u0000';
+  });
+  const inline = (s) => s
+    .replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>')
+    .replace(/__([^_\n]+)__/g, '<b>$1</b>')
+    .replace(/(^|[^*])\*([^*\n]+)\*/g, '$1<i>$2</i>')
+    .replace(/(^|[^_])_([^_\n]+)_/g, '$1<i>$2</i>')
+    .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
+  const lines = x.split('\n');
+  const out = [];
+  let list = '';
+  const closeList = () => { if (list) { out.push('</' + list + '>'); list = ''; } };
+  for (const raw of lines) {
+    const line = raw.replace(/\s+$/, '');
+    if (!line.trim()) { closeList(); out.push('<br>'); continue; }
+    let m;
+    if ((m = line.match(/^(#{1,4})\s+(.*)$/))) {
+      closeList();
+      const level = m[1].length;
+      out.push('<h' + level + '>' + inline(m[2]) + '</h' + level + '>');
+      continue;
+    }
+    if (/^\s*(?:-\s*){3,}$|^\s*(?:\*\s*){3,}$|^\s*(?:_\s*){3,}$/.test(line)) {
+      closeList(); out.push('<hr>'); continue;
+    }
+    if ((m = line.match(/^\s*[-*+]\s+(.*)$/))) {
+      if (list !== 'ul') { closeList(); out.push('<ul>'); list = 'ul'; }
+      out.push('<li>' + inline(m[1]) + '</li>');
+      continue;
+    }
+    if ((m = line.match(/^\s*\d+[.)]\s+(.*)$/))) {
+      if (list !== 'ol') { closeList(); out.push('<ol>'); list = 'ol'; }
+      out.push('<li>' + inline(m[1]) + '</li>');
+      continue;
+    }
+    if ((m = line.match(/^\s*&gt;\s?(.*)$/))) {
+      closeList(); out.push('<blockquote>' + inline(m[1]) + '</blockquote>'); continue;
+    }
+    closeList();
+    out.push(inline(line) + '<br>');
+  }
+  closeList();
+  let html = out.join('');
+  html = html.replace(/\u0000B(\d+)\u0000/g, (_, i) => blocks[Number(i)]);
+  html = html.replace(/\u0000C(\d+)\u0000/g, (_, i) => codes[Number(i)]);
+  return html.replace(/(<br>)+$/, '');
 }
 function toast(msg) { const t = $('toast'); t.textContent = msg; t.classList.add('show'); setTimeout(() => t.classList.remove('show'), 2600); }
 function currentGroup() { return GROUPS.find(g => g.id === S.tab) || GROUPS[0]; }
@@ -411,9 +480,11 @@ async function loadDefaults() {
 function clearStream() {
   const el = document.getElementById('streamBubble');
   if (el) el.remove();
+  S.streamText = '';
 }
 function appendStream(text) {
   if (!text) return;
+  S.streamText = (S.streamText || '') + text;
   const messages = $('messages');
   messages.style.display = 'flex';
   let el = document.getElementById('streamBubble');
@@ -424,7 +495,7 @@ function appendStream(text) {
     el.innerHTML = '<div class="avatar">AI</div><div class="bubble"><div class="content"></div><div class="meta">streaming</div></div>';
     messages.appendChild(el);
   }
-  el.querySelector('.content').textContent += text;
+  el.querySelector('.content').innerHTML = md(S.streamText, true) + '<span class="cursor">▍</span>';
   const chat = $('chat');
   chat.scrollTop = chat.scrollHeight;
 }
@@ -563,7 +634,7 @@ function renderEvents(data) {
   }
   for (const [id, text] of deltaMap) {
     if (finalized.has(id) || !text.trim()) continue;
-    html.push(`<div class="msg assistant"><div class="avatar">AI</div><div class="bubble"><div class="content">${md(text)}<span class="cursor">▍</span></div><div class="meta">streaming</div></div></div>`);
+    html.push(`<div class="msg assistant"><div class="avatar">AI</div><div class="bubble"><div class="content">${md(text, true)}<span class="cursor">▍</span></div><div class="meta">streaming</div></div></div>`);
   }
   for (const qa of chat) {
     const meta = [qa.intent || qa.kind || 'answer', qa.topic].filter(Boolean).join(' · ');

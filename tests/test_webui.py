@@ -251,5 +251,16 @@ class WebUITests(unittest.TestCase):
                 server.server_close()
 
 
+class UiRenderingTests(unittest.TestCase):
+    def test_streaming_bubbles_render_markdown(self):
+        from redloop.ui_assets import UI_HTML
+
+        self.assertIn("function md(v, streaming)", UI_HTML)
+        self.assertIn("md(S.streamText, true)", UI_HTML)
+        self.assertIn("md(text, true)", UI_HTML)
+        self.assertIn("<ul>", UI_HTML)
+        self.assertIn("<blockquote>", UI_HTML)
+
+
 if __name__ == "__main__":
     unittest.main()
