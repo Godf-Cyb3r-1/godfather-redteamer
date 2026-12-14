@@ -33,6 +33,18 @@ def _qa_gaps(summary: str, child: Session, findings: list[dict[str, Any]]) -> li
     return gaps
 
 
+def _finish_status(child: Session) -> str:
+    status = "complete"
+    for event in child.events():
+        if event.get("type") != "tool/result":
+            continue
+        data = event.get("data") or {}
+        if data.get("name") != "finish":
+            continue
+        status = str((data.get("meta") or {}).get("status") or status)
+    return status
+
+
 def _qa_feedback(task: str, gaps: list[str]) -> str:
     lines = [
         "DELEGATION QA FAILED. Your previous answer did not satisfy the lead.",
@@ -68,7 +80,7 @@ def build_subagent_tool() -> ToolSpec:
             ctx.scope,
             ctx.config,
             child_registry.names(),
-            mcp_summary="",
+            mcp_summary=", ".join(sorted((ctx.config.mcp_servers or {}).keys())),
             skills_index=ctx.skills_index,
         )
         child = Session.create(
@@ -124,6 +136,7 @@ def build_subagent_tool() -> ToolSpec:
                 {
                     "role": role,
                     "session_id": child.id,
+                    "status": _finish_status(child),
                     "summary": summary,
                     "qa_rounds": qa_rounds,
                     "qa_gaps": qa_gaps,
@@ -170,7 +183,7 @@ def build_parallel_subagent_tool() -> ToolSpec:
             ctx.scope,
             ctx.config,
             child_registry.names(),
-            mcp_summary="",
+            mcp_summary=", ".join(sorted((ctx.config.mcp_servers or {}).keys())),
             skills_index=ctx.skills_index,
         )
         child = Session.create(
@@ -219,6 +232,7 @@ def build_parallel_subagent_tool() -> ToolSpec:
         return {
             "role": role,
             "session_id": child.id,
+            "status": _finish_status(child),
             "summary": summary,
             "qa_rounds": qa_rounds,
             "qa_gaps": qa_gaps,

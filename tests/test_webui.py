@@ -134,6 +134,7 @@ class WebUITests(unittest.TestCase):
                 self.assertIn('id="saveSettings"', body)
                 self.assertIn('id="startBtn"', body)
                 self.assertIn('id="sessionSearch"', body)
+                self.assertIn("role: 'lead'", body)
                 with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/defaults", timeout=10) as response:
                     data = json.loads(response.read().decode("utf-8"))
                 self.assertEqual(data["model"], "test-model")

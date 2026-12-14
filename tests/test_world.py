@@ -113,6 +113,48 @@ class ProjectorTests(unittest.TestCase):
             self.assertIn(schema.SUPPORTED_BY, edge_types)
             self.assertIn(schema.HAS_PARAMETER, edge_types)
 
+    def test_proxy_and_browser_projection(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            graph = GraphStore(Path(tmp) / "graph.db")
+            projector = GraphProjector(graph, scope())
+            proxy_content = json.dumps(
+                {
+                    "status": 200,
+                    "url": "http://127.0.0.1:8080/app?next=x",
+                    "method": "GET",
+                    "content_type": "text/html",
+                    "body_bytes": 50,
+                    "evidence_id": "ev_proxy",
+                    "body_preview": '<a href="/admin">admin</a>',
+                }
+            )
+            projector.project_tool(
+                None,
+                "proxy_control",
+                {
+                    "action": "send",
+                    "payload": {"method": "GET", "url": "http://127.0.0.1:8080/app?next=x"},
+                },
+                proxy_content,
+                seq=10,
+                ref="proxy_1",
+            )
+            nodes = graph.list_nodes(limit=100)
+            endpoints = [n for n in nodes if n["type"] == schema.ENDPOINT]
+            self.assertTrue(any(n["props"].get("path") == "/app" for n in endpoints))
+            self.assertTrue(any(n["props"].get("name") == "next" for n in nodes if n["type"] == schema.PARAMETER))
+
+            projector.project_tool(
+                None,
+                "browser_open",
+                {"url": "http://127.0.0.1:8080/app"},
+                "### Page\n- Page URL: http://127.0.0.1:8080/app",
+                seq=11,
+                ref="browser_1",
+            )
+            observations = [n for n in graph.list_nodes(limit=200) if n["type"] == schema.OBSERVATION]
+            self.assertTrue(any(str(n["props"].get("kind")) == "browser" for n in observations))
+
     def test_dns_projection(self):
         with tempfile.TemporaryDirectory() as tmp:
             graph = GraphStore(Path(tmp) / "graph.db")

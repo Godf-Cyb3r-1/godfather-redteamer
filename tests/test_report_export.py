@@ -1,10 +1,15 @@
+import json
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
+from redloop.config import Config
 from redloop.findings import FindingStore
 from redloop.report_export import render_html, render_latex
 from redloop.scope import Scope
+from redloop.tools.base import ToolContext
+from redloop.tools.report import build_report_tool
 
 
 class ReportTests(unittest.TestCase):
@@ -45,6 +50,44 @@ class ReportTests(unittest.TestCase):
             self.assertIn(r"\documentclass", latex)
             self.assertIn("Cross-tenant invoice read", latex)
             self.assertIn("A01:2021", latex)
+
+    def test_write_report_tool(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            scope = Scope(
+                {
+                    "engagement": "report-tool-test",
+                    "authorized_by": "Security Team",
+                    "targets": [{"kind": "domain", "value": "example.com"}],
+                }
+            )
+            FindingStore(home).create(
+                title="Report tool finding",
+                severity="medium",
+                target="https://example.com/x",
+                description="demo",
+                status="confirmed",
+            )
+            config = Config.from_dict({"workspace": tmp}, home=home)
+            ctx = ToolContext(
+                session=SimpleNamespace(id="reporter"),
+                scope=scope,
+                config=config,
+                registry=None,
+                policy=None,
+                provider=None,
+                role="reporter",
+                depth=0,
+                engagement_dir=home,
+            )
+            result = build_report_tool().handler(
+                ctx, {"format": "html", "title": "Assessment"}
+            )
+            self.assertFalse(result.is_error, result.content)
+            payload = json.loads(result.content)
+            path = Path(payload["path"])
+            self.assertTrue(path.exists())
+            self.assertIn("Report tool finding", path.read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

@@ -252,7 +252,7 @@ const S = {
     engagement: 'web-ui-engagement', targets: '', authorized_by: '', expires: '',
     include_subdomains: true, allow_private_networks: false, identities: '',
     model: '', base_url: '', api_key: '', api_key_file: '', preset: 'Custom', temperature: 0.2,
-    max_tokens: 8192, max_turns: 25, mode: 'auto', autonomy: 'hybrid', role: 'exploit',
+    max_tokens: 8192, max_turns: 25, mode: 'auto', autonomy: 'hybrid', role: 'lead',
     parallel_workers: 3, planner_batch: 8, max_subagent_depth: 1, max_cycles: 8,
     max_wall_minutes: 30, cycle_turns: 20, context_mode: 'dag_rag', context_budget: 24000,
     no_progress_limit: 5, allow_active: true, allow_mcp: true, allow_install: true,
@@ -285,7 +285,7 @@ const GROUPS = [
   {id:'run', label:'Execution', fields:[
     {key:'mode', label:'Mode', type:'select', options:['auto','lab','engagement','recon']},
     {key:'autonomy', label:'Autonomy', type:'select', options:['hybrid','planner','llm']},
-    {key:'role', label:'Role', type:'select', options:['exploit','lead','recon','analyst','validator','reporter']},
+    {key:'role', label:'Role', type:'select', options:['lead','recon','analyst','exploit','validator','reporter']},
     {key:'parallel_workers', label:'Parallel workers', type:'number'},
     {key:'planner_batch', label:'Planner batch', type:'number'},
     {key:'max_subagent_depth', label:'Subagent depth', type:'number'},
@@ -468,8 +468,12 @@ function renderEvents(data) {
     } else if (ev.type === 'finding/auto') {
       const f = d.finding || {};
       html.push(`<div class="finding"><h4>${esc(f.title||'Finding')} · ${esc(f.severity||'')}</h4><p>${esc(f.description||f.target||'')}</p></div>`);
+    } else if (ev.type === 'campaign/state') {
+      const gate = d.gate || {};
+      const counts = (d.counts && d.counts.by_status) || {};
+      html.push(`<div class="sys">campaign · phase <b>${esc(d.phase || '')}</b> · gate ${gate.open ? 'open' : 'closed'} · done ${esc(counts.done || 0)} · open ${esc((counts.pending || 0) + (counts.running || 0))} · blocked ${esc(counts.blocked || 0)}</div>`);
     } else if (ev.type === 'continuous/cycle') {
-      html.push(`<div class="sys">cycle <b>${esc(d.index)}</b> · gaps ${esc(d.gaps_before)}→${esc(d.gaps_after)} · covered ${esc(d.covered_before)}→${esc(d.covered_after)}</div>`);
+      html.push(`<div class="sys">cycle <b>${esc(d.index)}</b>${d.phase ? ' · phase '+esc(d.phase) : ''} · gaps ${esc(d.gaps_before)}→${esc(d.gaps_after)} · covered ${esc(d.covered_before)}→${esc(d.covered_after)}</div>`);
     } else if (ev.type === 'turn/end') {
       html.push(`<div class="sys">turn end · <b>${esc(d.reason||'')}</b></div>`);
     } else if (ev.type === 'error') {

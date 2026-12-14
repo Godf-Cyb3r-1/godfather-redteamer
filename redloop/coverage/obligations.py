@@ -270,9 +270,18 @@ class ObligationStore:
         }
 
 
+def _canonical_path(path: str) -> str:
+    """Collapse literal object IDs so one endpoint family owes one obligation set."""
+    path = re.sub(r"/\d+(?=/|$)", "/{id}", str(path or ""))
+    path = re.sub(r"/[0-9a-f]{16,}(?=/|$)", "/{token}", path, flags=re.IGNORECASE)
+    return path
+
+
 def generate_obligations(graph: Any, config: Any = None) -> list[dict[str, Any]]:
     """Derive obligations from Endpoint, Parameter, Service, and Host nodes."""
     out: list[dict[str, Any]] = []
+    has_identities = bool(getattr(config, "identities", None) or {})
+    seen: set[tuple[Any, ...]] = set()
     endpoints = graph.list_nodes(schema.ENDPOINT, limit=10000)
     parameters = graph.list_nodes(schema.PARAMETER, limit=10000)
     services = graph.list_nodes(schema.SERVICE, limit=10000)
@@ -295,6 +304,16 @@ def generate_obligations(graph: Any, config: Any = None) -> list[dict[str, Any]]
             "method": method,
         }
         base.update(context)
+        seen_key = (
+            method,
+            _canonical_path(path),
+            prop,
+            context.get("parameter"),
+            context.get("location"),
+        )
+        if seen_key in seen:
+            return
+        seen.add(seen_key)
         definition = properties.PROPERTIES[prop]
         priority = definition.base_priority
         if method in properties.WRITE_METHODS:
@@ -321,12 +340,14 @@ def generate_obligations(graph: Any, config: Any = None) -> list[dict[str, Any]]
 
         authz_relevant = _authz_relevant(path, method, params)
         if authz_relevant:
+            # Unauthenticated object access is still testable (public/IDOR).
             for context in lattice.identity_contexts(config, "authz.object"):
                 add(endpoint, "authz.object", context)
-            for context in lattice.identity_contexts(config, "authz.field"):
-                add(endpoint, "authz.field", context)
-            for context in lattice.identity_contexts(config, "tenant.isolation"):
-                add(endpoint, "tenant.isolation", context)
+            if has_identities:
+                for context in lattice.identity_contexts(config, "authz.field"):
+                    add(endpoint, "authz.field", context)
+                for context in lattice.identity_contexts(config, "tenant.isolation"):
+                    add(endpoint, "tenant.isolation", context)
         if not _is_static(path):
             add(endpoint, "http.method", {"method": method})
         if method in {"GET", "HEAD"} and authz_relevant:
@@ -355,7 +376,7 @@ def generate_obligations(graph: Any, config: Any = None) -> list[dict[str, Any]]
             add(endpoint, "auth.sso", {"flow": "saml"})
         if lower_path.endswith(".js") or lower_path.endswith(".mjs"):
             add(endpoint, "recon.sourcemap", {"artifact": "javascript"})
-        if any(hint in path.lower() for hint in properties.HIGH_VALUE_PATH_HINTS):
+        if has_identities and any(hint in path.lower() for hint in properties.HIGH_VALUE_PATH_HINTS):
             for context in lattice.identity_contexts(config, "authz.function"):
                 add(endpoint, "authz.function", context)
         for param in params:

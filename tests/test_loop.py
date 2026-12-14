@@ -2,6 +2,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from redloop.campaign import CampaignOrchestrator
 from redloop.config import Config
 from redloop.findings import FindingStore, build_finding_tools
 from redloop.llm import MockProvider
@@ -9,6 +10,7 @@ from redloop.loop import AgentLoop
 from redloop.policy import AutoApprover, Policy
 from redloop.scope import Scope
 from redloop.session import Session
+from redloop.tools.base import ToolResult, ToolSpec
 from redloop.tools.misc import build_misc_tools
 from redloop.tools.registry import ToolRegistry
 
@@ -94,6 +96,94 @@ class LoopTests(unittest.TestCase):
             messages = session.messages()
             self.assertEqual(messages[0]["role"], "user")
             self.assertTrue(any(m["role"] == "tool" for m in messages))
+
+    def test_campaign_gate_blocks_test_tool_during_recon(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            config = make_config(home)
+            scope = make_scope()
+            session = Session.create(
+                home=home,
+                task="campaign gate",
+                role="lead",
+                provider_name="mock",
+                model="mock",
+                scope=scope,
+                system_prompt="test",
+                cwd=home,
+            )
+
+            class Graph:
+                def list_nodes(self, kind, limit=10000):
+                    return []
+
+                def get_node(self, node_id):
+                    return None
+
+            class Coverage:
+                def gaps(self, limit=10):
+                    return []
+
+                def stats(self):
+                    return {"total": 0, "by_status": {}, "coverage_ratio": 0.0}
+
+            class Findings:
+                def list(self, limit=100):
+                    return []
+
+            campaign = CampaignOrchestrator(
+                session.engagement_dir, Graph(), Coverage(), Findings(), scope, config
+            )
+            ran = []
+
+            def blocked_tool(ctx, args):
+                ran.append(args)
+                return ToolResult("SHOULD NOT RUN")
+
+            registry = ToolRegistry(
+                build_misc_tools()
+                + [
+                    ToolSpec(
+                        "id_enumerate",
+                        "fake test tool",
+                        {"type": "object", "properties": {}},
+                        blocked_tool,
+                        action="local",
+                    )
+                ]
+            )
+            provider = MockProvider(
+                [
+                    {
+                        "content": "trying to test too early",
+                        "tool_calls": [
+                            {"name": "id_enumerate", "arguments": {"url": "https://example.com/profile/1"}}
+                        ],
+                    },
+                    {"content": "trying to finish early", "tool_calls": [{"name": "finish", "arguments": {"summary": "ok"}}]},
+                    {
+                        "content": "forcing",
+                        "tool_calls": [{"name": "finish", "arguments": {"summary": "ok", "force": True}}],
+                    },
+                ]
+            )
+            loop = AgentLoop(
+                session=session,
+                provider=provider,
+                registry=registry,
+                scope=scope,
+                config=config,
+                role="lead",
+                policy=Policy(config, scope, AutoApprover(True)),
+                system_prompt="test",
+                campaign=campaign,
+            )
+            result = loop.run("campaign gate", max_turns=3)
+            self.assertEqual(result, "ok")
+            self.assertEqual(ran, [])
+            results = [e for e in session.events() if e["type"] == "tool/result"]
+            self.assertTrue(any("CAMPAIGN GATE" in r["data"]["content"] for r in results))
+            self.assertTrue(any(e["type"] == "campaign/state" for e in session.events()))
 
     def test_unknown_tool(self):
         with tempfile.TemporaryDirectory() as tmp:

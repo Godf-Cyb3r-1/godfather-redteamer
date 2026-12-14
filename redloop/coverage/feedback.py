@@ -51,6 +51,27 @@ def _path_matches(template: str, path: str) -> bool:
     return bool(re.fullmatch(pattern, path))
 
 
+def _property_status(tool: str, prop: str, payload: dict[str, Any]) -> str:
+    """Per-property status: a 404 closes an endpoint, not a data-exposure test."""
+    if tool in {"http_request", "proxy_control"}:
+        code = payload.get("status")
+        if isinstance(code, int):
+            if code >= 500:
+                return "inconclusive"
+            if prop == "http.method":
+                if code in {200, 204, 301, 302, 303, 307, 308, 400, 401, 403, 405}:
+                    return "covered"
+                if code == 404:
+                    return "na"
+            if prop in {"data.exposure", "cache.deception"}:
+                if 200 <= code < 400:
+                    return "covered"
+                if code in {401, 403}:
+                    return "inconclusive"
+                return "na"
+    return _status(tool, payload)
+
+
 def _status(tool: str, payload: dict[str, Any]) -> str:
     if tool in {"id_enumerate", "auth_compare", "auth_matrix"}:
         suspicious = (
@@ -96,9 +117,7 @@ def record_tool_result(
     if not host:
         return
     payload = _payload(result)
-    status = _status(tool, payload)
     evidence_id = payload.get("evidence_id") or getattr(result, "evidence_id", None)
-    note = f"llm action: {tool} -> {status}"
     for obligation in coverage.list(limit=10000):
         prop = str(obligation.get("property") or "")
         if prop not in properties or obligation.get("status") not in {"open", "inconclusive"}:
@@ -109,9 +128,10 @@ def record_tool_result(
         context_path = str(context.get("path") or "/")
         if prop not in HOST_ONLY and not _path_matches(path, context_path):
             continue
+        obligation_status = _property_status(tool, prop, payload)
         coverage.update(
             str(obligation["id"]),
-            status=status,
+            status=obligation_status,
             evidence=[str(evidence_id)] if evidence_id else None,
-            note=note,
+            note=f"llm action: {tool} -> {obligation_status}",
         )

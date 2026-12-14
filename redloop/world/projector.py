@@ -122,6 +122,23 @@ class GraphProjector:
         sess = entities.session_id(session.id) if session is not None else None
         if name == "http_request":
             self._http(sess, args, data, prov, ref or seq)
+        elif name == "proxy_control":
+            action = str(args.get("action") or "").lower()
+            inner = args.get("payload") if isinstance(args.get("payload"), dict) else {}
+            if action in {"send", "replay", "replay_flow"} and data.get("status") is not None:
+                self._http(sess, inner, data, prov, ref or seq)
+            else:
+                self._mcp(
+                    sess,
+                    {"server": "mitm-studio", "tool": "mitm_studio", "action": action},
+                    content,
+                    prov,
+                    ref or seq,
+                )
+        elif name in {"browser_open", "browser_action"}:
+            payload = args.get("arguments") if isinstance(args.get("arguments"), dict) else {}
+            url = str(args.get("url") or payload.get("url") or "")
+            self._browser(sess, url, content, prov, ref or seq)
         elif name == "dns_lookup":
             self._dns(data, prov)
         elif name == "port_check":
@@ -296,6 +313,31 @@ class GraphProjector:
             lnode = self._host(lhost, prov)
             self.graph.upsert_edge(endpoint, lnode, schema.REFERENCES, props={"url": link}, provenance=prov)
         self._roles(endpoint, str(data.get("body_preview") or ""), prov)
+
+    def _browser(
+        self,
+        sess: str | None,
+        url: str,
+        content: Any,
+        prov: list[str],
+        ref: Any,
+    ) -> None:
+        if not url:
+            return
+        _, _, endpoint = self._endpoint(url, "GET", {}, prov)
+        if not endpoint:
+            return
+        obs = entities.observation_id(f"browser:{ref}")
+        self.graph.upsert_node(
+            obs,
+            schema.OBSERVATION,
+            f"BROWSER {url}",
+            props={"kind": "browser", "url": url, "content_preview": str(content)[:1000]},
+            provenance=prov,
+        )
+        self.graph.upsert_edge(endpoint, obs, schema.RETURNS, provenance=prov)
+        if sess:
+            self.graph.upsert_edge(sess, obs, schema.PRODUCED, provenance=prov)
 
     def _roles(self, endpoint: str, text: str, prov: list[str]) -> None:
         try:

@@ -515,7 +515,27 @@ class RoleAndCoverageTests(unittest.TestCase):
     def test_roles_expose_new_tools(self):
         from redloop.roles import ROLE_TOOL_SETS
 
-        for role in ("recon", "analyst", "exploit", "validator"):
+        # Recon is mapping-only. It must not be able to run test/exploit probes.
+        recon_tools = ROLE_TOOL_SETS["recon"]
+        for name in (
+            "js_sourcemap",
+            "apk_analyze",
+            "passive_dns",
+            "subdomain_enum",
+            "crawl",
+            "js_analyze",
+            "browser_open",
+            "browser_action",
+            "proxy_control",
+            "tls_info",
+            "http2_probe",
+            "cloud_bucket_probe",
+        ):
+            self.assertIn(name, recon_tools, f"recon missing {name}")
+        for name in ("fsm_probe", "csrf_probe", "chain_execute", "id_enumerate", "auth_matrix", "input_probe"):
+            self.assertNotIn(name, recon_tools, f"recon must not expose test tool {name}")
+
+        for role in ("analyst", "exploit", "validator"):
             tools = ROLE_TOOL_SETS[role]
             for name in ("fsm_probe", "csrf_probe", "chain_execute", "js_sourcemap", "apk_analyze", "passive_dns"):
                 self.assertIn(name, tools, f"{role} missing {name}")

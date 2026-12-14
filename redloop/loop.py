@@ -44,6 +44,7 @@ class AgentLoop:
         cookies: Any = None,
         signals: Any = None,
         knowledge: Any = None,
+        campaign: Any = None,
     ):
         self.session = session
         self.provider = provider
@@ -64,6 +65,7 @@ class AgentLoop:
         self.cookies = cookies or CookieJar()
         self.signals = signals
         self.knowledge = knowledge
+        self.campaign = campaign
         self._planner_ran = False
         self.context = ContextCompiler(session, config, context_store) if context_store is not None or config.context_mode != "full" else None
         self.projector = None
@@ -97,9 +99,24 @@ class AgentLoop:
         self.session.append("user/message", {"content": task, "source": "user"})
         self._auto_knowledge(task, "task")
         budget = max(1, int(max_turns or self.config.max_turns))
+        campaign_note = ""
+        if self.campaign is not None:
+            try:
+                self.campaign.refresh()
+                self.session.append("campaign/state", self.campaign.status())
+                campaign_note = self.campaign.control_note()
+            except Exception as exc:  # noqa: BLE001 - campaign refresh is operational
+                self.session.append(
+                    "error", {"message": f"campaign refresh failed: {type(exc).__name__}: {exc}", "phase": "campaign"}
+                )
 
         for step in range(1, budget + 1):
             self._drain_inbox()
+            if self.campaign is not None and self.config.autonomy == "planner":
+                campaign_batch = self.campaign.next_batch(limit=self.config.planner_batch)
+                if campaign_batch:
+                    self._run_plan_batch(campaign_batch, turn, step)
+                    continue
             if self.controller is not None and self.config.autonomy == "planner":
                 batch, deferred = self.controller.next_batch()
                 if batch:
@@ -129,8 +146,9 @@ class AgentLoop:
                 messages = [{"role": "system", "content": self.system_prompt}] + bundle.messages
             else:
                 messages = [{"role": "system", "content": self.system_prompt}] + self.session.messages()
-            if plan_note:
-                messages = [messages[0], {"role": "user", "content": plan_note}] + messages[1:]
+            notes = "\n\n".join(part for part in (campaign_note, plan_note) if part)
+            if notes:
+                messages = [messages[0], {"role": "user", "content": notes}] + messages[1:]
             try:
                 response = self.provider.complete(messages, tool_schemas)
             except Exception as exc:  # noqa: BLE001 - provider failures are operational
@@ -171,11 +189,41 @@ class AgentLoop:
                         is_error=True,
                     )
                 else:
-                    allowed, reason = self.policy.require(spec, call.arguments)
-                    if not allowed:
-                        result = ToolResult(f"DENIED: {reason}", is_error=True, meta={"denied": True})
+                    campaign_allowed, campaign_reason = (True, "")
+                    if self.campaign is not None:
+                        if (
+                            call.name == "finish"
+                            and not bool((call.arguments or {}).get("force"))
+                            and not self.campaign.complete()
+                        ):
+                            status = self.campaign.status()
+                            next_text = "; ".join(
+                                str(task.get("objective") or "")
+                                for task in (status.get("next") or [])[:3]
+                            )
+                            campaign_allowed = False
+                            campaign_reason = (
+                                "finish is blocked while campaign tasks remain. "
+                                f"Phase: {status.get('phase')}. Next: {next_text or 'none'}. "
+                                "Delegate with campaign_delegate or mark blocked with campaign_update; "
+                                "use force=true with a reason for an operator override."
+                            )
+                        else:
+                            campaign_allowed, campaign_reason = self.campaign.gate_tool(
+                                call.name, call.arguments
+                            )
+                    if not campaign_allowed:
+                        result = ToolResult(
+                            f"CAMPAIGN GATE: {campaign_reason}",
+                            is_error=True,
+                            meta={"campaign_gate": True},
+                        )
                     else:
-                        result = self.registry.execute(call.name, call.arguments, self.ctx)
+                        allowed, reason = self.policy.require(spec, call.arguments)
+                        if not allowed:
+                            result = ToolResult(f"DENIED: {reason}", is_error=True, meta={"denied": True})
+                        else:
+                            result = self.registry.execute(call.name, call.arguments, self.ctx)
                 elapsed = int((time.monotonic() - started) * 1000)
                 result_event = self.session.append(
                     "tool/result",
@@ -189,6 +237,11 @@ class AgentLoop:
                         "evidence_id": result.evidence_id,
                     },
                 )
+                if self.campaign is not None and call.name == "record_finding" and not result.is_error:
+                    try:
+                        self.campaign.refresh()
+                    except Exception:
+                        pass
                 if self.signals is not None:
                     try:
                         observe_tool(self.signals, call.name, call.arguments, result.content, result.is_error, result.evidence_id)

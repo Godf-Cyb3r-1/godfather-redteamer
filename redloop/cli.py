@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from . import __version__
+from .campaign import CampaignOrchestrator, build_campaign_tools
 from .config import Config, load_config
 from .context.store import ContextStore
 from .cookies import CookieJar
@@ -52,6 +53,7 @@ from .tools.planning import build_planning_tools
 from .tools.proof import build_proof_tools
 from .tools.protocol import build_protocol_tools
 from .tools.reasoning import build_chain_tools
+from .tools.report import build_report_tool
 from .tools.registry import ToolRegistry
 from .tools.shell import build_shell_tool
 from .tools.sandbox import build_sandbox_tools
@@ -174,6 +176,7 @@ def _registry(config: Config, eng_dir: Path, with_mcp: bool = True) -> tuple[Too
     specs.extend(build_chain_tools())
     specs.extend(build_state_tools())
     specs.extend(build_protocol_tools())
+    specs.append(build_report_tool())
     specs.extend(build_evidence_tools(EvidenceStore(eng_dir, redact=config.redact_evidence, max_bytes=config.max_evidence_bytes)))
     specs.extend(build_finding_tools(FindingStore(eng_dir)))
     specs.append(build_subagent_tool())
@@ -317,12 +320,27 @@ def cmd_run(args: argparse.Namespace) -> int:
     if not cfg.identities and isinstance(scope.raw.get("identities"), dict):
         cfg = Config.from_dict({**cfg.raw, "identities": scope.raw["identities"]}, home=cfg.home)
 
+    continuous = bool(cfg.continuous or getattr(args, "until_coverage", False))
     if args.resume:
         session = Session.load(cfg.home, args.resume)
         if session.meta.get("scope_hash") != scope.hash:
             raise SystemExit("Scope changed since this session started; refusing to resume.")
+        stored_role = session.meta.get("role") or "lead"
+        # Top-level continuous campaigns are led by the orchestrator. Child
+        # sessions keep their specialist role.
+        role = args.role or (
+            "lead" if continuous and not session.meta.get("parent") else stored_role
+        )
         system_prompt = session.meta.get("system_prompt") or ""
-        role = args.role or session.meta.get("role") or "lead"
+        if role != stored_role:
+            system_prompt = ""
+            session.meta["role"] = role
+            try:
+                (session.dir / "session.json").write_text(
+                    json.dumps(session.meta, indent=2), encoding="utf-8"
+                )
+            except OSError:
+                pass
         task = (args.task_text or " ".join(args.task)).strip() or "Continue the engagement from where you left off."
     else:
         role = args.role or "lead"
@@ -351,6 +369,12 @@ def cmd_run(args: argparse.Namespace) -> int:
         registry.register(spec)
     registry.register(build_coverage_audit_tool(coverage, graph, cfg))
     coverage.generate_from_graph(graph, scope, cfg)
+    campaign = None
+    if role == "lead":
+        findings_store = FindingStore(eng_dir)
+        campaign = CampaignOrchestrator(eng_dir, graph, coverage, findings_store, scope, cfg)
+        for spec in build_campaign_tools(campaign):
+            registry.register(spec)
     mcp_summary = ", ".join(manager.summaries()) if manager else ""
     knowledge = None
     if manager is not None and cfg.knowledge_auto_ingest:
@@ -433,6 +457,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         scheduler=scheduler,
         signals=signals,
         knowledge=knowledge,
+        campaign=campaign,
     )
     loop.printer = printer
     try:
@@ -451,6 +476,7 @@ def cmd_run(args: argparse.Namespace) -> int:
                 ),
                 sleep_seconds=getattr(args, "cycle_sleep", None),
                 max_turns_per_cycle=getattr(args, "cycle_turns", None) or args.max_turns,
+                campaign=campaign,
                 printer=printer,
             )
             report = runner.run(task)

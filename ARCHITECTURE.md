@@ -194,8 +194,10 @@ Statuses: `open`, `running`, `covered`, `blocked`, `inconclusive`, `na`.
 
 Property generation:
 
-- `Endpoint` → `authz.object`, `authz.field`, `tenant.isolation`, `http.method`, plus `data.exposure`/`cache.deception` for reads and `state.idempotency`/`race.condition`/`business.invariant` for writes.
-- High-value paths (`admin`, `export`, `billing`, `invoice`, `invite`, `transfer`, `role`, ...) → `authz.function`.
+- `Endpoint` → `authz.object`, `http.method`, plus `data.exposure`/`cache.deception` for reads and `state.idempotency`/`race.condition`/`business.invariant` for writes.
+- `authz.field`, `authz.function`, and `tenant.isolation` are only generated when identities are configured; without them they are untestable noise.
+- Literal object-ID path variants are collapsed into one canonical endpoint family (`/profile/{id}`) before generating obligations.
+- High-value paths (`admin`, `export`, `billing`, `invoice`, `invite`, `transfer`, `role`, ...) → `authz.function` when identities exist.
 - `Parameter` → `input.injection`; body parameters also get `input.mass_assignment`.
 - `Service` on 443/8443 → `transport.tls`.
 - `Host` → `recon.coverage`.
@@ -209,6 +211,20 @@ After every tool result the loop:
 The model sees `next_obligations`/`update_obligation` tools, so the frontier is actionable without a human re-prompting it.
 
 Priority is a base value per property plus method/path/parameter weighting. Phase 2 replaces this heuristic with the VOI scorer.
+
+## 7.2.1 Campaign control plane
+
+`campaign.py` is the orchestrator the plain loop was missing.
+
+- `CampaignStore` persists tasks in `<engagement>/campaign.db` with phase, role, objective, target, acceptance criteria, status, priority, parent, evidence, and result.
+- `CampaignOrchestrator` seeds recon/surface tasks from the scope, turns surface-open coverage gaps into test tasks, creates validation tasks for findings, and creates the report task once tests and validations are final.
+- Phases are ordered `recon -> surface -> test -> validate -> report`. `phase()` returns the first phase with pending/running work. `gate(phase)` closes surface until recon is final, test until surface is final, and report until tests/validations are final.
+- `gate_tool(name, args)` blocks test/probe tools while recon/surface is open, blocks active proxy methods, and blocks target traffic in the report phase. `AgentLoop` checks this before policy.
+- `delegate(ctx, task_id)` calls `spawn_subagent` with the task objective, target, acceptance criteria, and phase contract. It records the child session, status, evidence IDs, and findings; non-info findings create validation tasks. `finish` is blocked while the campaign is incomplete unless `force=true`.
+- `control_note()` is injected into every lead prompt. In `planner` autonomy, `next_batch()` returns `campaign_delegate` actions; in `hybrid`, the note tells the lead to delegate.
+- `ContinuousRunner` uses `campaign.continuation_prompt()`, includes phase/task counts in cycle events, counts campaign task progress toward the no-progress detector, and stops `campaign_complete`.
+
+The top-level UI role defaults to `lead`; specialists (`recon`, `analyst`, `exploit`, `validator`, `reporter`) are delegated children. Recon's role tool set is mapping-only, so a recon child cannot run probes. The reporter child gets `write_report` (`tools/report.py`), which wraps `report_export.export_report`.
 
 ## 7.3 Context compiler: DAG + RAG
 
@@ -283,7 +299,7 @@ Servers may declare an `ensure` block (`url`, `command`, `timeout`). `ensure_mcp
 
 `toolchain.py` is an on-demand installer. It detects Termux/Linux/macOS/Windows, checks `shutil.which`, and returns a per-OS command plan. `tool_ensure(install=true)` executes only when `allow_install` is true (`lab`/`auto` modes). The catalog carries a small common baseline, not a full tool dump.
 
-`integrations/browser.py` selects `playwright-headless`, `playwright-headed`, `chrome-devtools-headless`, or `chrome-devtools-headed` from MCP config and calls the appropriate navigate/snapshot tool. `proxy_control` wraps the MITM Studio action API: `send`/`replay`/`fuzz` are scope-checked, saved as evidence, and normalized into the same payload shape as `http_request` so coverage feedback works. `proxy_control` auto-starts the Studio proxy and can `ensure` the backend. `api_discover` is removed from the model's registry; the planner uses `proxy_control` for `http.read`/`http.method` when MITM Studio is configured.
+`integrations/browser.py` selects `playwright-headless`, `playwright-headed`, `chrome-devtools-headless`, or `chrome-devtools-headed` from MCP config and calls the appropriate navigate/snapshot tool. `proxy_control` wraps the MITM Studio action API: `send`/`replay`/`fuzz` are scope-checked, saved as evidence, and normalized into the same payload shape as `http_request` so coverage feedback works. `proxy_control` auto-starts the Studio proxy and can `ensure` the backend. Its normalized HTTP results and `browser_open`/`browser_action` results are projected into the graph (endpoint/observation), so MCP traffic grows the surface model instead of only updating existing obligations. `api_discover` is removed from the model's registry; the planner uses `proxy_control` for `http.read`/`http.method` when MITM Studio is configured.
 
 `exec/sandbox.py` detects bubblewrap, firejail, or Docker and wraps argv. `sandboxed_shell` fails closed when no backend exists. Network access is retained; filesystem effects are confined.
 
@@ -346,6 +362,8 @@ Every network call goes through `http_request`, so scope, redirects, rate limits
 ## 7.15 Continuous coverage driver
 
 `exec/continuous.py` is the outer driver used by `--until-coverage`. It calls `AgentLoop.run` repeatedly, regenerates obligations from the graph after each cycle, and compares the frontier. It stops on coverage closure, blocked-only frontiers, no generated obligations, two cycles without progress, scope expiry, the wall-clock cap, the cycle cap, or a provider error.
+
+When a lead campaign is active, the driver uses `campaign.continuation_prompt()` for cycles after the first, includes `phase`/`tasks_done`/`tasks_open` in cycle events, counts campaign task/phase progress toward the no-progress detector, and defers coverage-only stop checks until the campaign is complete. `campaign_complete` is the primary stop when the report task is final; coverage gaps and blockers are included in the final report.
 
 "Full coverage" means no open or inconclusive obligations. Blocked and not-applicable obligations are reported rather than silently counted as covered. The driver does not bypass scope, approvals, rate limits, or the per-cycle step budget; it is a bounded autonomous loop, not an unbounded daemon.
 

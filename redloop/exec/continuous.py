@@ -24,6 +24,9 @@ class ContinuousCycle:
     total_after: int
     result: str
     elapsed_seconds: float
+    phase: str = ""
+    tasks_done: int = 0
+    tasks_open: int = 0
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -35,6 +38,9 @@ class ContinuousCycle:
             "total_after": self.total_after,
             "result": self.result[:2000],
             "elapsed_seconds": round(self.elapsed_seconds, 3),
+            "phase": self.phase,
+            "tasks_done": self.tasks_done,
+            "tasks_open": self.tasks_open,
         }
 
 
@@ -45,11 +51,14 @@ class ContinuousReport:
     elapsed_seconds: float = 0.0
     final: dict[str, Any] = field(default_factory=dict)
     notes: list[str] = field(default_factory=list)
+    campaign: dict[str, Any] = field(default_factory=dict)
 
     def summary(self) -> str:
         final = self.final or {}
+        campaign = self.campaign or {}
+        phase = f" phase={campaign.get('phase')}" if campaign.get("phase") else ""
         return (
-            f"continuous: stop={self.stop_reason} cycles={len(self.cycles)} "
+            f"continuous: stop={self.stop_reason} cycles={len(self.cycles)}{phase} "
             f"coverage={final.get('coverage_ratio', 0):.1%} "
             f"closed={final.get('covered', 0)}/{final.get('total', 0)} "
             f"gaps={final.get('gaps', 0)} blocked={final.get('blocked', 0)} "
@@ -72,6 +81,7 @@ class ContinuousReport:
             "cycles": [cycle.as_dict() for cycle in self.cycles],
             "elapsed_seconds": round(self.elapsed_seconds, 3),
             "final": final,
+            "campaign": self.campaign,
             "notes": self.notes,
             "summary": self.summary(),
         }
@@ -91,12 +101,14 @@ class ContinuousRunner:
         sleep_seconds: float | None = None,
         max_turns_per_cycle: int | None = None,
         printer: Any = None,
+        campaign: Any = None,
     ):
         self.loop = loop
         self.coverage = coverage
         self.graph = graph
         self.scope = scope
         self.config = config
+        self.campaign = campaign
         self.max_cycles = max(1, int(max_cycles or getattr(config, "continuous_max_cycles", 25)))
         minutes = float(getattr(config, "continuous_max_wall_minutes", 120))
         self.max_wall_seconds = float(
@@ -135,6 +147,18 @@ class ContinuousRunner:
             "gap_items": gaps,
         }
 
+    def _campaign_state(self) -> tuple[str, int, int]:
+        if self.campaign is None:
+            return "", 0, 0
+        try:
+            status = self.campaign.status()
+        except Exception:  # noqa: BLE001
+            return "", 0, 0
+        counts = status.get("counts", {}).get("by_status", {}) or {}
+        done = int(counts.get("done", 0)) + int(counts.get("blocked", 0)) + int(counts.get("skipped", 0))
+        open_ = int(counts.get("pending", 0)) + int(counts.get("running", 0))
+        return str(status.get("phase") or ""), done, open_
+
     def _continuation_prompt(self, state: dict[str, Any]) -> str:
         return (
             "Continue the autonomous engagement from the coverage frontier. "
@@ -155,13 +179,27 @@ class ContinuousRunner:
         report = ContinuousReport()
         self._refresh()
         state = self._state()
-        if state["total"] > 0 and state["gaps"] == 0 and state["blocked"] == 0:
+        if self.campaign is not None:
+            try:
+                self.campaign.refresh()
+            except Exception:  # noqa: BLE001 - campaign refresh is best-effort
+                pass
+            state = self._state()
+            report.campaign = self.campaign.status()
+            if self.campaign.complete():
+                report.final = state
+                report.stop_reason = "campaign_complete"
+                report.notes.append("Campaign phases and report are complete.")
+                report.elapsed_seconds = time.monotonic() - started
+                self._event("continuous/end", report)
+                return report
+        if self.campaign is None and state["total"] > 0 and state["gaps"] == 0 and state["blocked"] == 0:
             report.final = state
             report.stop_reason = "coverage_complete"
             report.elapsed_seconds = time.monotonic() - started
             self._event("continuous/end", report)
             return report
-        if state["gaps"] == 0 and state["blocked"] > 0:
+        if self.campaign is None and state["gaps"] == 0 and state["blocked"] > 0:
             report.final = state
             report.stop_reason = "blocked_remaining"
             report.notes.append("Only blocked obligations remain; human resolution is required.")
@@ -180,12 +218,28 @@ class ContinuousRunner:
                 report.notes.append("The authorization scope expired; stopping is mandatory.")
                 break
 
+            if self.campaign is not None:
+                try:
+                    self.campaign.refresh()
+                except Exception:  # noqa: BLE001
+                    pass
+                if self.campaign.complete():
+                    report.stop_reason = "campaign_complete"
+                    report.notes.append("Campaign phases and report are complete.")
+                    break
             before = self._state()
-            prompt = task if index == 1 else self._continuation_prompt(before)
+            before_campaign = self._campaign_state()
+            if index == 1:
+                prompt = task
+            elif self.campaign is not None:
+                prompt = self.campaign.continuation_prompt()
+            else:
+                prompt = self._continuation_prompt(before)
             cycle_started = time.monotonic()
             result = self.loop.run(prompt, max_turns=self.max_turns_per_cycle)
             self._refresh()
             after = self._state()
+            phase, tasks_done, tasks_open = self._campaign_state()
             cycle = ContinuousCycle(
                 index=index,
                 gaps_before=before["gaps"],
@@ -195,33 +249,47 @@ class ContinuousRunner:
                 total_after=after["total"],
                 result=str(result),
                 elapsed_seconds=time.monotonic() - cycle_started,
+                phase=phase,
+                tasks_done=tasks_done,
+                tasks_open=tasks_open,
             )
             report.cycles.append(cycle)
             self._event("continuous/cycle", cycle)
             self.printer(
-                f"[continuous] cycle {index}: gaps {cycle.gaps_before}->{cycle.gaps_after}, "
+                f"[continuous] cycle {index}: phase {cycle.phase or '-'} "
+                f"gaps {cycle.gaps_before}->{cycle.gaps_after}, "
                 f"closed {cycle.covered_before}->{cycle.covered_after}/{cycle.total_after}"
             )
+            if self.campaign is not None and self.campaign.complete():
+                report.stop_reason = "campaign_complete"
+                report.notes.append("Campaign phases and report are complete.")
+                break
 
             if "Provider error:" in str(result):
                 report.stop_reason = "provider_error"
                 break
-            if after["total"] == 0:
+            if self.campaign is None and after["total"] == 0:
                 report.stop_reason = "no_obligations"
                 report.notes.append(
                     "No coverage obligations were generated; seed the graph with recon or an in-scope URL first."
                 )
                 break
-            if after["gaps"] == 0:
+            if self.campaign is None and after["gaps"] == 0:
                 report.stop_reason = "coverage_complete" if after["blocked"] == 0 else "blocked_remaining"
                 if after["blocked"]:
                     report.notes.append("Coverage frontier closed except blocked obligations.")
                 break
 
+            after_campaign = self._campaign_state()
+            campaign_progressed = (
+                after_campaign[1] > before_campaign[1]
+                or after_campaign[0] != before_campaign[0]
+            )
             progressed = (
                 after["covered"] > before["covered"]
                 or after["gaps"] < before["gaps"]
                 or after["total"] > before["total"]
+                or campaign_progressed
             )
             if progressed:
                 no_progress = 0
@@ -240,6 +308,11 @@ class ContinuousRunner:
             report.stop_reason = "max_cycles"
 
         report.final = self._state()
+        if self.campaign is not None:
+            try:
+                report.campaign = self.campaign.status()
+            except Exception:  # noqa: BLE001
+                pass
         report.elapsed_seconds = time.monotonic() - started
         self._event("continuous/end", report)
         return report

@@ -403,6 +403,8 @@ The graph is not the deliverable; **coverage is**. For every observed endpoint, 
 
 Obligations are persisted in `coverage.db`, deduplicated by a stable fingerprint, and ranked by priority. They are generated automatically after tool results and injected into the next model step as a coverage update.
 
+Identity-dependent obligations (`authz.field`, `authz.function`, `tenant.isolation`) are only generated when identities are configured; without identities they are untestable noise. Literal object-ID paths are collapsed into one endpoint family (`/profile/{id}`) so guessed URLs do not multiply the frontier. A `404`/`400` GET no longer counts as `data.exposure` or `cache.deception` coverage; it closes that endpoint family as `na`. `405` does count as `http.method` coverage.
+
 ```bash
 python3 -m redloop coverage generate --scope scopes/example.scope.json
 python3 -m redloop coverage summary --scope scopes/example.scope.json
@@ -461,6 +463,36 @@ python3 -m redloop context show --scope <file> --id <bundle-id>
 ```
 
 ---
+
+## Campaign orchestration
+
+The top-level role is **`lead`**. The lead owns a persisted campaign plan; specialists are children, not the top-level agent. The order is fixed:
+
+```text
+recon -> surface -> test -> validate -> report
+```
+
+- **recon**: passive DNS/subdomains, host resolution, root crawl, TLS/ports.
+- **surface**: headless browser/network capture, API/OpenAPI/JS discovery, endpoint/parameter inventory.
+- **test**: hypothesis-driven probes and exploitation with evidence.
+- **validate**: independent reproduction of every non-info finding.
+- **report**: write from validated findings and documented blockers only.
+
+The campaign is stored in `<engagement>/campaign.db`. The lead uses:
+
+```bash
+campaign_status
+campaign_next {"limit": 5}
+campaign_delegate {"task_id": "...", "max_turns": 16}
+campaign_update {"task_id": "...", "status": "done|blocked|skipped|pending", "result": "...", "evidence": ["ev_..."]}
+campaign_plan
+```
+
+A phase gate blocks test/probe tools during recon/surface. `finish` is blocked while campaign tasks remain unless called with `force=true` and a reason. Each delegated task includes an objective, target, acceptance criteria, and a required WHAT/HOW/WHY/EVIDENCE/GAPS return. The lead can mark a task blocked with the exact missing capability and continue.
+
+The reporter task calls `write_report` (`md`, `html`, or `latex`) and writes to `<engagement>/reports/` by default. Continuous mode stops on `campaign_complete` when all phases and the report are done, or on the usual wall-clock/cycle/no-progress limits.
+
+The planner still ranks coverage obligations for the test phase, but coverage is now an **audit layer**, not the campaign driver. Untestable identity obligations are not generated without configured identities, and object-ID path variants are collapsed into one endpoint family.
 
 ## Autonomous planner (Phase 3)
 
@@ -566,13 +598,14 @@ python3 -m redloop run \
 
 After each cycle it regenerates obligations from the graph, compares the frontier, and starts another turn while actionable open/inconclusive obligations remain. It is intentionally **not** an unbounded daemon. It stops on:
 
-- `coverage_complete` — no actionable gaps left
-- `blocked_remaining` — only blocked obligations remain; human input needed
-- `no_obligations` — nothing was generated to test; seed the graph first
-- `no_progress` — two cycles without closing a gap
+- `campaign_complete` — all campaign phases, validations, and the report are done
+- `coverage_complete` — no actionable gaps left (non-campaign runs)
+- `blocked_remaining` — only blocked obligations remain; human input needed (non-campaign runs)
+- `no_obligations` — nothing was generated to test; seed the graph first (non-campaign runs)
+- `no_progress` — two cycles without closing a gap or advancing a campaign task
 - `scope_expired`, `max_wall_time`, `max_cycles`, `provider_error`
 
-The report is written as `continuous/cycle` and `continuous/end` session events. Use `--cycle-sleep` to be gentle on the target.
+In a lead campaign, each cycle prompts with `campaign.continuation_prompt()` (phase, gate, next tasks), and cycle events include `phase`, `tasks_done`, and `tasks_open`. Coverage stop checks are deferred to the campaign so a closed coverage frontier cannot end the run before recon/surface/validation/report tasks are done. The report is written as `continuous/cycle`, `campaign/state`, and `continuous/end` session events. Use `--cycle-sleep` to be gentle on the target.
 
 ### State machines and auth flows
 
@@ -776,13 +809,13 @@ Resuming refuses if the scope hash changed.
 
 | Role | Focus | Tool posture |
 |---|---|---|
-| `recon` | DNS, TLS, ports, read-only HTTP | No shell, no writes |
-| `analyst` | Hypothesis testing, evidence, findings | HTTP + findings |
-| `exploit` | Authorized active proof | HTTP + shell (approval) + findings |
+| `recon` | DNS, TLS, ports, browser/API surface | Mapping only; no probe/exploit tools |
+| `analyst` | Hypothesis testing, evidence, findings | HTTP + probes + findings |
+| `exploit` | Authorized active proof | HTTP + probes + shell (approval) + findings |
 | `validator` | Independent reproduction | HTTP + read/update findings |
-| `reporter` | Synthesize the report | Findings read-only |
+| `reporter` | Synthesize the report | Findings + `write_report` |
 
-Child sessions share the scope and engagement store. A child never prompts the parent's terminal: if the parent is interactive, child `ask` decisions are denied. Use `--yes` in a lab if you want autonomous children.
+The lead should delegate campaign tasks with `campaign_delegate`, not ad-hoc `spawn_subagent`. Child sessions share the scope and engagement store, so their graph/coverage updates flow back to the campaign. A child never prompts the parent's terminal: if the parent is interactive, child `ask` decisions are denied. Use `--yes` in a lab if you want autonomous children.
 
 Depth is limited by `max_subagent_depth` (default 1).
 
