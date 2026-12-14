@@ -273,16 +273,23 @@ class WebUITests(unittest.TestCase):
                     self.assertIn("Findings", ask_data["answer"])
                     self.assertTrue((session.dir / "chat.jsonl").exists())
 
-                    run_question = urllib.request.Request(
-                        f"http://127.0.0.1:{port}/api/run",
-                        data=json.dumps({"task": "how many findings?", "session_id": session.id}).encode("utf-8"),
-                        headers={"Content-Type": "application/json"},
-                        method="POST",
-                    )
-                    with urllib.request.urlopen(run_question, timeout=10) as response:
-                        run_data = json.loads(response.read().decode("utf-8"))
-                    self.assertEqual(run_data["action"], "answer")
-                    self.assertIn("Findings", run_data["answer"])
+                    with patch.object(
+                        RunManager,
+                        "start",
+                        return_value={"run_id": "fake", "pid": 1, "run_dir": str(home), "scope": {}},
+                    ) as start_mock:
+                        for task_text in ("how many findings?", "hi", "start testing"):
+                            run_question = urllib.request.Request(
+                                f"http://127.0.0.1:{port}/api/run",
+                                data=json.dumps({"task": task_text, "session_id": session.id}).encode("utf-8"),
+                                headers={"Content-Type": "application/json"},
+                                method="POST",
+                            )
+                            with urllib.request.urlopen(run_question, timeout=10) as response:
+                                run_data = json.loads(response.read().decode("utf-8"))
+                            self.assertEqual(run_data["run_id"], "fake")
+                            self.assertNotIn("action", run_data)
+                        self.assertEqual(start_mock.call_count, 3)
 
                 def fake_stream_answer(self, text, session, on_delta=None):
                     if on_delta:
@@ -355,10 +362,18 @@ class UiRenderingTests(unittest.TestCase):
         from redloop.ui_assets import UI_HTML
 
         self.assertIn("function md(v, streaming)", UI_HTML)
-        self.assertIn("md(S.streamText, true)", UI_HTML)
         self.assertIn("md(text, true)", UI_HTML)
         self.assertIn("<ul>", UI_HTML)
         self.assertIn("<blockquote>", UI_HTML)
+
+    def test_ui_sends_messages_directly_to_the_run_agent(self):
+        from redloop.ui_assets import UI_HTML
+
+        self.assertIn("async function runSlashCommand", UI_HTML)
+        self.assertNotIn("function streamAsk", UI_HTML)
+        self.assertNotIn("await streamAsk(", UI_HTML)
+        self.assertIn("await runSlashCommand(task, sessionId)", UI_HTML)
+        self.assertIn("fetch('/api/run'", UI_HTML)
 
 
 if __name__ == "__main__":

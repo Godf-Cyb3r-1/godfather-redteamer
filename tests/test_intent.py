@@ -8,7 +8,8 @@ from redloop.campaign import CampaignStore
 from redloop.config import Config
 from redloop.coverage.obligations import ObligationStore
 from redloop.findings import FindingStore
-from redloop.intent import answer_state, classify, classify_intent
+from redloop.chat import answer_question
+from redloop.intent import answer_state
 from redloop.scope import Scope
 from redloop.session import Session
 from redloop.webui import RunManager
@@ -37,44 +38,13 @@ def make_session(home: Path) -> Session:
 
 
 class IntentTests(unittest.TestCase):
-    def test_classify_intent(self):
-        for text in (
-            "Any findings?",
-            "how many findings",
-            "I am asking how many findings",
-            "What did you find?",
-            "show me the findings",
-            "status",
-            "coverage",
-            "how many endpoints did recon find?",
-            "summarize what has been tested",
-            "explain the current coverage",
-        ):
-            self.assertEqual(classify_intent(text), "question", text)
-        for text in (
-            "continue",
-            "run recon on example.com",
-            "test the login page",
-            "find the login page",
-            "validate the finding",
-            "Call browser_open on https://ginandjuice.shop/ and report the title",
-            "Open https://ginandjuice.shop/ with browser_open",
-            "Use proxy_control to send a GET request",
-            "Fetch the robots.txt file",
-        ):
-            self.assertEqual(classify_intent(text), "run", text)
-        self.assertEqual(classify_intent("/btw check the admin panel"), "btw")
-        self.assertEqual(classify_intent("/learn normalize hosts before probing"), "learn")
-        self.assertEqual(classify_intent(""), "empty")
-        self.assertEqual(classify_intent("hi"), "greeting")
-        self.assertEqual(classify_intent("hello there"), "greeting")
-        self.assertEqual(classify_intent("stop"), "stop")
-        self.assertEqual(classify_intent("pause"), "stop")
-        self.assertEqual(classify_intent("can you stop?"), "stop")
-        self.assertEqual(classify_intent("why did you stop?"), "question")
-        self.assertEqual(classify_intent("help"), "help")
-        self.assertEqual(classify_intent("is the login page vulnerable?"), "question")
-        self.assertEqual(classify_intent("write the report"), "run")
+    def test_no_intent_classifier_or_canned_answers(self):
+        from redloop import intent
+
+        self.assertFalse(hasattr(intent, "classify"))
+        self.assertFalse(hasattr(intent, "classify_intent"))
+        self.assertFalse(hasattr(intent, "RUN_VERBS"))
+        self.assertFalse(hasattr(intent, "GREETINGS"))
 
     def test_topics_and_engagement_dossier(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -91,17 +61,6 @@ class IntentTests(unittest.TestCase):
             CampaignStore(engagement).add(
                 "recon", "recon", "Crawl the root", "https://example.com/", "Page inventory", 8
             )
-            self.assertEqual(classify("how many findings").topic, "findings")
-            self.assertEqual(classify("show coverage").topic, "coverage")
-            self.assertEqual(classify("what next").topic, "campaign")
-            self.assertEqual(classify("how many endpoints").topic, "surface")
-            self.assertEqual(classify("show report").topic, "report")
-            self.assertEqual(classify("why did you stop?").topic, "run")
-            self.assertEqual(classify("what are you doing?").topic, "activity")
-            self.assertEqual(classify("what did you test?").topic, "activity")
-            self.assertEqual(classify("is the login page vulnerable?").topic, "general")
-            combined = classify("show coverage and findings")
-            self.assertEqual(set(combined.topics), {"findings", "coverage"})
             dossier = answer_state(home, session.id)
             for marker in (
                 "# Engagement dossier",
@@ -216,9 +175,11 @@ class IntentTests(unittest.TestCase):
             self.assertEqual(btw["intent"], "btw")
             self.assertIn("saved for the next run", btw["answer"])
 
-            run = manager.ask("continue", session.id)
-            self.assertFalse(run["handled"])
-            self.assertEqual(run["intent"], "run")
+            with patch.object(RunManager, "_agent_answer", return_value="agent reply"):
+                run = manager.ask("continue", session.id)
+            self.assertTrue(run["handled"])
+            self.assertEqual(run["intent"], "agent")
+            self.assertEqual(run["answer"], "agent reply")
 
     def test_learn_command_records_lesson(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -238,33 +199,60 @@ class IntentTests(unittest.TestCase):
                 any("Normalize discovered hosts before probing" in text for text in texts)
             )
 
-    def test_ask_greeting_stop_report_and_general_fallback(self):
+    def test_ask_routes_every_message_to_agent_except_slash_commands(self):
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)
             session = make_session(home)
             manager = RunManager(home, Config.from_dict({"workspace": tmp}, home=home))
 
-            greeting = manager.ask("hi", session.id)
-            self.assertTrue(greeting["handled"])
-            self.assertEqual(greeting["intent"], "greeting")
+            with patch.object(RunManager, "_agent_answer", return_value="model answer") as agent:
+                for text in (
+                    "hi",
+                    "start testing",
+                    "stop",
+                    "help",
+                    "show report",
+                    "is the login page vulnerable?",
+                    "run recon on example.com",
+                ):
+                    result = manager.ask(text, session.id)
+                    self.assertTrue(result["handled"], text)
+                    self.assertEqual(result["intent"], "agent", text)
+                    self.assertEqual(result["answer"], "model answer", text)
+                self.assertEqual(agent.call_count, 7)
 
-            stop = manager.ask("stop", session.id)
+            stop = manager.ask("/stop", session.id)
             self.assertTrue(stop["handled"])
             self.assertEqual(stop["intent"], "stop")
             self.assertIn("No active run", stop["answer"])
 
-            with patch.object(
-                RunManager, "_agent_answer", return_value="**Report:** none written yet."
-            ):
-                report = manager.ask("show report", session.id)
-            self.assertTrue(report["handled"])
-            self.assertEqual(report["topic"], "report")
-            self.assertIn("**Report:**", report["answer"])
+    def test_answer_question_without_session_uses_model_not_canned_text(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            config = Config.from_dict({"workspace": tmp}, home=home)
+            captured = {}
 
-            with patch.object(RunManager, "_agent_answer", return_value="agent answer"):
-                general = manager.ask("is the login page vulnerable?", session.id)
-            self.assertTrue(general["handled"])
-            self.assertEqual(general["answer"], "agent answer")
+            class FakeResponse:
+                content = "Hello! I am ready to help."
+
+            class FakeProvider:
+                def __init__(self, **kwargs):
+                    captured["kwargs"] = kwargs
+
+                def stream(self, messages, tools, on_delta=None):
+                    captured["system"] = messages[0]["content"]
+                    captured["user"] = messages[1]["content"]
+                    if on_delta:
+                        on_delta("Hello! ")
+                        on_delta("I am ready to help.")
+                    return FakeResponse()
+
+            with patch("redloop.chat.OpenAICompatProvider", FakeProvider):
+                answer = answer_question(home, None, "hi", config)
+            self.assertEqual(answer, "Hello! I am ready to help.")
+            self.assertEqual(captured["user"], "hi")
+            self.assertIn("(none selected)", captured["system"])
+            self.assertNotIn("No engagement session yet", answer)
 
 
 if __name__ == "__main__":

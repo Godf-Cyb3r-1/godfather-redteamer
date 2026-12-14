@@ -1,18 +1,14 @@
-"""Classify chat intent and build the engagement dossier.
+"""Build the engagement dossier passed to the agent.
 
-The classifier decides whether a message is a question, a control command, a
-side note, a greeting, or a new campaign objective. It does not contain canned
-answers. Questions are passed to the read-only chat agent together with the
-dossier built here: findings, coverage, obligations, assets, campaign tasks,
-report paths, recent tool calls, evidence, and recent agent messages. The agent
-answers from that context; objectives go back to the normal run/campaign path.
+All user messages go to the model with this dossier. There is no intent
+classifier and no canned reply layer: findings, coverage, obligations, assets,
+campaign tasks, report paths, recent tool calls, evidence, recent messages, and
+lessons are context for the agent, which decides how to answer.
 """
 
 from __future__ import annotations
 
-import re
 from collections import Counter, defaultdict
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -25,195 +21,6 @@ from .session import Session
 from .targets import looks_like_mx, normalize_host
 from .world import schema
 from .world.graph import GraphStore
-
-
-@dataclass(frozen=True)
-class Intent:
-    kind: str  # btw | learn | question | stop | greeting | help | run | objective | empty
-    topic: str = "general"
-    topics: tuple[str, ...] = ()
-    reason: str = ""
-
-
-TOPIC_PATTERNS: tuple[tuple[str, str], ...] = (
-    ("findings", r"\b(findings?|results?|issues?|bugs?|vulns?|vulnerabilities?)\b"),
-    ("coverage", r"\b(coverage|obligations?|gaps?|covered|closed|na)\b"),
-    ("campaign", r"\b(campaign|phase|tasks?|next|orchestrat\w*|plan)\b"),
-    ("surface", r"\b(surface|hosts?|subdomains?|endpoints?|parameters?|assets?|urls?|targets?|recon)\b"),
-    ("report", r"\b(report|writeup|write-up)\b"),
-    ("activity", r"\b(activity|doing|working|progress|tool calls?|tools?|last tool|busy|tested|tests?)\b"),
-    ("run", r"\b(runs?|stopped|stop|why stop|last run|elapsed|cycles?)\b"),
-    ("status", r"\b(status|summary|overview|state|health)\b"),
-)
-
-QUESTION_STARTS = (
-    "any",
-    "what",
-    "which",
-    "how many",
-    "how much",
-    "how",
-    "why",
-    "when",
-    "who",
-    "show",
-    "list",
-    "status",
-    "summary",
-    "progress",
-    "coverage",
-    "report",
-    "phase",
-    "tasks",
-    "where",
-    "did you",
-    "have you",
-    "is there",
-    "are there",
-    "is it",
-    "are they",
-    "can you",
-    "could you",
-    "would you",
-    "tell me",
-    "summarize",
-    "summarise",
-    "explain",
-    "describe",
-    "compare",
-    "review",
-    "analyze",
-    "analyse",
-)
-
-RUN_VERBS = (
-    "run",
-    "start",
-    "scan",
-    "continue",
-    "resume",
-    "go",
-    "proceed",
-    "test",
-    "exploit",
-    "validate",
-    "recon",
-    "map",
-    "crawl",
-    "enumerate",
-    "hunt",
-    "investigate",
-    "find",
-    "search",
-    "probe",
-    "fuzz",
-    "check",
-    "call",
-    "open",
-    "use",
-    "visit",
-    "browse",
-    "fetch",
-    "navigate",
-    "launch",
-    "execute",
-    "perform",
-    "capture",
-    "keep going",
-    "write",
-    "generate",
-    "create",
-    "produce",
-    "compile",
-    "export",
-)
-
-STOP_WORDS = ("stop", "pause", "halt", "cancel", "abort", "kill", "quit")
-GREETINGS = (
-    "hi",
-    "hello",
-    "hey",
-    "yo",
-    "thanks",
-    "thank you",
-    "good morning",
-    "good afternoon",
-    "good evening",
-    "ok",
-    "okay",
-    "cool",
-)
-HELP_WORDS = ("help", "commands", "what can you do", "how do i use", "usage")
-
-
-def detect_topics(text: str) -> list[str]:
-    lowered = str(text or "").lower()
-    return [topic for topic, pattern in TOPIC_PATTERNS if re.search(pattern, lowered)]
-
-
-def detect_topic(text: str) -> str:
-    topics = detect_topics(text)
-    return topics[0] if topics else "general"
-
-
-def classify(text: str) -> Intent:
-    raw = str(text or "").strip()
-    if not raw:
-        return Intent("empty")
-    lowered = raw.lower()
-    if lowered.startswith("/btw"):
-        return Intent("btw", reason="explicit side note")
-    if lowered.startswith("/learn"):
-        return Intent("learn", reason="operator lesson")
-    normalized = lowered.strip(" \t\r\n?!.")
-    if not normalized:
-        return Intent("empty")
-    if normalized in STOP_WORDS or any(normalized.startswith(word + " ") for word in STOP_WORDS):
-        return Intent("stop", reason="control command")
-    if re.match(r"^(can|could|would) you (please )?(stop|pause|halt|cancel|abort|quit)\b", normalized):
-        return Intent("stop", reason="polite stop request")
-    if normalized in GREETINGS or any(
-        normalized.startswith(greeting + " ")
-        for greeting in ("hi", "hello", "hey", "thanks", "thank you", "good")
-    ):
-        return Intent("greeting", reason="small talk")
-    if normalized in HELP_WORDS or normalized.startswith("what can you do"):
-        return Intent("help", reason="capability question")
-    if normalized in {"findings", "results", "status", "progress", "summary", "coverage", "report", "tasks", "next", "campaign", "surface", "activity"}:
-        return Intent("question", topic=detect_topic(normalized), reason="single status noun")
-
-    topics = detect_topics(normalized)
-    if (
-        re.search(r"\b(test|tested|tests|request|requested|hit|visited|scanned)\b", normalized)
-        and re.search(r"\b[a-z0-9.-]+\.(?:com|net|org|io|dev|app|co|ai|gov|edu)\b", normalized)
-    ):
-        if "surface" not in topics:
-            topics.insert(0, "surface")
-    topic = topics[0] if topics else "general"
-    starts_question = any(
-        normalized.startswith(start + " ") or normalized == start for start in QUESTION_STARTS
-    )
-    starts_run = any(
-        normalized.startswith(verb + " ") or normalized == verb for verb in RUN_VERBS
-    )
-    question_mark = "?" in raw
-
-    if topic != "general":
-        # "test the findings page" is a run, not a status question.
-        if starts_run and not starts_question:
-            return Intent("run", topic=topic, topics=tuple(topics), reason=f"imperative with {topic} noun")
-        return Intent("question", topic=topic, topics=tuple(topics), reason=f"status topic {topic}")
-
-    if starts_question or question_mark:
-        return Intent("question", topic="general", reason="interrogative")
-    if starts_run:
-        return Intent("run", topic="general", reason="imperative")
-    return Intent("objective", topic="general", reason="new objective")
-
-
-def classify_intent(text: str) -> str:
-    """Compatibility wrapper used by the CLI."""
-    return classify(text).kind
 
 
 def load_session(home: str | Path, session_id: str | None = None) -> Session | None:
@@ -619,10 +426,15 @@ def state_context(
     """
     session = load_session(home, session_id)
     if session is None:
-        return (
-            "No engagement session yet. Add a target and start a run; after that the chat agent "
-            "can inspect findings, coverage, campaign tasks, assets, evidence, and logs."
-        )
+        lines = [
+            "# Engagement dossier",
+            "Session: (none selected)",
+            "No engagement session is attached. Answer the user's message directly as the RedLoop "
+            "agent. Do not invent findings, coverage, campaign tasks, assets, or evidence. If the "
+            "user wants work performed, explain what is needed to start or continue a scan.",
+        ]
+        lines.extend(_lessons_block(Path(home)))
+        return "\n".join(lines)
     engagement_dir = Path(session.engagement_dir)
     lines = [
         "# Engagement dossier",

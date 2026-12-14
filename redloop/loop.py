@@ -128,10 +128,13 @@ class AgentLoop:
                 "Then execute it."
             )
         return (
-            "[WORKFLOW CONTROL] Before any delegation or active/test tool:\n"
+            "[WORKFLOW CONTROL] If this message needs scanning or tool work, before any "
+            "delegation or active/test tool:\n"
             "1. Call skills_plan(task=...) or skill(id=...) and review the skill output.\n"
             "2. Call workflow_plan(objective=..., skills=[...], steps=[...], obligations=[...]).\n"
-            "3. Execute the plan. State-only tools are allowed before the plan."
+            "3. Execute the plan. State-only tools are allowed before the plan.\n"
+            "If the message is conversational (greeting, question, feedback), answer directly "
+            "without calling tools or forcing the workflow."
         )
 
     def run(self, task: str, max_turns: int | None = None) -> str:

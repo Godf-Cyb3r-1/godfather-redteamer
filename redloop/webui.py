@@ -27,7 +27,6 @@ from .config import Config, load_config
 from .coverage.obligations import ObligationStore
 from .findings import FindingStore
 from .chat import answer_question
-from .intent import classify
 from .lessons import LessonStore
 from .llm import OpenAICompatProvider
 from .scope import Scope
@@ -510,10 +509,30 @@ class RunManager:
         }
 
     def ask(self, text: str, session_id: str | None = None) -> dict[str, Any]:
+        """Route a message to the agent or an explicit slash command.
+
+        There is no intent classifier and no canned answer layer: the raw
+        message is passed to the model with the engagement dossier. Only
+        explicit slash commands are handled directly.
+        """
         text = str(text or "").strip()
-        intent = classify(text)
-        if intent.kind == "btw":
-            note = text[4:].strip() if text.lower().startswith("/btw") else text
+        if not text:
+            return {"handled": True, "intent": "empty", "answer": "", "session_id": ""}
+        lowered = text.lower()
+        if lowered == "/stop" or lowered.startswith("/stop "):
+            result = self.stop()
+            answer = "Stopped the active run." if result.get("stopped") else "No active run."
+            session = self._session_for(session_id)
+            self._append_chat(session, text, answer, kind="control", intent="stop")
+            return {
+                "handled": True,
+                "intent": "stop",
+                "answer": answer,
+                "session_id": session.id if session else "",
+                "stopped": bool(result.get("stopped")),
+            }
+        if lowered == "/btw" or lowered.startswith("/btw "):
+            note = text[4:].strip()
             if not note:
                 return {"handled": True, "intent": "btw", "answer": "Use /btw <note>."}
             try:
@@ -528,72 +547,20 @@ class RunManager:
             )
             self._append_chat(session, text, answer, kind="btw", intent="btw")
             return {"handled": True, "intent": "btw", "answer": answer, **queued}
-
-        if intent.kind == "learn":
+        if lowered == "/learn" or lowered.startswith("/learn "):
             return self.learn(text, session_id)
-
-        if intent.kind == "stop":
-            result = self.stop()
-            answer = "Stopped the active run." if result.get("stopped") else "No active run."
-            session = self._session_for(session_id)
-            self._append_chat(session, text, answer, kind="control", intent="stop")
-            return {
-                "handled": True,
-                "intent": "stop",
-                "answer": answer,
-                "session_id": session.id if session else "",
-                "stopped": bool(result.get("stopped")),
-            }
-
-        if intent.kind == "greeting":
-            answer = "Hello. Ask for findings, coverage, campaign status, surface, report, or activity — or give me a task."
-            session = self._session_for(session_id)
-            self._append_chat(session, text, answer, kind="greeting", intent="greeting")
-            return {
-                "handled": True,
-                "intent": "greeting",
-                "answer": answer,
-                "session_id": session.id if session else "",
-            }
-
-        if intent.kind == "help":
-            answer = (
-                "I can answer findings, coverage, campaign, surface, report, and activity questions "
-                "from engagement state; queue side notes with `/btw <note>`; stop a run with `stop`; "
-                "and start or continue a campaign with a task or `continue`."
-            )
-            session = self._session_for(session_id)
-            self._append_chat(session, text, answer, kind="help", intent="help")
-            return {
-                "handled": True,
-                "intent": "help",
-                "answer": answer,
-                "session_id": session.id if session else "",
-            }
-
-        if intent.kind != "question":
-            return {"handled": False, "intent": intent.kind, "topic": intent.topic}
-
         session = self._session_for(session_id)
         answer = self._agent_answer(text, session)
-        self._append_chat(
-            session,
-            text,
-            answer,
-            kind="answer",
-            intent="question",
-            topic=", ".join(intent.topics or (intent.topic,)),
-        )
+        self._append_chat(session, text, answer, kind="answer", intent="agent")
         return {
             "handled": True,
-            "intent": "question",
-            "topic": intent.topic,
+            "intent": "agent",
             "answer": answer,
             "session_id": session.id if session else "",
         }
 
     def _agent_answer(self, text: str, session: Session | None, on_delta: Any = None) -> str:
-        """Answer any question from the engagement dossier, read-only."""
+        """Pass the whole message to the model with the engagement dossier."""
         active = bool(session and self.active() and self.session_id == session.id)
         return answer_question(
             self.home,
@@ -605,18 +572,17 @@ class RunManager:
         )
 
     def ask_stream(self, text: str, session_id: str | None = None):
-        """Yield SSE-ready events for a chat message, streaming question deltas."""
+        """Yield SSE-ready events for a message, streaming model deltas."""
         text = str(text or "").strip()
-        intent = classify(text)
-        if intent.kind != "question":
+        if not text:
+            yield {"type": "final", "handled": True, "intent": "empty", "answer": "", "session_id": ""}
+            return
+        lowered = text.lower()
+        if lowered == "/stop" or lowered.startswith("/stop ") or lowered == "/btw" or lowered.startswith("/btw ") or lowered == "/learn" or lowered.startswith("/learn "):
             result = self.ask(text, session_id)
             yield {"type": "final", **result}
             return
         session = self._session_for(session_id)
-        if session is None:
-            result = self.ask(text, session_id)
-            yield {"type": "final", **result}
-            return
         events: queue.Queue[dict[str, Any]] = queue.Queue()
 
         def on_delta(delta: str) -> None:
@@ -626,22 +592,15 @@ class RunManager:
         def work() -> None:
             try:
                 answer = self._agent_answer(text, session, on_delta=on_delta)
-                self._append_chat(
-                    session,
-                    text,
-                    answer,
-                    kind="answer",
-                    intent="question",
-                    topic=", ".join(intent.topics or (intent.topic,)),
-                )
+                if session is not None:
+                    self._append_chat(session, text, answer, kind="answer", intent="agent")
                 events.put(
                     {
                         "type": "final",
                         "handled": True,
-                        "intent": "question",
-                        "topic": intent.topic,
+                        "intent": "agent",
                         "answer": answer,
-                        "session_id": session.id,
+                        "session_id": session.id if session else "",
                     }
                 )
             except Exception as exc:  # noqa: BLE001 - stream errors become a final event
@@ -649,10 +608,9 @@ class RunManager:
                     {
                         "type": "final",
                         "handled": True,
-                        "intent": "question",
-                        "topic": intent.topic,
-                        "answer": f"Chat failed: {type(exc).__name__}: {exc}",
-                        "session_id": session.id,
+                        "intent": "agent",
+                        "answer": f"Agent failed: {type(exc).__name__}: {exc}",
+                        "session_id": session.id if session else "",
                         "error": True,
                     }
                 )
@@ -846,20 +804,6 @@ def make_handler(home: Path, base_config: Config):
                 payload = json.loads(self.rfile.read(length).decode("utf-8"))
                 if not isinstance(payload, dict):
                     raise ValueError("JSON object required")
-                task_text = str(payload.get("task") or "").strip()
-                task_intent = classify(task_text) if task_text else None
-                if (
-                    task_text
-                    and not bool(payload.get("force_run"))
-                    and task_intent is not None
-                    and task_intent.kind in {"question", "greeting", "help", "stop"}
-                ):
-                    answer = manager.ask(
-                        task_text,
-                        str(payload.get("resume_session") or payload.get("session_id") or ""),
-                    )
-                    self._json(200, {"action": "answer", **answer})
-                    return
                 result = manager.start(payload)
                 self._json(200, result)
             except Exception as exc:  # noqa: BLE001

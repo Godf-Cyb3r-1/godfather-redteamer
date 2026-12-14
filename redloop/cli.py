@@ -23,7 +23,6 @@ from .exec.scheduler import HealthMonitor, Scheduler
 from .orchestrator import MasterPlanner
 from .findings import FindingStore, build_finding_tools
 from .chat import answer_question
-from .intent import classify
 from .lessons import LessonStore
 from .integrations.browser import build_browser_tools
 from .integrations.knowledge import KnowledgeIngestor
@@ -328,67 +327,21 @@ def cmd_init(args: argparse.Namespace) -> int:
 def cmd_ask(args: argparse.Namespace) -> int:
     cfg = load_config(getattr(args, "config", None))
     question = " ".join(getattr(args, "question", []) or [])
-    intent = classify(question)
     session_id = getattr(args, "session", None)
-    if intent.kind == "greeting":
-        print("Hello. Ask for findings, coverage, campaign, surface, report, or activity status.")
-        return 0
-    if intent.kind == "help":
-        print(
-            "I can answer findings, coverage, campaign, surface, report, and activity questions "
-            "from engagement state. Use `redloop run --task ... --force-run` for a new task."
+    print(
+        answer_question(
+            cfg.home,
+            session_id,
+            question,
+            cfg,
+            active=False,
         )
-        return 0
-    if intent.kind == "stop":
-        print("No active run from the CLI ask command. Use the UI Stop button for a running UI process.")
-        return 0
-    if intent.kind == "question":
-        print(
-            answer_question(
-                cfg.home,
-                session_id,
-                question,
-                cfg,
-                active=False,
-            )
-        )
-        return 0
-    print('This looks like a task, not a question. Use: redloop run --task "..." --force-run')
+    )
     return 0
 
 
 def cmd_run(args: argparse.Namespace) -> int:
     cfg = _apply_overrides(load_config(args.config), args)
-    task_probe = (
-        getattr(args, "task_text", None) or " ".join(getattr(args, "task", []) or [])
-    ).strip()
-    probe_intent = classify(task_probe) if task_probe else None
-    if (
-        task_probe
-        and not getattr(args, "force_run", False)
-        and probe_intent is not None
-        and probe_intent.kind in {"question", "greeting", "help", "stop"}
-    ):
-        if probe_intent.kind == "question":
-            print(
-                answer_question(
-                    cfg.home,
-                    getattr(args, "resume", None),
-                    task_probe,
-                    cfg,
-                    active=False,
-                )
-            )
-        elif probe_intent.kind == "greeting":
-            print("Hello. Ask for findings, coverage, campaign, surface, report, or activity status.")
-        elif probe_intent.kind == "help":
-            print(
-                "I can answer findings, coverage, campaign, surface, report, and activity questions "
-                "from engagement state. Use --force-run for a new task."
-            )
-        else:
-            print("No active run.")
-        return 0
     if args.scope:
         scope = Scope.from_file(args.scope)
     elif args.resume:
@@ -1112,13 +1065,13 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument(
         "--force-run",
         action="store_true",
-        help="run even when the task looks like a findings/status question",
+        help="deprecated compatibility flag; every task is passed to the agent",
     )
     run.set_defaults(func=cmd_run)
 
-    ask = sub.add_parser("ask", help="answer a findings/status question from engagement state")
-    ask.add_argument("question", nargs="*", help="question text")
-    ask.add_argument("--session", help="session id (omit for the latest session)")
+    ask = sub.add_parser("ask", help="send a message to the read-only agent with the engagement dossier")
+    ask.add_argument("question", nargs="*", help="message text")
+    ask.add_argument("--session", help="session id (optional; omit for no session context)")
     ask.set_defaults(func=cmd_ask)
 
     scope = sub.add_parser("scope", help="inspect or check a scope")

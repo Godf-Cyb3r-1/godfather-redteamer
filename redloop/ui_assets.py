@@ -252,7 +252,7 @@ UI_HTML = r"""<!doctype html>
       <div class="composer">
         <div class="composer-inner">
           <div class="inputwrap">
-            <textarea id="task" rows="1" placeholder="Describe the objective…"></textarea>
+            <textarea id="task" rows="1" placeholder="Message or objective…"></textarea>
             <div class="composer-row">
               <span class="scope-chip" id="scopeChip">⚙ <b>No targets configured</b> — open settings</span>
               <div class="btns">
@@ -262,7 +262,7 @@ UI_HTML = r"""<!doctype html>
               </div>
             </div>
           </div>
-          <div class="hint">Enter to send · Shift+Enter for a new line · answers stream from engagement state · workflow: skills → plan → execute · /btw &lt;note&gt; queues a side note · /learn &lt;lesson&gt; teaches the agent</div>
+          <div class="hint">Enter sends the whole message to the agent · Shift+Enter for a new line · slash commands: /btw &lt;note&gt; · /learn &lt;lesson&gt; · /stop</div>
         </div>
       </div>
     </section>
@@ -295,7 +295,7 @@ const S = {
   },
   task: '', events: [], eventKey: '', active: false, runId: '', sessionId: '',
   selectedSession: '', sessions: [], sessionFilter: '', tab: 'engagement', autoScroll: true, newDraft: false,
-  localChat: [], streaming: false, streamText: '',
+  localChat: [],
   appliedScopeSession: '', appliedScopeSig: ''
 };
 const GROUPS = [
@@ -522,80 +522,32 @@ async function loadDefaults() {
   } catch (e) {}
   syncScope();
 }
-function clearStream() {
-  const el = document.getElementById('streamBubble');
-  if (el) el.remove();
-  S.streamText = '';
-}
-function appendStream(text) {
-  if (!text) return;
-  S.streamText = (S.streamText || '') + text;
-  const messages = $('messages');
-  messages.style.display = 'flex';
-  let el = document.getElementById('streamBubble');
-  if (!el) {
-    el = document.createElement('div');
-    el.id = 'streamBubble';
-    el.className = 'msg assistant';
-    el.innerHTML = '<div class="avatar">AI</div><div class="bubble"><div class="content"></div><div class="meta">streaming</div></div>';
-    messages.appendChild(el);
-  }
-  el.querySelector('.content').innerHTML = md(S.streamText, true) + '<span class="cursor">▍</span>';
-  const chat = $('chat');
-  chat.scrollTop = chat.scrollHeight;
-}
-async function streamAsk(text, sessionId, onEvent) {
-  const r = await fetch('/api/ask/stream', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({text, session_id: sessionId})});
-  if (!r.ok) { const body = await r.text(); throw new Error(body || ('HTTP ' + r.status)); }
-  if (!r.body) throw new Error('streaming unsupported');
-  const reader = r.body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = '';
-  while (true) {
-    const {value, done} = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, {stream:true});
-    let idx;
-    while ((idx = buffer.indexOf('\n\n')) >= 0) {
-      const frame = buffer.slice(0, idx);
-      buffer = buffer.slice(idx + 2);
-      for (const line of frame.split('\n')) {
-        if (!line.startsWith('data: ')) continue;
-        try { onEvent(JSON.parse(line.slice(6))); } catch (e) {}
-      }
-    }
-  }
+async function runSlashCommand(task, sessionId) {
+  const r = await fetch('/api/ask', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({text: task, session_id: sessionId})});
+  const d = await r.json();
+  if (!r.ok) throw new Error(d.error || ('HTTP ' + r.status));
+  $('task').value = '';
+  if (d.answer && !d.session_id) S.localChat.push({time: Date.now(), question: task, answer: d.answer});
+  toast(d.intent === 'btw' ? (d.queued ? 'BTW queued' : 'BTW not queued') : (d.intent === 'learn' ? 'Lesson recorded' : (d.intent === 'stop' ? 'Stop requested' : 'Done')));
+  await refresh();
 }
 async function start() {
   if (!$('task').value.trim() && S.selectedSession) $('task').value = 'Continue the engagement from where it left off.';
   const task = $('task').value.trim();
   if (!task) { $('task').focus(); toast('Describe the task first'); return; }
+  // Explicit slash commands are handling commands, not natural-language routing.
+  const slash = /^\/(btw|learn|stop)(\s|$)/i.test(task);
   // Changing targets/authorization/subdomain policy must not silently resume
   // an old session whose stored scope differs from the form.
-  if (scopeChanged()) {
+  if (scopeChanged() && !slash) {
     S.selectedSession = ''; S.newDraft = true;
     toast('Scope settings changed — starting a new session');
   }
   const sessionId = S.active ? (S.sessionId || S.selectedSession || '') : (S.selectedSession || '');
-  $('startBtn').disabled = true; $('startBtn').textContent = 'Checking…';
+  $('startBtn').disabled = true;
   try {
-    // Questions and /btw stream from the engagement dossier without starting a run.
-    S.streaming = true; clearStream();
-    let final = null;
-    await streamAsk(task, sessionId, ev => {
-      if (ev.type === 'delta') appendStream(ev.text || '');
-      else if (ev.type === 'final') final = ev;
-    });
-    S.streaming = false; clearStream();
-    if (!final) throw new Error('stream ended without a final event');
-    if (final.handled) {
-      $('task').value = '';
-      if (!final.session_id) S.localChat.push({time: Date.now(), question: task, answer: final.answer});
-      toast(final.intent === 'btw' ? (final.queued ? 'BTW queued' : 'BTW not queued') : (final.intent === 'learn' ? 'Lesson recorded' : (final.intent === 'stop' ? 'Stop requested' : 'Answered')));
-      await refresh();
-      return;
-    }
-    // While a run is active, a non-question message is a side note, not a new run.
+    if (slash) { await runSlashCommand(task, sessionId); return; }
+    // While a run is active, a message is queued as a side note for the agent.
     if (S.active) {
       const br = await fetch('/api/ask', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({text: '/btw ' + task, session_id: sessionId})});
       const bd = await br.json();
@@ -610,19 +562,13 @@ async function start() {
     const r = await fetch('/api/run', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(payload(task))});
     const d = await r.json();
     if (!r.ok) throw new Error(d.error || ('HTTP ' + r.status));
-    if (d.action === 'answer') {
-      $('task').value = '';
-      toast('Answered from engagement state');
-      await refresh();
-      return;
-    }
     S.runId = d.run_id; S.events = []; S.eventKey = ''; S.newDraft = false;
     $('empty').style.display = 'none';
     $('runPill').style.display = 'inline-flex'; $('runPill').textContent = 'run ' + d.run_id;
-    toast('Engagement started');
+    toast('Agent started');
     await refresh();
-  } catch (e) { S.streaming = false; clearStream(); toast('Start failed: ' + e); }
-  finally { S.streaming = false; clearStream(); $('startBtn').disabled = false; $('startBtn').textContent = (S.selectedSession && !S.newDraft) ? 'Continue session' : 'Start new scan'; }
+  } catch (e) { toast('Start failed: ' + e); }
+  finally { $('startBtn').disabled = false; $('startBtn').textContent = (S.selectedSession && !S.newDraft) ? 'Continue session' : 'Start new scan'; }
 }
 async function stop() {
   try { await fetch('/api/stop', {method:'POST'}); toast('Stop requested'); await refresh(); }
@@ -751,7 +697,6 @@ function startNewScan() {
   toast('New scan draft — describe the objective, then press Start new scan');
 }
 async function refresh() {
-  if (S.streaming) return;
   try {
     const endpoint = S.selectedSession ? '/api/chat?session=' + encodeURIComponent(S.selectedSession) : '/api/chat';
     const r = await fetch(endpoint); const d = await r.json();
