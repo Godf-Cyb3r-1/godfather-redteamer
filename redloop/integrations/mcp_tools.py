@@ -50,8 +50,14 @@ def _normalize_phase(value: Any) -> str:
     return PHASE_ALIASES.get(text, "")
 
 
-def _mcp(ctx: ToolContext, server: str, tool: str, arguments: dict[str, Any]) -> ToolResult:
-    if not ctx.config.allow_mcp:
+def _mcp(
+    ctx: ToolContext | None,
+    manager: Any,
+    server: str,
+    tool: str,
+    arguments: dict[str, Any],
+) -> ToolResult:
+    if ctx is None or not ctx.config.allow_mcp:
         return ToolResult("MCP is disabled (use --allow-mcp)", is_error=True)
     if server not in (ctx.config.mcp_servers or {}):
         return ToolResult(f"MCP server {server!r} is not configured", is_error=True)
@@ -60,10 +66,27 @@ def _mcp(ctx: ToolContext, server: str, tool: str, arguments: dict[str, Any]) ->
         return ToolResult(f"MCP server {server!r} has no allowlist entry", is_error=True)
     if "*" not in allowed and tool not in allowed:
         return ToolResult(f"MCP tool {server}/{tool} is not allowlisted", is_error=True)
-    return ctx.registry.execute(
-        "mcp_call",
-        {"server": server, "tool": tool, "arguments": arguments},
-        ctx,
+    if ctx.registry is not None:
+        result = ctx.registry.execute(
+            "mcp_call",
+            {"server": server, "tool": tool, "arguments": arguments},
+            ctx,
+        )
+        if not (result.is_error and str(result.content).startswith("Unknown tool: mcp_call")):
+            return result
+    if manager is None or not hasattr(manager, "call"):
+        return ToolResult("MCP call bridge is unavailable", is_error=True)
+    from ..mcp_client import MCPError
+    from ..tools.mcp import _content_text
+
+    try:
+        raw = manager.call(server, tool, arguments)
+    except MCPError as exc:
+        return ToolResult(str(exc), is_error=True)
+    return ToolResult(
+        _content_text(raw),
+        is_error=bool(raw.get("isError")),
+        meta={"server": server, "tool": tool},
     )
 
 
@@ -76,7 +99,7 @@ def build_mcp_integration_tools(manager: MCPManager | None, config: Config) -> l
         if args.get("repo"):
             payload["repo"] = str(args["repo"])
         payload["max_tokens"] = int(args.get("max_tokens") or 2500)
-        return _mcp(ctx, "graphicle", "recall_project", payload)
+        return _mcp(ctx, manager, "graphicle", "recall_project", payload)
 
     def knowledge_ingest(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
         question = str(args.get("question") or "")
@@ -85,7 +108,7 @@ def build_mcp_integration_tools(manager: MCPManager | None, config: Config) -> l
         payload = {"question": question, "max_tokens": int(args.get("max_tokens") or 2500)}
         if args.get("repo"):
             payload["repo"] = str(args["repo"])
-        result = _mcp(ctx, "graphicle", "recall_project", payload)
+        result = _mcp(ctx, manager, "graphicle", "recall_project", payload)
         if result.is_error:
             return result
         if ctx.graph is None:
@@ -109,14 +132,14 @@ def build_mcp_integration_tools(manager: MCPManager | None, config: Config) -> l
         }
         if args.get("repo"):
             payload["repo"] = str(args["repo"])
-        return _mcp(ctx, "graphicle", "shortest_path", payload)
+        return _mcp(ctx, manager, "graphicle", "shortest_path", payload)
 
     def knowledge_neighbors(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
         payload = {"label": str(args.get("label") or args.get("node_id") or "")}
         if args.get("repo"):
             payload["repo"] = str(args["repo"])
         payload["token_budget"] = int(args.get("token_budget") or 1500)
-        return _mcp(ctx, "graphicle", "get_neighbors", payload)
+        return _mcp(ctx, manager, "graphicle", "get_neighbors", payload)
 
     def skills_plan(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
         payload = {
@@ -129,16 +152,16 @@ def build_mcp_integration_tools(manager: MCPManager | None, config: Config) -> l
             payload["phase"] = phase
         if args.get("hints"):
             payload["hints"] = list(args["hints"])
-        return _mcp(ctx, "skills-picker", "plan_skills", payload)
+        return _mcp(ctx, manager, "skills-picker", "plan_skills", payload)
 
     def tools_recommend(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
         payload = {"task": str(args.get("task") or "")}
         if args.get("installed_only"):
             payload["installed_only"] = True
-        return _mcp(ctx, "tool-enforcer", "recommend_tools", payload)
+        return _mcp(ctx, manager, "tool-enforcer", "recommend_tools", payload)
 
     def tools_check(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
-        return _mcp(ctx, "tool-enforcer", "check_tools", {"names": list(args.get("names") or [])})
+        return _mcp(ctx, manager, "tool-enforcer", "check_tools", {"names": list(args.get("names") or [])})
 
     return [
         ToolSpec(

@@ -75,6 +75,33 @@ class IntegrationTests(unittest.TestCase):
             self.assertNotIn("phase", calls[-1]["arguments"])
             self.assertIn("mapped to map", specs["skills_plan"].description)
 
+    def test_skills_plan_falls_back_when_mcp_call_bridge_missing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            config = Config.from_dict(
+                {
+                    "allow_mcp": True,
+                    "mcp_servers": {"skills-picker": {"command": "x"}},
+                    "mcp_allowed": {"skills-picker": ["plan_skills"]},
+                },
+                home=home,
+            )
+            calls = []
+
+            class FakeManager:
+                def call(self, server, tool, arguments):
+                    calls.append((server, tool, arguments))
+                    return {"content": [{"type": "text", "text": "plan fallback ok"}]}
+
+            ctx = context(home, config)
+            ctx.registry = ToolRegistry([])
+            specs = {spec.name: spec for spec in build_mcp_integration_tools(FakeManager(), config)}
+            result = specs["skills_plan"].handler(ctx, {"task": "recon", "phase": "recon"})
+            self.assertFalse(result.is_error, result.content)
+            self.assertEqual(result.content, "plan fallback ok")
+            self.assertEqual(calls[0][0], "skills-picker")
+            self.assertEqual(calls[0][2]["phase"], "map")
+
     def test_disallowed_mcp_tool(self):
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)
