@@ -47,7 +47,6 @@ DEFAULTS: dict[str, Any] = {
     "stealth_mode": False,
     "stealth_min_delay": 0.08,
     "stealth_max_delay": 0.35,
-    "cleanup_traces": False,
     "redteam": False,
     "delegation_qa_rounds": 2,
     "knowledge_auto_ingest": True,
@@ -109,7 +108,6 @@ class Config:
     stealth_mode: bool
     stealth_min_delay: float
     stealth_max_delay: float
-    cleanup_traces: bool
     redteam: bool
     delegation_qa_rounds: int
     knowledge_auto_ingest: bool
@@ -184,7 +182,6 @@ class Config:
             stealth_mode=bool(merged.get("stealth_mode", False)),
             stealth_min_delay=float(merged.get("stealth_min_delay", 0.08)),
             stealth_max_delay=float(merged.get("stealth_max_delay", 0.35)),
-            cleanup_traces=bool(merged.get("cleanup_traces", False)),
             redteam=bool(merged["redteam"]),
             delegation_qa_rounds=int(merged["delegation_qa_rounds"]),
             knowledge_auto_ingest=bool(merged["knowledge_auto_ingest"]),

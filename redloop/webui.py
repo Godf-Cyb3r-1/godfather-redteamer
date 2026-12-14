@@ -138,7 +138,6 @@ def _build_config(payload: dict[str, Any], base: Config, run_dir: Path) -> dict[
             if payload.get("stealth_max_delay") not in (None, "")
             else base.stealth_max_delay
         ),
-        "cleanup_traces": bool(payload.get("cleanup_traces")),
         "max_subagent_depth": int(payload.get("max_subagent_depth") or base.max_subagent_depth),
         "context_mode": str(payload.get("context_mode") or base.context_mode),
         "context_budget_tokens": int(payload.get("context_budget") or base.context_budget_tokens),
@@ -790,7 +789,6 @@ def make_handler(home: Path, base_config: Config):
                             "stealth_mode": bool(base_config.stealth_mode),
                             "stealth_min_delay": base_config.stealth_min_delay,
                             "stealth_max_delay": base_config.stealth_max_delay,
-                            "cleanup_traces": bool(base_config.cleanup_traces),
                             "planner_batch": base_config.planner_batch,
                             "has_key": bool(base_config.api_key) or bool(key_file),
                             "instabox": bool(base_config.instabox),
