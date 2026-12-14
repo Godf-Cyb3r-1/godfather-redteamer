@@ -295,7 +295,7 @@ The Model tab has provider presets (OpenCode Go / DeepSeek) and a **Test connect
 Toggle **Stealth mode (low-observability / DFIR-aware traffic)** in Settings → Permissions, or run with `--stealth`. It shapes RedLoop's own outbound behavior to reduce accidental detection signals:
 
 - **Serialized workers**: system-health worker capacity is capped at 1, so planner batches, `spawn_workers`, and `campaign_delegate(task_ids=...)` run one target-touching worker at a time instead of bursting in parallel.
-- **Jittered pacing**: every `recon`/`active` tool call waits a randomized interval (`0.35–1.4 s`), and each HTTP hop waits again; redirects and proxy sends are paced separately.
+- **Jittered pacing**: every `recon`/`active` tool call waits a randomized interval (`0.08–0.35 s` default, configurable in Settings → Permissions or with `--stealth-min-delay`/`--stealth-max-delay`), and each HTTP hop waits again; redirects and proxy sends are paced separately.
 - **Consistent browser-like headers**: `http_request` and `proxy_control send/replay` replace the default `redloop/0.1` User-Agent with a coherent browser header profile (`User-Agent`, `Accept`, `Accept-Language`, `Sec-Fetch-*`, `Upgrade-Insecure-Requests`) and honor caller-supplied headers.
 - **Scope unchanged**: the scope gate, rate limiter, evidence capture, and policy approvals still apply.
 

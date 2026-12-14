@@ -41,6 +41,8 @@ class StealthProfileTests(unittest.TestCase):
     def test_config_and_webui_toggle(self):
         default = Config.from_dict({}, home=Path("/tmp/redloop-test"))
         self.assertFalse(default.stealth_mode)
+        self.assertEqual(default.stealth_min_delay, 0.08)
+        self.assertEqual(default.stealth_max_delay, 0.35)
         enabled = Config.from_dict({"stealth_mode": True}, home=Path("/tmp/redloop-test"))
         self.assertTrue(enabled.stealth_mode)
         self.assertEqual(worker_limit(enabled), 1)
@@ -51,6 +53,15 @@ class StealthProfileTests(unittest.TestCase):
             base = Config.from_dict({"workspace": tmp}, home=home)
             raw = _build_config({"stealth_mode": True}, base, home / "run")
             self.assertTrue(raw["stealth_mode"])
+            self.assertEqual(raw["stealth_min_delay"], 0.08)
+            self.assertEqual(raw["stealth_max_delay"], 0.35)
+            tuned = _build_config(
+                {"stealth_mode": True, "stealth_min_delay": 0.02, "stealth_max_delay": 0.12},
+                base,
+                home / "run",
+            )
+            self.assertEqual(tuned["stealth_min_delay"], 0.02)
+            self.assertEqual(tuned["stealth_max_delay"], 0.12)
             off = _build_config({}, base, home / "run")
             self.assertFalse(off["stealth_mode"])
 
@@ -58,7 +69,11 @@ class StealthProfileTests(unittest.TestCase):
         from redloop.ui_assets import UI_HTML
 
         self.assertIn("stealth_mode: false", UI_HTML)
+        self.assertIn("stealth_min_delay: 0.08", UI_HTML)
+        self.assertIn("stealth_max_delay: 0.35", UI_HTML)
         self.assertIn("Stealth mode (low-observability / DFIR-aware traffic)", UI_HTML)
+        self.assertIn("Stealth min delay (s)", UI_HTML)
+        self.assertIn("Stealth max delay (s)", UI_HTML)
         self.assertIn("S.settings.stealth_mode = !!d.stealth_mode", UI_HTML)
 
     def test_registry_paces_recon_and_active_but_not_local(self):

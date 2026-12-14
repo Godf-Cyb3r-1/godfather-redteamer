@@ -128,6 +128,16 @@ def _build_config(payload: dict[str, Any], base: Config, run_dir: Path) -> dict[
         "parallel_workers": int(payload.get("parallel_workers") or base.parallel_workers),
         "max_parallel_workers": int(payload.get("max_parallel_workers") or base.max_parallel_workers),
         "stealth_mode": bool(payload.get("stealth_mode")),
+        "stealth_min_delay": (
+            float(payload["stealth_min_delay"])
+            if payload.get("stealth_min_delay") not in (None, "")
+            else base.stealth_min_delay
+        ),
+        "stealth_max_delay": (
+            float(payload["stealth_max_delay"])
+            if payload.get("stealth_max_delay") not in (None, "")
+            else base.stealth_max_delay
+        ),
         "max_subagent_depth": int(payload.get("max_subagent_depth") or base.max_subagent_depth),
         "context_mode": str(payload.get("context_mode") or base.context_mode),
         "context_budget_tokens": int(payload.get("context_budget") or base.context_budget_tokens),
@@ -777,6 +787,8 @@ def make_handler(home: Path, base_config: Config):
                             "parallel_workers": base_config.parallel_workers,
                             "max_parallel_workers": base_config.max_parallel_workers,
                             "stealth_mode": bool(base_config.stealth_mode),
+                            "stealth_min_delay": base_config.stealth_min_delay,
+                            "stealth_max_delay": base_config.stealth_max_delay,
                             "planner_batch": base_config.planner_batch,
                             "has_key": bool(base_config.api_key) or bool(key_file),
                             "instabox": bool(base_config.instabox),

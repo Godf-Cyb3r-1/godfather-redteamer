@@ -32,8 +32,8 @@ def worker_limit(config: Any) -> int:
 @dataclass
 class StealthProfile:
     enabled: bool = False
-    min_delay: float = 0.35
-    max_delay: float = 1.4
+    min_delay: float = 0.08
+    max_delay: float = 0.35
     user_agent: str = DEFAULT_USER_AGENT
     seed: int | None = None
     _lock: threading.Lock = field(default_factory=threading.Lock, init=False, repr=False)

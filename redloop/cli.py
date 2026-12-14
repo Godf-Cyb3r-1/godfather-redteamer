@@ -136,6 +136,10 @@ def _apply_overrides(cfg: Config, args: argparse.Namespace) -> Config:
         raw["redteam"] = True
     if getattr(args, "stealth", False):
         raw["stealth_mode"] = True
+    if getattr(args, "stealth_min_delay", None) is not None:
+        raw["stealth_min_delay"] = float(args.stealth_min_delay)
+    if getattr(args, "stealth_max_delay", None) is not None:
+        raw["stealth_max_delay"] = float(args.stealth_max_delay)
     if getattr(args, "autonomy", None):
         raw["autonomy"] = args.autonomy
     if getattr(args, "no_auto_knowledge", False):
@@ -1071,6 +1075,8 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="low-observability traffic: serialize workers, add jitter, normalize headers",
     )
+    run.add_argument("--stealth-min-delay", type=float, help="stealth jitter minimum seconds (default 0.08)")
+    run.add_argument("--stealth-max-delay", type=float, help="stealth jitter maximum seconds (default 0.35)")
     run.add_argument(
         "--force-run",
         action="store_true",

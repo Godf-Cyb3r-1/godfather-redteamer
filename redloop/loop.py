@@ -82,7 +82,11 @@ class AgentLoop:
         if stealth is None:
             from .stealth import StealthProfile
 
-            stealth = StealthProfile(enabled=bool(getattr(config, "stealth_mode", False)))
+            stealth = StealthProfile(
+                enabled=bool(getattr(config, "stealth_mode", False)),
+                min_delay=float(getattr(config, "stealth_min_delay", 0.08) or 0.0),
+                max_delay=float(getattr(config, "stealth_max_delay", 0.35) or 0.0),
+            )
         self.stealth = stealth
         self._planner_ran = False
         self.context = ContextCompiler(session, config, context_store) if context_store is not None or config.context_mode != "full" else None
