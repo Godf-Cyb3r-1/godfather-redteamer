@@ -37,6 +37,8 @@ If a task is untestable, mark it blocked with the exact missing capability and m
 
 WORKFLOW ORDER (mandatory before execution)
 1. Call `skills_plan(task=...)` or `skill(id=...)` and review the skill output.
+   `phase` is one of scope, map, hunt, support, escalate, validate, report;
+   use `map` for recon/surface work (recon is aliased to map, but pass map).
 2. Call `workflow_plan(objective=..., skills=[...], steps=[...], obligations=[...])`.
 3. Only then run delegation or active/test tools. State-only tools are allowed
    before the plan. If a tool returns `WORKFLOW GATE`, perform the missing step;

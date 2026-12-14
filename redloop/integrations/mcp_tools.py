@@ -11,6 +11,44 @@ from ..tools.base import ToolContext, ToolResult, ToolSpec
 from ..util import json_dumps
 from ..world import schema
 
+PHASE_VALUES = ["scope", "map", "hunt", "support", "escalate", "validate", "report"]
+PHASE_ALIASES = {
+    "scope": "scope",
+    "intake": "scope",
+    "setup": "scope",
+    "map": "map",
+    "recon": "map",
+    "reconnaissance": "map",
+    "surface": "map",
+    "mapping": "map",
+    "enumeration": "map",
+    "discovery": "map",
+    "hunt": "hunt",
+    "test": "hunt",
+    "testing": "hunt",
+    "exploit": "hunt",
+    "exploitation": "hunt",
+    "attack": "hunt",
+    "support": "support",
+    "escalate": "escalate",
+    "escalation": "escalate",
+    "validate": "validate",
+    "validation": "validate",
+    "verify": "validate",
+    "verification": "validate",
+    "report": "report",
+    "reporting": "report",
+}
+
+
+def _normalize_phase(value: Any) -> str:
+    text = str(value or "").strip().lower().replace(" ", "-")
+    if not text:
+        return ""
+    if text in PHASE_VALUES:
+        return text
+    return PHASE_ALIASES.get(text, "")
+
 
 def _mcp(ctx: ToolContext, server: str, tool: str, arguments: dict[str, Any]) -> ToolResult:
     if not ctx.config.allow_mcp:
@@ -86,8 +124,9 @@ def build_mcp_integration_tools(manager: MCPManager | None, config: Config) -> l
             "authorized": True,
             "max_load": int(args.get("max_load") or 3),
         }
-        if args.get("phase"):
-            payload["phase"] = str(args["phase"])
+        phase = _normalize_phase(args.get("phase"))
+        if phase:
+            payload["phase"] = phase
         if args.get("hints"):
             payload["hints"] = list(args["hints"])
         return _mcp(ctx, "skills-picker", "plan_skills", payload)
@@ -170,7 +209,7 @@ def build_mcp_integration_tools(manager: MCPManager | None, config: Config) -> l
                 "type": "object",
                 "properties": {
                     "task": {"type": "string"},
-                    "phase": {"type": "string"},
+                    "phase": {"type": "string", "enum": PHASE_VALUES},
                     "hints": {"type": "array", "items": {"type": "string"}},
                     "max_load": {"type": "integer"},
                 },

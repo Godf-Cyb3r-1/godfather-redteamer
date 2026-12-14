@@ -66,6 +66,14 @@ class IntegrationTests(unittest.TestCase):
             self.assertEqual(calls[0]["server"], "skills-picker")
             self.assertEqual(calls[0]["tool"], "plan_skills")
             self.assertTrue(calls[0]["arguments"]["authorized"])
+            result = specs["skills_plan"].handler(
+                ctx, {"task": "test recon", "phase": "recon"}
+            )
+            self.assertFalse(result.is_error)
+            self.assertEqual(calls[-1]["arguments"]["phase"], "map")
+            specs["skills_plan"].handler(ctx, {"task": "test", "phase": "nonsense"})
+            self.assertNotIn("phase", calls[-1]["arguments"])
+            self.assertIn("map", specs["skills_plan"].parameters["properties"]["phase"]["enum"])
 
     def test_disallowed_mcp_tool(self):
         with tempfile.TemporaryDirectory() as tmp:
