@@ -140,6 +140,8 @@ def _apply_overrides(cfg: Config, args: argparse.Namespace) -> Config:
         raw["stealth_min_delay"] = float(args.stealth_min_delay)
     if getattr(args, "stealth_max_delay", None) is not None:
         raw["stealth_max_delay"] = float(args.stealth_max_delay)
+    if getattr(args, "cleanup_traces", False):
+        raw["cleanup_traces"] = True
     if getattr(args, "autonomy", None):
         raw["autonomy"] = args.autonomy
     if getattr(args, "no_auto_knowledge", False):
@@ -561,6 +563,16 @@ def cmd_run(args: argparse.Namespace) -> int:
             manager.close_all()
     print("\n[result]")
     print(result)
+    if getattr(cfg, "cleanup_traces", False):
+        try:
+            from .trace_cleanup import maybe_cleanup_traces
+
+            run_dir = Path(args.config).resolve().parent if getattr(args, "config", None) else None
+            cleaned = maybe_cleanup_traces(cfg, session, run_dir)
+            if cleaned:
+                print(f"[trace-cleanup] removed {cleaned['count']} local trace file(s)")
+        except Exception as exc:  # noqa: BLE001 - cleanup must not hide the run result
+            print(f"[trace-cleanup] skipped: {type(exc).__name__}: {exc}", file=sys.stderr)
     return 0
 
 
@@ -1077,6 +1089,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     run.add_argument("--stealth-min-delay", type=float, help="stealth jitter minimum seconds (default 0.08)")
     run.add_argument("--stealth-max-delay", type=float, help="stealth jitter maximum seconds (default 0.35)")
+    run.add_argument(
+        "--cleanup-traces",
+        action="store_true",
+        help="after a confirmed non-info finding, remove RedLoop's own local session traces",
+    )
     run.add_argument(
         "--force-run",
         action="store_true",
