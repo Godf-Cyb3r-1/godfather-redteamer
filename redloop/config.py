@@ -44,6 +44,7 @@ DEFAULTS: dict[str, Any] = {
     "max_parallel_workers": 8,
     "min_free_memory_mb": 256,
     "min_free_disk_mb": 200,
+    "stealth_mode": False,
     "redteam": False,
     "delegation_qa_rounds": 2,
     "knowledge_auto_ingest": True,
@@ -102,6 +103,7 @@ class Config:
     max_parallel_workers: int
     min_free_memory_mb: int
     min_free_disk_mb: int
+    stealth_mode: bool
     redteam: bool
     delegation_qa_rounds: int
     knowledge_auto_ingest: bool
@@ -173,6 +175,7 @@ class Config:
             max_parallel_workers=int(merged.get("max_parallel_workers", 8)),
             min_free_memory_mb=int(merged.get("min_free_memory_mb", 256)),
             min_free_disk_mb=int(merged.get("min_free_disk_mb", 200)),
+            stealth_mode=bool(merged.get("stealth_mode", False)),
             redteam=bool(merged["redteam"]),
             delegation_qa_rounds=int(merged["delegation_qa_rounds"]),
             knowledge_auto_ingest=bool(merged["knowledge_auto_ingest"]),

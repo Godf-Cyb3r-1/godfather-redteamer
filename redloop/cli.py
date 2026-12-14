@@ -19,6 +19,7 @@ from .coverage.tools import build_coverage_audit_tool, build_coverage_tools
 from .evidence import EvidenceStore, build_evidence_tools
 from .exec.continuous import ContinuousRunner
 from .exec.resources import SystemHealth
+from .stealth import worker_limit as stealth_worker_limit
 from .exec.scheduler import HealthMonitor, Scheduler
 from .orchestrator import MasterPlanner
 from .findings import FindingStore, build_finding_tools
@@ -133,6 +134,8 @@ def _apply_overrides(cfg: Config, args: argparse.Namespace) -> Config:
                 raw["redteam"] = True
     if getattr(args, "redteam", False):
         raw["redteam"] = True
+    if getattr(args, "stealth", False):
+        raw["stealth_mode"] = True
     if getattr(args, "autonomy", None):
         raw["autonomy"] = args.autonomy
     if getattr(args, "no_auto_knowledge", False):
@@ -406,15 +409,16 @@ def cmd_run(args: argparse.Namespace) -> int:
     ledger = AttemptLedger(eng_dir)
     signals = SignalStore(eng_dir)
     controller = AutonomousController(graph, coverage, cfg, ledger, signals=signals)
+    worker_limit = stealth_worker_limit(cfg)
     system_health = SystemHealth(
         disk_path=cfg.home,
         min_free_memory_mb=cfg.min_free_memory_mb,
         min_free_disk_mb=cfg.min_free_disk_mb,
-        hard_limit=cfg.max_parallel_workers,
+        hard_limit=worker_limit,
     )
     scheduler = Scheduler(
         HealthMonitor(),
-        max_workers=cfg.max_parallel_workers,
+        max_workers=worker_limit,
         system_health=system_health,
     )
     for spec in build_planning_tools(controller):
@@ -1062,6 +1066,11 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--context-budget", type=int, help="context budget in tokens")
     run.add_argument("--autonomy", choices=["llm", "hybrid", "planner"], help="who chooses the next tool")
     run.add_argument("--redteam", action="store_true", help="maximum-impact exploitation within scope")
+    run.add_argument(
+        "--stealth",
+        action="store_true",
+        help="low-observability traffic: serialize workers, add jitter, normalize headers",
+    )
     run.add_argument(
         "--force-run",
         action="store_true",

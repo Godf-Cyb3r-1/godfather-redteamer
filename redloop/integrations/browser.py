@@ -234,6 +234,14 @@ def build_browser_tools(manager: Any = None) -> list[ToolSpec]:
             denial = check_url(ctx, url)
             if denial:
                 return ToolResult(denial, is_error=True, meta={"scope_denied": True})
+            stealth = getattr(ctx, "stealth", None)
+            if (
+                stealth is not None
+                and getattr(stealth, "enabled", False)
+                and action in {"send", "replay"}
+            ):
+                existing = payload.get("headers") if isinstance(payload.get("headers"), dict) else {}
+                payload["headers"] = stealth.headers(url, existing)
 
         result = _mcp(ctx, manager, "mitm-studio", "mitm_studio", {"action": action, "payload": payload})
         if result.is_error:

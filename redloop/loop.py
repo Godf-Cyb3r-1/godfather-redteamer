@@ -52,6 +52,7 @@ class AgentLoop:
         system_health: Any = None,
         master: Any = None,
         mcp_manager: Any = None,
+        stealth: Any = None,
     ):
         self.session = session
         self.provider = provider
@@ -78,6 +79,11 @@ class AgentLoop:
         self.system_health = system_health
         self.master = master
         self.mcp_manager = mcp_manager
+        if stealth is None:
+            from .stealth import StealthProfile
+
+            stealth = StealthProfile(enabled=bool(getattr(config, "stealth_mode", False)))
+        self.stealth = stealth
         self._planner_ran = False
         self.context = ContextCompiler(session, config, context_store) if context_store is not None or config.context_mode != "full" else None
         self.projector = None
@@ -108,6 +114,7 @@ class AgentLoop:
             system_health=self.system_health,
             master=self.master,
             mcp_manager=self.mcp_manager,
+            stealth=self.stealth,
         )
     def _workflow_note(self) -> str:
         workflow = self.workflow

@@ -173,6 +173,7 @@ def build_subagent_tool() -> ToolSpec:
             lessons=ctx.lessons,
             system_health=ctx.system_health,
             mcp_manager=ctx.mcp_manager,
+            stealth=ctx.stealth,
         )
         try:
             summary = loop.run(task, max_turns=max_turns)
@@ -290,6 +291,7 @@ def build_parallel_subagent_tool() -> ToolSpec:
             lessons=ctx.lessons,
             system_health=ctx.system_health,
             mcp_manager=ctx.mcp_manager,
+            stealth=ctx.stealth,
         )
         summary = loop.run(task, max_turns=max_turns)
         findings = [f for f in FindingStore(ctx.engagement_dir).list(limit=500) if f.get("session_id") == child.id]

@@ -237,6 +237,10 @@ The top-level UI role defaults to `lead`; specialists (`recon`, `analyst`, `expl
 
 MCP sessions are shared: `MCPManager` keeps one lock-protected `MCPClient` per server, and `MCPClient.start` is serialized so concurrent workers reuse the existing process/session. Client call/error counters and running PIDs are exposed by `MCPManager.stats()` and `health_check`.
 
+## 7.2.1.2 Stealth / low-observability mode
+
+`config.stealth_mode` (Settings → Permissions toggle, `--stealth` CLI flag, beta) enables `stealth.StealthProfile`. `AgentLoop` creates one profile per run and puts it on `ToolContext.stealth`; child agents share the parent profile. `ToolRegistry.execute` calls `stealth.before_request()` before `recon`/`active` tools (adding randomized 0.35–1.4 s jitter), `http_request` applies `stealth.headers()` and paces every hop, and `proxy_control` send/replay gets the same header profile. In `cmd_run`, stealth mode sets `SystemHealth.hard_limit` and `Scheduler.max_workers` to 1, so master planning, worker waves, and campaign delegations all serialize to one active worker. Scope, policy, and rate limiting are untouched. The profile shapes RedLoop's own traffic only; it does not touch target logs or provide anonymity.
+
 ## 7.2.2 Lessons and host hygiene
 
 `lessons.py` persists operator feedback, tool-failure patterns, and delegation QA gaps in `<REDLOOP_HOME>/lessons.db`. Defaults cover host normalization, in-scope/corp confirmation, argument types, workflow order, and phase gates. `AgentLoop` injects `[LEARNED LESSONS]` with IDs at every run; `workflow_plan` requires at least one applicable lesson ID in its `lessons` field, and the `workflow/plan` event records the cited IDs. Tool errors are observed automatically; `record_lesson`/`list_lessons` and the UI `/learn <lesson>` command provide explicit feedback.

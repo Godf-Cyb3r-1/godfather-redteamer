@@ -93,8 +93,13 @@ def build_http_tool() -> ToolSpec:
         verify_tls = bool(args.get("verify_tls", True))
         max_bytes = min(max(int(args.get("max_bytes") or 1_000_000), 1024), max(ctx.config.max_evidence_bytes, 1_000_000))
         preview_bytes = min(max(int(args.get("preview_bytes") or 40_000), 1024), 8_000_000)
-        headers.setdefault("User-Agent", "redloop/0.1 (authorized-assessment)")
-        headers.setdefault("Accept", "*/*")
+        stealth = getattr(ctx, "stealth", None)
+        stealth_enabled = bool(stealth is not None and getattr(stealth, "enabled", False))
+        if stealth_enabled:
+            headers = stealth.headers(url, headers)
+        else:
+            headers.setdefault("User-Agent", "redloop/0.1 (authorized-assessment)")
+            headers.setdefault("Accept", "*/*")
 
         ssl_ctx = None
         if not verify_tls:
@@ -127,6 +132,11 @@ def build_http_tool() -> ToolSpec:
                 ctx.scope.rate_limiter.reserve(host)
             except Exception as exc:
                 return ToolResult(f"RATE LIMIT: {exc}", is_error=True)
+            if stealth_enabled:
+                try:
+                    stealth.before_request(host)
+                except Exception:  # noqa: BLE001 - pacing must not break the request
+                    pass
 
             request_headers = dict(headers)
             if ctx.cookies is not None:

@@ -292,7 +292,7 @@ const S = {
     parallel_workers: 3, max_parallel_workers: 8, planner_batch: 8, max_subagent_depth: 1, max_cycles: 8,
     max_wall_minutes: 30, cycle_turns: 20, context_mode: 'dag_rag', context_budget: 24000,
     no_progress_limit: 5, allow_active: true, allow_mcp: true, allow_install: true,
-    redteam: true, until_coverage: true, auto_knowledge: true, allow_shell_network: false,
+    redteam: true, stealth_mode: false, until_coverage: true, auto_knowledge: true, allow_shell_network: false,
     read_only: false, mcp_config: '', shell_mode: 'allow', http_approval: 'never'
   },
   task: '', events: [], eventKey: '', active: false, runId: '', sessionId: '',
@@ -340,6 +340,7 @@ const GROUPS = [
     {key:'allow_mcp', label:'Allow MCP (mitm-studio + browsers)', type:'check', hint:'Defaults to mcp.local.json: MITM Studio, Playwright headless, Chrome DevTools headless'},
     {key:'allow_install', label:'Allow installs', type:'check'},
     {key:'redteam', label:'Red-team mode', type:'check'},
+    {key:'stealth_mode', label:'Stealth mode (low-observability / DFIR-aware traffic)', type:'check'},
     {key:'until_coverage', label:'Until coverage', type:'check'},
     {key:'auto_knowledge', label:'Auto knowledge', type:'check'},
     {key:'allow_shell_network', label:'Shell target network', type:'check'},
@@ -520,6 +521,7 @@ async function loadDefaults() {
     if (d.max_turns) S.settings.max_turns = d.max_turns;
     if (d.parallel_workers) S.settings.parallel_workers = d.parallel_workers;
     if (d.max_parallel_workers) S.settings.max_parallel_workers = d.max_parallel_workers;
+    if ('stealth_mode' in d) S.settings.stealth_mode = !!d.stealth_mode;
     if (d.planner_batch) S.settings.planner_batch = d.planner_batch;
   } catch (e) {}
   syncScope();

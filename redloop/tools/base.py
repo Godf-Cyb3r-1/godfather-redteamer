@@ -43,6 +43,7 @@ class ToolContext:
     system_health: Any = None
     master: Any = None
     mcp_manager: Any = None
+    stealth: Any = None
 
 
 @dataclass

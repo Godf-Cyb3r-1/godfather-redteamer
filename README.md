@@ -290,6 +290,17 @@ Delegated workers run in child sessions. `/api/chat` merges the selected session
 
 The Model tab has provider presets (OpenCode Go / DeepSeek) and a **Test connection** button. The UI preflights the provider before launch, so an invalid or stale key returns a clear error instead of starting a failed run. If `~/.config/redloop/provider_key` exists, the UI defaults to the working OpenCode Go endpoint/model and that key file.
 
+### Stealth / low-observability mode (beta)
+
+Toggle **Stealth mode (low-observability / DFIR-aware traffic)** in Settings → Permissions, or run with `--stealth`. It shapes RedLoop's own outbound behavior to reduce accidental detection signals:
+
+- **Serialized workers**: system-health worker capacity is capped at 1, so planner batches, `spawn_workers`, and `campaign_delegate(task_ids=...)` run one target-touching worker at a time instead of bursting in parallel.
+- **Jittered pacing**: every `recon`/`active` tool call waits a randomized interval (`0.35–1.4 s`), and each HTTP hop waits again; redirects and proxy sends are paced separately.
+- **Consistent browser-like headers**: `http_request` and `proxy_control send/replay` replace the default `redloop/0.1` User-Agent with a coherent browser header profile (`User-Agent`, `Accept`, `Accept-Language`, `Sec-Fetch-*`, `Upgrade-Insecure-Requests`) and honor caller-supplied headers.
+- **Scope unchanged**: the scope gate, rate limiter, evidence capture, and policy approvals still apply.
+
+The mode shapes RedLoop's own traffic and concurrency. It does not alter target-side logs, and no client-side toggle can guarantee that traffic is untraceable — treat it as reducing obvious tool-generated anomalies, not as an anonymity layer.
+
 ## Tools
 
 | Tool | Action | What it does |

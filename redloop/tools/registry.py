@@ -103,6 +103,17 @@ class ToolRegistry:
         except ToolInputError as exc:
             return ToolResult(f"Invalid arguments: {exc}", is_error=True)
 
+        stealth = getattr(ctx, "stealth", None)
+        if (
+            stealth is not None
+            and getattr(stealth, "enabled", False)
+            and spec.action in {"recon", "active"}
+        ):
+            try:
+                stealth.before_request(spec.name)
+            except Exception:  # noqa: BLE001 - pacing must not break the tool call
+                pass
+
         try:
             result = spec.handler(ctx, args)
         except Exception as exc:  # noqa: BLE001 - tools are a trust boundary
