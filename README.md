@@ -280,15 +280,13 @@ The message-only API `/api/ask` and `/api/ask/stream` (and `redloop ask "..."`) 
 
 Model output streams token-by-token. For message-only calls `/api/ask/stream` emits SSE deltas; for agent runs `assistant/delta` events stream the live bubble from the session log and the final `assistant/message` replaces it. `OpenAICompatProvider.stream` assembles content, reasoning, and tool-call argument deltas, and falls back to a normal JSON response if a provider ignores `stream`.
 
-`/btw <note>` queues a side note to the selected session (or the active session if none is selected). It works while a run is **stopped** too; the note is saved in `inbox.jsonl` and drained at the next agent step. The UI shows Q&A and `/btw` confirmations in `chat.jsonl`, separately from the run event log. The scope gate still applies; the UI cannot create authorization.
+`/btw <note>` is answered **in parallel** by the read-only agent — it is never queued behind the running agent and never writes to `inbox.jsonl`. It streams its answer into the chat while the main run continues, and works while a run is stopped or active. Messages sent while a run is active are also answered in parallel by the same model call. The scope gate still applies; the UI cannot create authorization.
 
-### How `/btw` is ingested
+### Live worker feed and parallel answers
 
-1. The composer sends `/btw ...` to `/api/ask` (or `/api/btw` directly).
-2. Explicit prefix parsing in `RunManager.ask` detects `/btw` (no classifier) and calls `RunManager.btw`.
-3. `RunManager.btw` appends `{"text": "...", "source": "btw"}` to `<session>/inbox.jsonl`.
-4. At the next agent step, `AgentLoop._drain_inbox` atomically moves the inbox to `inbox.processing.jsonl`, appends a `control/btw` event, and appends a `user/message` with content `BTW: ...` and source `btw`.
-5. The model sees that BTW as a user message in the next context window. It is not a mid-tool interrupt; a long-running tool call finishes first. If the run is stopped, the note waits in the inbox until the next resume.
+Delegated workers run in child sessions. `/api/chat` merges the selected session's event log with every descendant worker session, annotating each event with `session_id`, `session_role`, `session_task`, and `is_child`; the UI renders the merge chronologically and labels worker messages/tools with their role and session. Streaming deltas from multiple workers are keyed per session so they do not collide. This is what shows live worker progress while the lead is waiting on `campaign_delegate`/`spawn_workers`.
+
+`/api/ask/stream` streams a parallel model answer over SSE; the UI keeps a live markdown bubble and skips event polling only while that answer is streaming, then refreshes from `chat.jsonl` and the merged event log.
 
 The Model tab has provider presets (OpenCode Go / DeepSeek) and a **Test connection** button. The UI preflights the provider before launch, so an invalid or stale key returns a clear error instead of starting a failed run. If `~/.config/redloop/provider_key` exists, the UI defaults to the working OpenCode Go endpoint/model and that key file.
 

@@ -106,6 +106,8 @@ UI_HTML = r"""<!doctype html>
   .msg .content a { color:#7cc4ff; }
   .msg .content hr { border:0; border-top:1px solid #1d2b38; margin:9px 0; }
   .cursor { display:inline-block; margin-left:2px; color:#7cc4ff; animation:blink 1s step-end infinite; }
+  .worker-tag { font-size:10px; color:#9fb3c4; margin-bottom:5px; letter-spacing:.3px; }
+  .badge.worker { color:#9ad0ff; border-color:#2b4f6a; background:rgba(121,192,255,.06); text-transform:none; letter-spacing:0; }
   @keyframes blink { 50% { opacity:0; } }
   .msg .meta { display:flex; gap:8px; align-items:center; margin-top:7px; color:var(--muted); font-size:10px; letter-spacing:.4px; text-transform:uppercase; }
   .reasoning { margin-top:9px; border-left:2px solid #2d4d63; padding:2px 0 2px 10px; color:#9eb4c7; font-size:12px; }
@@ -262,7 +264,7 @@ UI_HTML = r"""<!doctype html>
               </div>
             </div>
           </div>
-          <div class="hint">Enter sends the whole message to the agent · Shift+Enter for a new line · slash commands: /btw &lt;note&gt; · /learn &lt;lesson&gt; · /stop</div>
+          <div class="hint">Enter sends the whole message to the agent · Shift+Enter for a new line · /btw &lt;note&gt; answers in parallel · /learn &lt;lesson&gt; · /stop</div>
         </div>
       </div>
     </section>
@@ -295,7 +297,7 @@ const S = {
   },
   task: '', events: [], eventKey: '', active: false, runId: '', sessionId: '',
   selectedSession: '', sessions: [], sessionFilter: '', tab: 'engagement', autoScroll: true, newDraft: false,
-  localChat: [],
+  localChat: [], streaming: false, streamText: '',
   appliedScopeSession: '', appliedScopeSig: ''
 };
 const GROUPS = [
@@ -522,20 +524,71 @@ async function loadDefaults() {
   } catch (e) {}
   syncScope();
 }
-async function runSlashCommand(task, sessionId) {
-  const r = await fetch('/api/ask', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({text: task, session_id: sessionId})});
-  const d = await r.json();
-  if (!r.ok) throw new Error(d.error || ('HTTP ' + r.status));
+function clearStream() {
+  const el = document.getElementById('streamBubble');
+  if (el) el.remove();
+  S.streamText = '';
+}
+function appendStream(text) {
+  if (!text) return;
+  S.streamText = (S.streamText || '') + text;
+  const messages = $('messages');
+  messages.style.display = 'flex';
+  $('empty').style.display = 'none';
+  let el = document.getElementById('streamBubble');
+  if (!el) {
+    el = document.createElement('div');
+    el.id = 'streamBubble';
+    el.className = 'msg assistant';
+    el.innerHTML = '<div class="avatar">AI</div><div class="bubble"><div class="content"></div><div class="meta">streaming</div></div>';
+    messages.appendChild(el);
+  }
+  el.querySelector('.content').innerHTML = md(S.streamText, true) + '<span class="cursor">▍</span>';
+  const chat = $('chat');
+  chat.scrollTop = chat.scrollHeight;
+}
+async function streamAsk(text, sessionId, onEvent) {
+  const r = await fetch('/api/ask/stream', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({text, session_id: sessionId})});
+  if (!r.ok) { const body = await r.text(); throw new Error(body || ('HTTP ' + r.status)); }
+  if (!r.body) throw new Error('streaming unsupported');
+  const reader = r.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  while (true) {
+    const {value, done} = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, {stream:true});
+    let idx;
+    while ((idx = buffer.indexOf('\n\n')) >= 0) {
+      const frame = buffer.slice(0, idx);
+      buffer = buffer.slice(idx + 2);
+      for (const line of frame.split('\n')) {
+        if (!line.startsWith('data: ')) continue;
+        try { onEvent(JSON.parse(line.slice(6))); } catch (e) {}
+      }
+    }
+  }
+}
+async function parallelAsk(text, sessionId) {
+  S.streaming = true; clearStream();
+  let final = null;
+  try {
+    await streamAsk(text, sessionId, ev => {
+      if (ev.type === 'delta') appendStream(ev.text || '');
+      else if (ev.type === 'final') final = ev;
+    });
+  } finally { S.streaming = false; clearStream(); }
+  if (!final) throw new Error('stream ended without a final event');
+  if (final.answer && !final.session_id) S.localChat.push({time: Date.now(), question: text, answer: final.answer});
   $('task').value = '';
-  if (d.answer && !d.session_id) S.localChat.push({time: Date.now(), question: task, answer: d.answer});
-  toast(d.intent === 'btw' ? (d.queued ? 'BTW queued' : 'BTW not queued') : (d.intent === 'learn' ? 'Lesson recorded' : (d.intent === 'stop' ? 'Stop requested' : 'Done')));
+  if (final.intent === 'learn') toast('Lesson recorded');
+  else if (final.intent === 'stop') toast('Stop requested');
   await refresh();
 }
 async function start() {
   if (!$('task').value.trim() && S.selectedSession) $('task').value = 'Continue the engagement from where it left off.';
   const task = $('task').value.trim();
   if (!task) { $('task').focus(); toast('Describe the task first'); return; }
-  // Explicit slash commands are handling commands, not natural-language routing.
   const slash = /^\/(btw|learn|stop)(\s|$)/i.test(task);
   // Changing targets/authorization/subdomain policy must not silently resume
   // an old session whose stored scope differs from the form.
@@ -546,17 +599,9 @@ async function start() {
   const sessionId = S.active ? (S.sessionId || S.selectedSession || '') : (S.selectedSession || '');
   $('startBtn').disabled = true;
   try {
-    if (slash) { await runSlashCommand(task, sessionId); return; }
-    // While a run is active, a message is queued as a side note for the agent.
-    if (S.active) {
-      const br = await fetch('/api/ask', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({text: '/btw ' + task, session_id: sessionId})});
-      const bd = await br.json();
-      if (!br.ok || !bd.handled) throw new Error(bd.error || ('HTTP ' + br.status));
-      $('task').value = '';
-      toast('Run active — note queued for the next step');
-      await refresh();
-      return;
-    }
+    // Explicit slash commands and messages sent during a live run are answered
+    // by a parallel read-only model call; they never queue behind the run.
+    if (slash || S.active) { await parallelAsk(task, sessionId); return; }
     if (!S.selectedSession && (!S.settings.targets.trim() || !S.settings.authorized_by.trim())) { openSettings('engagement'); toast('Add targets and the authorizing party'); return; }
     $('startBtn').textContent = 'Starting…';
     const r = await fetch('/api/run', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(payload(task))});
@@ -574,7 +619,17 @@ async function stop() {
   try { await fetch('/api/stop', {method:'POST'}); toast('Stop requested'); await refresh(); }
   catch (e) { toast('Stop failed: ' + e); }
 }
-function eventKey(events) { return events.length + ':' + (events.length ? (events[events.length-1].seq || events.length) : 0); }
+function eventKey(events) {
+  const last = events.length ? events[events.length - 1] : null;
+  return events.length + ':' + (last ? [last.session_id || '', last.seq || events.length, last.time || ''].join('|') : '0');
+}
+function workerTag(ev) {
+  if (!ev || !ev.is_child) return '';
+  const role = ev.session_role || 'worker';
+  const sid = String(ev.session_id || '').slice(-6);
+  const task = String(ev.session_task || '').replace(/\s+/g, ' ').slice(0, 80);
+  return `<div class="worker-tag" title="${esc(task)}">worker · ${esc(role)} · ${esc(sid)}</div>`;
+}
 function renderEvents(data) {
   const events = data.events || [];
   const chat = data.chat_log || [];
@@ -587,12 +642,14 @@ function renderEvents(data) {
   const deltaMap = new Map();
   const finalized = new Set();
   for (const ev of events) {
-    if (ev.type === 'tool/call') calls.set(ev.data?.call_id, ev.data);
+    const skey = String(ev.session_id || '');
+    if (ev.type === 'tool/call') calls.set(skey + '|' + (ev.data?.call_id || ''), ev.data);
     else if (ev.type === 'assistant/delta') {
-      const d = ev.data || {}; const id = d.stream_id || 'stream';
-      deltaMap.set(id, (deltaMap.get(id) || '') + String(d.delta || ''));
+      const d = ev.data || {}; const id = skey + '|' + (d.stream_id || 'stream');
+      const prev = deltaMap.get(id);
+      deltaMap.set(id, {text: (prev ? prev.text : '') + String(d.delta || ''), ev});
     } else if (ev.type === 'assistant/message' && ev.data?.stream_id) {
-      finalized.add(ev.data.stream_id);
+      finalized.add(skey + '|' + ev.data.stream_id);
     }
   }
   // Merge run events, chat Q&A, and local chat in true chronological order
@@ -614,21 +671,23 @@ function renderEvents(data) {
     const ev = item.ev;
     const d = ev.data || {};
     if (ev.type === 'user/message') {
+      if (ev.is_child) continue;
       if (d.source === 'user') html.push(`<div class="msg user"><div class="bubble"><div class="content">${md(d.content)}</div></div></div>`);
       else html.push(`<div class="sys"><b>${esc(d.source || 'system')}</b> · ${fmt(String(d.content||'').slice(0,500))}</div>`);
     } else if (ev.type === 'assistant/message') {
       const planner = d.model === 'planner';
       if (d.content || d.reasoning) {
-        html.push(`<div class="msg assistant"><div class="avatar">${planner?'PLAN':'AI'}</div><div class="bubble">${d.content?`<div class="content">${md(d.content)}</div>`:''}${d.reasoning?`<details class="reasoning"><summary>Reasoning</summary>${md(d.reasoning)}</details>`:''}<div class="meta">${planner?'planner':esc(d.model||'agent')}${d.finish_reason?' · '+esc(d.finish_reason):''}</div></div></div>`);
+        html.push(`<div class="msg assistant"><div class="avatar">${planner?'PLAN':'AI'}</div><div class="bubble">${workerTag(ev)}${d.content?`<div class="content">${md(d.content)}</div>`:''}${d.reasoning?`<details class="reasoning"><summary>Reasoning</summary>${md(d.reasoning)}</details>`:''}<div class="meta">${planner?'planner':esc(d.model||'agent')}${d.finish_reason?' · '+esc(d.finish_reason):''}</div></div></div>`);
       }
     } else if (ev.type === 'chat/qa') {
       html.push(`<div class="msg assistant"><div class="avatar">AI</div><div class="bubble"><div class="content">${md(d.answer || '')}</div><div class="meta">engagement state</div></div></div>`);
     } else if (ev.type === 'tool/result') {
-      const call = calls.get(d.call_id) || {};
+      const call = calls.get(String(ev.session_id || '') + '|' + (d.call_id || '')) || {};
       const args = call.arguments || {};
       const argText = Object.keys(args).length ? JSON.stringify(args).slice(0,220) : '';
       const content = String(d.content || '');
-      html.push(`<details class="tool ${d.is_error?'error':''}"><summary><span class="name">${esc(d.name||call.name||'tool')}</span><span class="badge">${d.is_error?'error':'ok'}</span></summary><div class="args">${esc(argText)}</div><pre>${esc(content.slice(0,12000))}${content.length>12000?'\\n…':''}</pre></details>`);
+      const workerBadge = ev.is_child ? `<span class="badge worker">${esc(ev.session_role || 'worker')}</span>` : '';
+      html.push(`<details class="tool ${d.is_error?'error':''}"><summary><span class="name">${esc(d.name||call.name||'tool')}</span>${workerBadge}<span class="badge">${d.is_error?'error':'ok'}</span></summary><div class="args">${esc(argText)}</div><pre>${esc(content.slice(0,12000))}${content.length>12000?'\\n…':''}</pre></details>`);
     } else if (ev.type === 'finding/auto') {
       const f = d.finding || {};
       html.push(`<div class="finding"><h4>${esc(f.title||'Finding')} · ${esc(f.severity||'')}</h4><p>${esc(f.description||f.target||'')}</p></div>`);
@@ -644,9 +703,9 @@ function renderEvents(data) {
       html.push(`<div class="sys" style="color:#ffb4ab;border-color:#5c2f2a">error · ${esc(d.message||'')}</div>`);
     }
   }
-  for (const [id, text] of deltaMap) {
-    if (finalized.has(id) || !text.trim()) continue;
-    html.push(`<div class="msg assistant"><div class="avatar">AI</div><div class="bubble"><div class="content">${md(text, true)}<span class="cursor">▍</span></div><div class="meta">streaming</div></div></div>`);
+  for (const [id, info] of deltaMap) {
+    if (finalized.has(id) || !info.text.trim()) continue;
+    html.push(`<div class="msg assistant"><div class="avatar">AI</div><div class="bubble">${workerTag(info.ev)}<div class="content">${md(info.text, true)}<span class="cursor">▍</span></div><div class="meta">streaming</div></div></div>`);
   }
   const empty = $('empty');
   if (html.length) {
@@ -673,6 +732,7 @@ function renderSessions(sessions) {
   S.sessions = sessions || [];
   const el = $('sessionList');
   const rows = S.sessions.filter(s => {
+    if (s.parent) return false; // child workers are shown live inside their lead session
     const q = (S.sessionFilter || '').toLowerCase();
     return !q || String(s.id).toLowerCase().includes(q) || String(s.task || '').toLowerCase().includes(q) || String(s.role || '').toLowerCase().includes(q);
   });
@@ -697,6 +757,7 @@ function startNewScan() {
   toast('New scan draft — describe the objective, then press Start new scan');
 }
 async function refresh() {
+  if (S.streaming) return;
   try {
     const endpoint = S.selectedSession ? '/api/chat?session=' + encodeURIComponent(S.selectedSession) : '/api/chat';
     const r = await fetch(endpoint); const d = await r.json();

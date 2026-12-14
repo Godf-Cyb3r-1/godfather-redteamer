@@ -110,10 +110,13 @@ class WebUITests(unittest.TestCase):
                 self.assertIn("--resume", cmd)
                 self.assertIn(session.id, cmd)
                 self.assertEqual(result["run_id"], manager.run_id)
-                queued = manager.btw("focus on the admin receipt")
-                self.assertTrue(queued["queued"])
-                inbox = session.dir / "inbox.jsonl"
-                self.assertIn("admin receipt", inbox.read_text(encoding="utf-8"))
+                with patch.object(RunManager, "_agent_answer", return_value="parallel note answer"):
+                    answered = manager.btw("focus on the admin receipt")
+                self.assertTrue(answered["handled"])
+                self.assertEqual(answered["intent"], "btw")
+                self.assertEqual(answered["answer"], "parallel note answer")
+                self.assertFalse(answered["queued"])
+                self.assertFalse((session.dir / "inbox.jsonl").exists())
                 chat = manager.chat(session.id)
                 self.assertEqual(chat["session_scope"]["targets"][0]["value"], "app.example.com")
 
@@ -159,6 +162,64 @@ class WebUITests(unittest.TestCase):
             self.assertEqual(idle_after["session_id"], "")
             self.assertEqual(idle_after["events"], [])
             self.assertEqual(manager.chat(session.id)["session_id"], session.id)
+
+    def test_run_session_resolves_root_lead_not_newest_child(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            scope = Scope({"engagement": "root", "targets": [{"kind": "domain", "value": "app.example.com"}]})
+            lead = Session.create(
+                home=home, task="lead task", role="lead", provider_name="mock", model="mock",
+                scope=scope, system_prompt="test", cwd=home,
+            )
+            child = Session.create(
+                home=home, task="worker task", role="recon", provider_name="mock", model="mock",
+                scope=scope, system_prompt="test", cwd=home, parent=lead.id,
+                engagement_dir_override=lead.engagement_dir,
+            )
+            self.assertNotEqual(child.id, lead.id)
+
+            class RunningProc:
+                returncode = None
+
+                def poll(self):
+                    return None
+
+            manager = RunManager(home, Config.from_dict({"workspace": tmp}, home=home))
+            manager.started_at = "2000-01-01T00:00:00+00:00"
+            manager.process = RunningProc()
+            self.assertEqual(manager._session().id, lead.id)
+            chat = manager.chat()
+            self.assertEqual(chat["session_id"], lead.id)
+            self.assertTrue(any(ev.get("session_id") == child.id for ev in chat["events"]))
+
+    def test_chat_merges_live_child_worker_events(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            scope = Scope({"engagement": "live", "targets": [{"kind": "domain", "value": "app.example.com"}]})
+            parent = Session.create(
+                home=home, task="lead task", role="lead", provider_name="mock", model="mock",
+                scope=scope, system_prompt="test", cwd=home,
+            )
+            child = Session.create(
+                home=home, task="recon child task", role="recon", provider_name="mock", model="mock",
+                scope=scope, system_prompt="test", cwd=home, parent=parent.id,
+                engagement_dir_override=parent.engagement_dir,
+            )
+            parent.append("assistant/message", {"content": "delegating", "model": "lead"})
+            child.append("assistant/delta", {"stream_id": "turn-1-step-1", "delta": "child live "})
+            child.append("assistant/message", {"content": "child done", "stream_id": "turn-1-step-1", "model": "recon"})
+            manager = RunManager(home, Config.from_dict({"workspace": tmp}, home=home))
+            merged = manager._merged_events(parent)
+            contents = [str((ev.get("data") or {}).get("content") or (ev.get("data") or {}).get("delta") or "") for ev in merged]
+            self.assertIn("delegating", contents)
+            self.assertIn("child live ", contents)
+            self.assertIn("child done", contents)
+            child_event = next(ev for ev in merged if ev.get("session_id") == child.id and ev.get("type") == "assistant/message")
+            self.assertTrue(child_event["is_child"])
+            self.assertEqual(child_event["session_role"], "recon")
+            self.assertEqual(child_event["session_parent"], parent.id)
+            chat = manager.chat(parent.id)
+            self.assertTrue(any(ev.get("session_id") == child.id for ev in chat["events"]))
 
     def test_progress_is_scoped_to_the_viewed_session(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -222,13 +283,14 @@ class WebUITests(unittest.TestCase):
                     headers={"Content-Type": "application/json"},
                     method="POST",
                 )
-                with self.assertRaises(urllib.error.HTTPError) as btw_error:
-                    urllib.request.urlopen(btw_request, timeout=10)
-                self.assertEqual(btw_error.exception.code, 400)
-                try:
-                    self.assertIn("no session yet", btw_error.exception.read().decode("utf-8").lower())
-                finally:
-                    btw_error.exception.close()
+                with patch.object(RunManager, "_agent_answer", return_value="parallel answer"):
+                    with urllib.request.urlopen(btw_request, timeout=10) as response:
+                        no_session_btw = json.loads(response.read().decode("utf-8"))
+                self.assertTrue(no_session_btw["handled"])
+                self.assertEqual(no_session_btw["intent"], "btw")
+                self.assertEqual(no_session_btw["answer"], "parallel answer")
+                self.assertFalse(no_session_btw["queued"])
+                self.assertEqual(no_session_btw["session_id"], "")
 
                 session = Session.create(
                     home=home,
@@ -253,10 +315,14 @@ class WebUITests(unittest.TestCase):
                     headers={"Content-Type": "application/json"},
                     method="POST",
                 )
-                with urllib.request.urlopen(btw_request, timeout=10) as response:
-                    btw_data = json.loads(response.read().decode("utf-8"))
-                self.assertTrue(btw_data["queued"])
-                self.assertTrue((session.dir / "inbox.jsonl").exists())
+                with patch.object(RunManager, "_agent_answer", return_value="parallel session answer"):
+                    with urllib.request.urlopen(btw_request, timeout=10) as response:
+                        btw_data = json.loads(response.read().decode("utf-8"))
+                self.assertTrue(btw_data["handled"])
+                self.assertEqual(btw_data["intent"], "btw")
+                self.assertEqual(btw_data["answer"], "parallel session answer")
+                self.assertFalse(btw_data["queued"])
+                self.assertFalse((session.dir / "inbox.jsonl").exists())
 
                 with patch.object(
                     RunManager, "_agent_answer", return_value="**Findings:** 1 total"
@@ -362,18 +428,20 @@ class UiRenderingTests(unittest.TestCase):
         from redloop.ui_assets import UI_HTML
 
         self.assertIn("function md(v, streaming)", UI_HTML)
-        self.assertIn("md(text, true)", UI_HTML)
+        self.assertIn("md(info.text, true)", UI_HTML)
         self.assertIn("<ul>", UI_HTML)
         self.assertIn("<blockquote>", UI_HTML)
 
     def test_ui_sends_messages_directly_to_the_run_agent(self):
         from redloop.ui_assets import UI_HTML
 
-        self.assertIn("async function runSlashCommand", UI_HTML)
-        self.assertNotIn("function streamAsk", UI_HTML)
-        self.assertNotIn("await streamAsk(", UI_HTML)
-        self.assertIn("await runSlashCommand(task, sessionId)", UI_HTML)
+        self.assertIn("async function parallelAsk", UI_HTML)
+        self.assertIn("async function streamAsk", UI_HTML)
+        self.assertIn("if (slash || S.active) { await parallelAsk(task, sessionId); return; }", UI_HTML)
         self.assertIn("fetch('/api/run'", UI_HTML)
+        self.assertIn("workerTag(info.ev)", UI_HTML)
+        self.assertIn("function workerTag(ev)", UI_HTML)
+        self.assertIn("if (s.parent) return false;", UI_HTML)
 
 
 if __name__ == "__main__":

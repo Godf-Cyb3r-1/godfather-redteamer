@@ -325,12 +325,25 @@ class RunManager:
                 pass
         if not self.started_at:
             return None
-        for row in Session.list(self.home, limit=60):
-            if str(row.get("created_at") or "") >= self.started_at:
-                try:
-                    return Session.load(self.home, str(row["id"]))
-                except Exception:
-                    continue
+        rows = [
+            row
+            for row in Session.list(self.home, limit=200)
+            if str(row.get("created_at") or "") >= self.started_at
+        ]
+        if not rows:
+            return None
+        # The run's top-level session is the lead (no parent). Child workers are
+        # created after it with parent set; never let the newest child hijack
+        # the UI's selected session.
+        roots = [row for row in rows if not row.get("parent")]
+        leads = [row for row in roots if str(row.get("role") or "") == "lead"]
+        pool = leads or roots or rows
+        pool.sort(key=lambda row: (str(row.get("created_at") or ""), str(row.get("id") or "")))
+        for row in pool:
+            try:
+                return Session.load(self.home, str(row["id"]))
+            except Exception:
+                continue
         return None
 
     def _progress(self, session: Session | None = None) -> dict[str, Any]:
@@ -386,12 +399,7 @@ class RunManager:
             # Follow the live run; never attach the last finished run to an
             # idle workspace with no selected session.
             session = self._session()
-        events: list[dict[str, Any]] = []
-        if session is not None:
-            try:
-                events = list(session.events())[-800:]
-            except Exception:
-                events = []
+        events = self._merged_events(session)
         status["events"] = events
         status["session_id"] = session.id if session is not None else ""
         status["progress"] = self._progress(session)
@@ -402,6 +410,71 @@ class RunManager:
         else:
             status["chat_log"] = []
         return status
+
+    def _merged_events(
+        self, session: Session | None, limit: int = 1200
+    ) -> list[dict[str, Any]]:
+        """Merge the selected session with every descendant worker session.
+
+        Workers run in their own session logs; the UI should see their
+        assistant deltas, messages, tool calls, and results live while the
+        parent is waiting on a delegation tool.
+        """
+        if session is None:
+            return []
+        try:
+            rows = Session.list(self.home, limit=1000)
+        except Exception:  # noqa: BLE001
+            rows = []
+        meta_by_id = {str(row.get("id")): row for row in rows}
+        children: dict[str, list[str]] = {}
+        for row in rows:
+            parent = row.get("parent")
+            if parent:
+                children.setdefault(str(parent), []).append(str(row.get("id")))
+        ordered: list[str] = []
+        seen: set[str] = set()
+        queue = [session.id]
+        while queue:
+            sid = queue.pop(0)
+            if sid in seen:
+                continue
+            seen.add(sid)
+            ordered.append(sid)
+            queue.extend(children.get(sid, []))
+        merged: list[dict[str, Any]] = []
+        for sid in ordered:
+            try:
+                target = session if sid == session.id else Session.load(self.home, sid)
+            except Exception:  # noqa: BLE001
+                continue
+            meta = meta_by_id.get(sid) or {
+                "role": target.meta.get("role"),
+                "task": target.meta.get("task"),
+                "parent": target.meta.get("parent"),
+            }
+            try:
+                events = list(target.events())
+            except Exception:  # noqa: BLE001
+                continue
+            if sid != session.id:
+                events = events[-600:]
+            for ev in events:
+                item = dict(ev)
+                item["session_id"] = sid
+                item["session_role"] = meta.get("role") or ""
+                item["session_task"] = str(meta.get("task") or "")[:160]
+                item["session_parent"] = meta.get("parent")
+                item["is_child"] = sid != session.id
+                merged.append(item)
+        merged.sort(
+            key=lambda ev: (
+                float(ev.get("time") or 0),
+                int(ev.get("seq") or 0),
+                str(ev.get("session_id") or ""),
+            )
+        )
+        return merged[-limit:]
 
     def _session_for(self, session_id: str | None = None) -> Session | None:
         """Resolve the session a chat/btw/learn call targets.
@@ -473,18 +546,23 @@ class RunManager:
             pass
 
     def btw(self, text: str, session_id: str | None = None) -> dict[str, Any]:
+        """Answer a side note in parallel through the read-only agent.
+
+        No inbox queue: the request runs while the main agent continues.
+        """
         text = str(text or "").strip()
         if not text:
             raise ValueError("text is required")
         session = self._session_for(session_id)
-        if session is None:
-            raise RuntimeError("no session yet; start a run first")
-        inbox = session.dir / "inbox.jsonl"
-        with open(inbox, "a", encoding="utf-8") as handle:
-            handle.write(json.dumps({"text": text, "source": "btw"}, ensure_ascii=False) + "\n")
-            handle.flush()
-        active = bool(self.active() and self.session_id == session.id)
-        return {"queued": True, "session_id": session.id, "active": active}
+        answer = self._agent_answer(text, session)
+        self._append_chat(session, "/btw " + text, answer, kind="answer", intent="btw")
+        return {
+            "handled": True,
+            "intent": "btw",
+            "answer": answer,
+            "session_id": session.id if session else "",
+            "queued": False,
+        }
 
     def learn(self, text: str, session_id: str | None = None) -> dict[str, Any]:
         raw = str(text or "").strip()
@@ -531,37 +609,37 @@ class RunManager:
                 "session_id": session.id if session else "",
                 "stopped": bool(result.get("stopped")),
             }
+        if lowered == "/learn" or lowered.startswith("/learn "):
+            return self.learn(text, session_id)
+        intent = "agent"
+        prompt = text
         if lowered == "/btw" or lowered.startswith("/btw "):
             note = text[4:].strip()
             if not note:
                 return {"handled": True, "intent": "btw", "answer": "Use /btw <note>."}
-            try:
-                queued = self.btw(note, session_id)
-            except RuntimeError as exc:
-                return {"handled": True, "intent": "btw", "answer": str(exc), "session_id": "", "queued": False}
-            session = self._session_for(session_id)
-            answer = (
-                "BTW note queued for the next agent step."
-                if queued.get("active")
-                else "BTW note saved for the next run."
-            )
-            self._append_chat(session, text, answer, kind="btw", intent="btw")
-            return {"handled": True, "intent": "btw", "answer": answer, **queued}
-        if lowered == "/learn" or lowered.startswith("/learn "):
-            return self.learn(text, session_id)
+            intent = "btw"
+            prompt = note
         session = self._session_for(session_id)
-        answer = self._agent_answer(text, session)
-        self._append_chat(session, text, answer, kind="answer", intent="agent")
+        answer = self._agent_answer(prompt, session)
+        self._append_chat(session, text, answer, kind="answer", intent=intent)
         return {
             "handled": True,
-            "intent": "agent",
+            "intent": intent,
             "answer": answer,
             "session_id": session.id if session else "",
         }
 
+    def _is_active_session(self, session: Session | None) -> bool:
+        if session is None or not self.active():
+            return False
+        if self.session_id and self.session_id == session.id:
+            return True
+        current = self._session()
+        return bool(current and current.id == session.id)
+
     def _agent_answer(self, text: str, session: Session | None, on_delta: Any = None) -> str:
         """Pass the whole message to the model with the engagement dossier."""
-        active = bool(session and self.active() and self.session_id == session.id)
+        active = self._is_active_session(session)
         return answer_question(
             self.home,
             session.id if session else None,
@@ -572,16 +650,30 @@ class RunManager:
         )
 
     def ask_stream(self, text: str, session_id: str | None = None):
-        """Yield SSE-ready events for a message, streaming model deltas."""
+        """Yield SSE-ready events for a message, streaming model deltas.
+
+        Side notes (/btw) and messages sent while a run is active are answered
+        by a parallel read-only model call; they are never queued behind the
+        running agent.
+        """
         text = str(text or "").strip()
         if not text:
             yield {"type": "final", "handled": True, "intent": "empty", "answer": "", "session_id": ""}
             return
         lowered = text.lower()
-        if lowered == "/stop" or lowered.startswith("/stop ") or lowered == "/btw" or lowered.startswith("/btw ") or lowered == "/learn" or lowered.startswith("/learn "):
+        if lowered == "/stop" or lowered.startswith("/stop ") or lowered == "/learn" or lowered.startswith("/learn "):
             result = self.ask(text, session_id)
             yield {"type": "final", **result}
             return
+        intent = "agent"
+        prompt = text
+        if lowered == "/btw" or lowered.startswith("/btw "):
+            note = text[4:].strip()
+            if not note:
+                yield {"type": "final", "handled": True, "intent": "btw", "answer": "Use /btw <note>."}
+                return
+            intent = "btw"
+            prompt = note
         session = self._session_for(session_id)
         events: queue.Queue[dict[str, Any]] = queue.Queue()
 
@@ -591,14 +683,14 @@ class RunManager:
 
         def work() -> None:
             try:
-                answer = self._agent_answer(text, session, on_delta=on_delta)
+                answer = self._agent_answer(prompt, session, on_delta=on_delta)
                 if session is not None:
-                    self._append_chat(session, text, answer, kind="answer", intent="agent")
+                    self._append_chat(session, text, answer, kind="answer", intent=intent)
                 events.put(
                     {
                         "type": "final",
                         "handled": True,
-                        "intent": "agent",
+                        "intent": intent,
                         "answer": answer,
                         "session_id": session.id if session else "",
                     }
@@ -608,7 +700,7 @@ class RunManager:
                     {
                         "type": "final",
                         "handled": True,
-                        "intent": "agent",
+                        "intent": intent,
                         "answer": f"Agent failed: {type(exc).__name__}: {exc}",
                         "session_id": session.id if session else "",
                         "error": True,
