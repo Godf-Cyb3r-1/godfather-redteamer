@@ -100,13 +100,15 @@ def normalize_hosts(
 def resolve_hosts(
     hosts: list[str],
     scope: Any = None,
-    max_hosts: int = 60,
-    workers: int = 12,
+    max_hosts: int = 300,
+    workers: int = 16,
 ) -> dict[str, Any]:
     resolved: list[dict[str, Any]] = []
     unresolved: list[dict[str, str]] = []
     rejected: list[dict[str, str]] = []
-    selected = list(dict.fromkeys(str(host).lower().rstrip(".") for host in hosts))[: max(1, max_hosts)]
+    unique = list(dict.fromkeys(str(host).lower().rstrip(".") for host in hosts))
+    selected = unique[: max(1, max_hosts)]
+    deferred = unique[max(1, max_hosts):]
 
     def resolve(host: str) -> dict[str, Any]:
         try:
@@ -139,7 +141,12 @@ def resolve_hosts(
     resolved.sort(key=lambda item: item["host"])
     unresolved.sort(key=lambda item: item["host"])
     rejected.sort(key=lambda item: item["host"])
-    return {"resolved": resolved, "unresolved": unresolved, "rejected": rejected}
+    return {
+        "resolved": resolved,
+        "unresolved": unresolved,
+        "rejected": rejected,
+        "deferred": sorted(deferred),
+    }
 
 
 def _is_ip(value: str) -> bool:

@@ -199,29 +199,45 @@ def build_network_tools() -> list[ToolSpec]:
         normalized = normalize_hosts(
             values, ctx.scope, mx_only=mx_only, reject_mx_like=True
         )
-        max_hosts = min(max(int(args.get("max_hosts") or 60), 1), 300)
+        max_hosts = min(max(int(args.get("max_hosts") or 300), 1), 500)
         if bool(args.get("resolve", True)):
             resolved = resolve_hosts(
                 normalized["accepted"], ctx.scope, max_hosts=max_hosts
             )
         else:
-            resolved = {"resolved": [], "unresolved": [], "rejected": []}
+            resolved = {"resolved": [], "unresolved": [], "rejected": [], "deferred": []}
         if ctx.graph is not None:
             from ..world.projector import GraphProjector
 
             projector = GraphProjector(ctx.graph, ctx.scope)
             for host in normalized["accepted"][:max_hosts]:
                 projector.project_host_hint(host, "host_triage")
+        resolved_rows = [
+            {
+                "host": item["host"],
+                "addresses": (item.get("addresses") or [])[:6],
+                "address_count": len(item.get("addresses") or []),
+                **({"private": True} if item.get("private") else {}),
+            }
+            for item in resolved["resolved"]
+        ]
         return ToolResult(
             json_dumps(
                 {
-                    "accepted": normalized["accepted"][:max_hosts],
-                    "rejected": normalized["rejected"][:100],
-                    "mx_only": sorted(mx_only)[:100],
-                    "resolved": resolved["resolved"][:max_hosts],
-                    "unresolved": resolved["unresolved"][:max_hosts],
-                    "rejected_after_resolution": resolved["rejected"][:100],
+                    "accepted": normalized["accepted"][:40],
                     "count": len(normalized["accepted"]),
+                    "resolved": resolved_rows,
+                    "unresolved": resolved["unresolved"],
+                    "deferred": resolved["deferred"],
+                    "rejected": normalized["rejected"][:40],
+                    "mx_only": sorted(mx_only)[:40],
+                    "rejected_after_resolution": resolved["rejected"][:40],
+                    "counts": {
+                        "resolved": len(resolved_rows),
+                        "unresolved": len(resolved["unresolved"]),
+                        "deferred": len(resolved["deferred"]),
+                        "rejected": len(normalized["rejected"]),
+                    },
                 }
             )
         )
@@ -231,7 +247,9 @@ def build_network_tools() -> list[ToolSpec]:
             name="host_triage",
             description=(
                 "Normalize discovered hostnames, strip mailboxes and MX-only names, dedupe, "
-                "scope-check, resolve, and return resolved/unresolved/rejected lists."
+                "scope-check, resolve, and return resolved/unresolved/deferred/rejected lists. "
+                "Nothing in scope is silently skipped: every host is resolved or listed as "
+                "unresolved or deferred."
             ),
             parameters={
                 "type": "object",

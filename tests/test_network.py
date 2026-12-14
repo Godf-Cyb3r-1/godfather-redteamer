@@ -3,6 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 from redloop.config import Config
 from redloop.scope import Scope
@@ -66,6 +67,53 @@ class PortParsingTests(unittest.TestCase):
             self.assertIn("mailbox", reasons["aarjav@checkout.example.com"])
             self.assertIn("MX-only", reasons["aspmx.l.example.com"])
             self.assertIn("out of scope", reasons["out.example.org"])
+
+    def test_host_triage_reports_deferred_and_compacts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            scope = Scope(
+                {
+                    "engagement": "triage-test",
+                    "targets": [{"kind": "domain", "value": "example.com", "include_subdomains": True}],
+                    "allowed_actions": ["recon"],
+                }
+            )
+            config = Config.from_dict({"workspace": tmp}, home=home)
+            ctx = ToolContext(
+                session=SimpleNamespace(id="triage"),
+                scope=scope,
+                config=config,
+                registry=None,
+                policy=None,
+                provider=None,
+                role="recon",
+                depth=0,
+                engagement_dir=home,
+                graph=None,
+            )
+            spec = {spec.name: spec for spec in build_network_tools()}["host_triage"]
+            fake = {
+                "resolved": [
+                    {"host": "a.example.com", "addresses": [f"192.0.2.{i}" for i in range(10)], "private": False}
+                ],
+                "unresolved": [{"host": "b.example.com", "reason": "gaierror"}],
+                "rejected": [],
+                "deferred": ["c.example.com"],
+            }
+            with mock.patch("redloop.tools.network.resolve_hosts", return_value=fake) as patched:
+                result = spec.handler(
+                    ctx,
+                    {"hosts": ["a.example.com", "b.example.com", "c.example.com"]},
+                )
+            self.assertFalse(result.is_error, result.content)
+            payload = json.loads(result.content)
+            self.assertLessEqual(len(result.content), 16_000)
+            self.assertEqual(payload["resolved"][0]["address_count"], 10)
+            self.assertEqual(len(payload["resolved"][0]["addresses"]), 6)
+            self.assertEqual(payload["unresolved"][0]["host"], "b.example.com")
+            self.assertEqual(payload["deferred"], ["c.example.com"])
+            self.assertEqual(payload["counts"]["deferred"], 1)
+            self.assertEqual(patched.call_args.kwargs["max_hosts"], 300)
 
 
 if __name__ == "__main__":

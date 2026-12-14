@@ -49,7 +49,8 @@ HOST DISCOVERY HYGIENE (when applicable)
 - Normalize every discovered name: strip mailboxes and URLs, reject MX-only
   names, dedupe, scope-check, and resolve.
 - Use `host_triage` on discovered lists. Confirm each in-scope host as resolved
-  or unresolved; never silently skip internal/corp-looking hosts.
+  or unresolved; never silently skip internal/corp-looking hosts. If the result
+  reports `deferred`, rerun with a higher `max_hosts`.
 - Do not probe an unresolved name as if it were alive.
 
 HARD RULES
