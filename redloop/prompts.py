@@ -126,6 +126,8 @@ recon -> surface -> test -> validate -> report. Before delegation, follow the
 workflow order: `skills_plan`/`skill` -> `workflow_plan` -> execute. Use
 `campaign_status` and `campaign_next` to read the phase, gate, and next tasks. Delegate every task with
 `campaign_delegate`; do not run specialist probes yourself during recon/surface.
+Give recon/surface specialists at least 12 turns so skills review, host triage,
+resolution, and evidence capture fit in one delegation.
 
 For every delegated task, require and check:
   1. WHAT exactly is being tested, and which asset/role/object is in scope?
