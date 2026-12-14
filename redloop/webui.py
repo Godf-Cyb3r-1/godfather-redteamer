@@ -11,6 +11,7 @@ from __future__ import annotations
 import ipaddress
 import json
 import os
+import queue
 import secrets
 import subprocess
 import sys
@@ -564,7 +565,7 @@ class RunManager:
             "session_id": session.id if session else "",
         }
 
-    def _agent_answer(self, text: str, session: Session | None) -> str:
+    def _agent_answer(self, text: str, session: Session | None, on_delta: Any = None) -> str:
         """Answer any question from the engagement dossier, read-only."""
         active = bool(session and self.active() and self.session_id == session.id)
         return answer_question(
@@ -573,7 +574,68 @@ class RunManager:
             text,
             self.chat_config,
             active=active,
+            on_delta=on_delta,
         )
+
+    def ask_stream(self, text: str, session_id: str | None = None):
+        """Yield SSE-ready events for a chat message, streaming question deltas."""
+        text = str(text or "").strip()
+        intent = classify(text)
+        if intent.kind != "question":
+            result = self.ask(text, session_id)
+            yield {"type": "final", **result}
+            return
+        session = self._session_for(session_id)
+        if session is None:
+            result = self.ask(text, session_id)
+            yield {"type": "final", **result}
+            return
+        events: queue.Queue[dict[str, Any]] = queue.Queue()
+
+        def on_delta(delta: str) -> None:
+            if delta:
+                events.put({"type": "delta", "text": delta})
+
+        def work() -> None:
+            try:
+                answer = self._agent_answer(text, session, on_delta=on_delta)
+                self._append_chat(
+                    session,
+                    text,
+                    answer,
+                    kind="answer",
+                    intent="question",
+                    topic=", ".join(intent.topics or (intent.topic,)),
+                )
+                events.put(
+                    {
+                        "type": "final",
+                        "handled": True,
+                        "intent": "question",
+                        "topic": intent.topic,
+                        "answer": answer,
+                        "session_id": session.id,
+                    }
+                )
+            except Exception as exc:  # noqa: BLE001 - stream errors become a final event
+                events.put(
+                    {
+                        "type": "final",
+                        "handled": True,
+                        "intent": "question",
+                        "topic": intent.topic,
+                        "answer": f"Chat failed: {type(exc).__name__}: {exc}",
+                        "session_id": session.id,
+                        "error": True,
+                    }
+                )
+
+        threading.Thread(target=work, daemon=True).start()
+        while True:
+            event = events.get()
+            yield event
+            if event.get("type") == "final":
+                break
 
     def stop(self) -> dict[str, Any]:
         with self.lock:
@@ -688,6 +750,35 @@ def make_handler(home: Path, base_config: Config):
                     self._json(200, manager.test_provider(payload))
                 except Exception as exc:  # noqa: BLE001
                     self._json(400, {"error": str(exc)})
+                return
+            if path == "/api/ask/stream":
+                try:
+                    length = int(self.headers.get("Content-Length") or 0)
+                    payload = json.loads(self.rfile.read(length).decode("utf-8"))
+                    text = str(payload.get("text") or "")
+                    session_id = str(payload.get("session_id") or "")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/event-stream")
+                    self.send_header("Cache-Control", "no-store")
+                    self.send_header("Connection", "close")
+                    self.end_headers()
+                    for event in manager.ask_stream(text, session_id):
+                        frame = "data: " + json_dumps(event) + "\n\n"
+                        self.wfile.write(frame.encode("utf-8"))
+                        self.wfile.flush()
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
+                except Exception as exc:  # noqa: BLE001
+                    try:
+                        frame = "data: " + json_dumps(
+                            {"type": "final", "handled": True, "answer": f"Chat failed: {exc}"}
+                        ) + "\n\n"
+                        self.wfile.write(frame.encode("utf-8"))
+                        self.wfile.flush()
+                    except Exception:
+                        pass
+                finally:
+                    self.close_connection = True
                 return
             if path == "/api/ask":
                 try:

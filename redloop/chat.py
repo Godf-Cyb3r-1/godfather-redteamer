@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import secrets
 from pathlib import Path
+from typing import Any
 
 from .config import Config
 from .intent import load_session, state_context
@@ -42,6 +43,7 @@ def answer_question(
     text: str,
     config: Config,
     active: bool | None = None,
+    on_delta: Any = None,
 ) -> str:
     """Answer an arbitrary engagement question from the dossier, read-only."""
     session = load_session(home, session_id)
@@ -74,10 +76,11 @@ def answer_question(
         + dossier
     )
     try:
-        response = provider.complete(
-            [{"role": "system", "content": system}, {"role": "user", "content": text}],
-            [],
-        )
+        messages = [{"role": "system", "content": system}, {"role": "user", "content": text}]
+        if hasattr(provider, "stream"):
+            response = provider.stream(messages, [], on_delta=on_delta)
+        else:
+            response = provider.complete(messages, [])
         answer = (response.content or "").strip()
         return answer or dossier
     except Exception as exc:  # noqa: BLE001 - chat fallback must not fail the UI

@@ -74,6 +74,14 @@ QUESTION_STARTS = (
     "could you",
     "would you",
     "tell me",
+    "summarize",
+    "summarise",
+    "explain",
+    "describe",
+    "compare",
+    "review",
+    "analyze",
+    "analyse",
 )
 
 RUN_VERBS = (

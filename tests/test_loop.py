@@ -185,6 +185,39 @@ class LoopTests(unittest.TestCase):
             self.assertTrue(any("CAMPAIGN GATE" in r["data"]["content"] for r in results))
             self.assertTrue(any(e["type"] == "campaign/state" for e in session.events()))
 
+    def test_agent_streams_assistant_deltas(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            config = make_config(home)
+            scope = make_scope()
+            session = Session.create(
+                home=home,
+                task="stream",
+                role="lead",
+                provider_name="mock",
+                model="mock",
+                scope=scope,
+                system_prompt="test",
+                cwd=home,
+            )
+            provider = MockProvider([{"content": "streamed assistant text"}])
+            loop = AgentLoop(
+                session=session,
+                provider=provider,
+                registry=ToolRegistry(build_misc_tools()),
+                scope=scope,
+                config=config,
+                role="lead",
+                policy=Policy(config, scope, AutoApprover(True)),
+                system_prompt="test",
+            )
+            result = loop.run("stream", max_turns=1)
+            self.assertEqual(result, "streamed assistant text")
+            events = list(session.events())
+            self.assertTrue(any(event["type"] == "assistant/delta" for event in events))
+            final = [event for event in events if event["type"] == "assistant/message"][-1]
+            self.assertTrue(final["data"].get("stream_id"))
+
     def test_unknown_tool(self):
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)

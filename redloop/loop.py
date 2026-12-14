@@ -21,6 +21,7 @@ from .session import Session
 from .tools.base import ToolContext, ToolResult
 from .tools.registry import ToolRegistry
 from .util import json_dumps
+from .workflow import WorkflowState, check_workflow
 
 
 class AgentLoop:
@@ -45,6 +46,7 @@ class AgentLoop:
         signals: Any = None,
         knowledge: Any = None,
         campaign: Any = None,
+        workflow: WorkflowState | None = None,
     ):
         self.session = session
         self.provider = provider
@@ -66,6 +68,7 @@ class AgentLoop:
         self.signals = signals
         self.knowledge = knowledge
         self.campaign = campaign
+        self.workflow = workflow
         self._planner_ran = False
         self.context = ContextCompiler(session, config, context_store) if context_store is not None or config.context_mode != "full" else None
         self.projector = None
@@ -91,6 +94,7 @@ class AgentLoop:
             cookies=self.cookies,
             signals=signals,
             knowledge=knowledge,
+            workflow=self.workflow,
         )
     def run(self, task: str, max_turns: int | None = None) -> str:
         self.turn += 1
@@ -99,6 +103,17 @@ class AgentLoop:
         self.session.append("user/message", {"content": task, "source": "user"})
         self._auto_knowledge(task, "task")
         budget = max(1, int(max_turns or self.config.max_turns))
+        if self.workflow is not None:
+            self.workflow = WorkflowState()
+            self.ctx.workflow = self.workflow
+        workflow_note = ""
+        if self.workflow is not None:
+            workflow_note = (
+                "[WORKFLOW CONTROL] Before any delegation or active/test tool:\n"
+                "1. Call skills_plan(task=...) or skill(id=...) and review the skill output.\n"
+                "2. Call workflow_plan(objective=..., skills=[...], steps=[...], obligations=[...]).\n"
+                "3. Execute the plan. State-only tools are allowed before the plan."
+            )
         campaign_note = ""
         if self.campaign is not None:
             try:
@@ -112,12 +127,20 @@ class AgentLoop:
 
         for step in range(1, budget + 1):
             self._drain_inbox()
-            if self.campaign is not None and self.config.autonomy == "planner":
+            if (
+                self.campaign is not None
+                and self.config.autonomy == "planner"
+                and (self.workflow is None or self.workflow.plan_recorded)
+            ):
                 campaign_batch = self.campaign.next_batch(limit=self.config.planner_batch)
                 if campaign_batch:
                     self._run_plan_batch(campaign_batch, turn, step)
                     continue
-            if self.controller is not None and self.config.autonomy == "planner":
+            if (
+                self.controller is not None
+                and self.config.autonomy == "planner"
+                and (self.workflow is None or self.workflow.plan_recorded)
+            ):
                 batch, deferred = self.controller.next_batch()
                 if batch:
                     self._run_plan_batch(batch, turn, step)
@@ -146,11 +169,36 @@ class AgentLoop:
                 messages = [{"role": "system", "content": self.system_prompt}] + bundle.messages
             else:
                 messages = [{"role": "system", "content": self.system_prompt}] + self.session.messages()
-            notes = "\n\n".join(part for part in (campaign_note, plan_note) if part)
+            notes = "\n\n".join(part for part in (workflow_note, campaign_note, plan_note) if part)
             if notes:
                 messages = [messages[0], {"role": "user", "content": notes}] + messages[1:]
+            stream_id = f"turn-{turn}-step-{step}"
+            delta_buffer: list[str] = []
+            last_flush = 0.0
+
+            def flush_delta(force: bool = False) -> None:
+                nonlocal last_flush
+                if not delta_buffer:
+                    return
+                now = time.monotonic()
+                if force or now - last_flush >= 0.20:
+                    self.session.append(
+                        "assistant/delta",
+                        {"stream_id": stream_id, "delta": "".join(delta_buffer)},
+                    )
+                    delta_buffer.clear()
+                    last_flush = now
+
+            def on_delta(text: str) -> None:
+                delta_buffer.append(str(text))
+                flush_delta()
+
             try:
-                response = self.provider.complete(messages, tool_schemas)
+                if hasattr(self.provider, "stream"):
+                    response = self.provider.stream(messages, tool_schemas, on_delta=on_delta)
+                else:
+                    response = self.provider.complete(messages, tool_schemas)
+                flush_delta(force=True)
             except Exception as exc:  # noqa: BLE001 - provider failures are operational
                 self.session.append("error", {"message": str(exc), "phase": "provider", "step": step})
                 self.session.append("turn/end", {"turn": turn, "reason": "provider_error", "steps": step})
@@ -160,6 +208,7 @@ class AgentLoop:
                 "assistant/message",
                 {
                     "content": response.content,
+                    "stream_id": stream_id,
                     "tool_calls": [
                         {"id": c.id, "name": c.name, "arguments": c.arguments} for c in response.tool_calls
                     ],
@@ -189,41 +238,49 @@ class AgentLoop:
                         is_error=True,
                     )
                 else:
-                    campaign_allowed, campaign_reason = (True, "")
-                    if self.campaign is not None:
-                        if (
-                            call.name == "finish"
-                            and not bool((call.arguments or {}).get("force"))
-                            and not self.campaign.complete()
-                        ):
-                            status = self.campaign.status()
-                            next_text = "; ".join(
-                                str(task.get("objective") or "")
-                                for task in (status.get("next") or [])[:3]
-                            )
-                            campaign_allowed = False
-                            campaign_reason = (
-                                "finish is blocked while campaign tasks remain. "
-                                f"Phase: {status.get('phase')}. Next: {next_text or 'none'}. "
-                                "Delegate with campaign_delegate or mark blocked with campaign_update; "
-                                "use force=true with a reason for an operator override."
-                            )
-                        else:
-                            campaign_allowed, campaign_reason = self.campaign.gate_tool(
-                                call.name, call.arguments
-                            )
-                    if not campaign_allowed:
+                    workflow_allowed, workflow_reason = check_workflow(self.workflow, call.name)
+                    if not workflow_allowed:
                         result = ToolResult(
-                            f"CAMPAIGN GATE: {campaign_reason}",
+                            f"WORKFLOW GATE: {workflow_reason}",
                             is_error=True,
-                            meta={"campaign_gate": True},
+                            meta={"workflow_gate": True},
                         )
                     else:
-                        allowed, reason = self.policy.require(spec, call.arguments)
-                        if not allowed:
-                            result = ToolResult(f"DENIED: {reason}", is_error=True, meta={"denied": True})
+                        campaign_allowed, campaign_reason = (True, "")
+                        if self.campaign is not None:
+                            if (
+                                call.name == "finish"
+                                and not bool((call.arguments or {}).get("force"))
+                                and not self.campaign.complete()
+                            ):
+                                status = self.campaign.status()
+                                next_text = "; ".join(
+                                    str(task.get("objective") or "")
+                                    for task in (status.get("next") or [])[:3]
+                                )
+                                campaign_allowed = False
+                                campaign_reason = (
+                                    "finish is blocked while campaign tasks remain. "
+                                    f"Phase: {status.get('phase')}. Next: {next_text or 'none'}. "
+                                    "Delegate with campaign_delegate or mark blocked with campaign_update; "
+                                    "use force=true with a reason for an operator override."
+                                )
+                            else:
+                                campaign_allowed, campaign_reason = self.campaign.gate_tool(
+                                    call.name, call.arguments
+                                )
+                        if not campaign_allowed:
+                            result = ToolResult(
+                                f"CAMPAIGN GATE: {campaign_reason}",
+                                is_error=True,
+                                meta={"campaign_gate": True},
+                            )
                         else:
-                            result = self.registry.execute(call.name, call.arguments, self.ctx)
+                            allowed, reason = self.policy.require(spec, call.arguments)
+                            if not allowed:
+                                result = ToolResult(f"DENIED: {reason}", is_error=True, meta={"denied": True})
+                            else:
+                                result = self.registry.execute(call.name, call.arguments, self.ctx)
                 elapsed = int((time.monotonic() - started) * 1000)
                 result_event = self.session.append(
                     "tool/result",
@@ -237,6 +294,11 @@ class AgentLoop:
                         "evidence_id": result.evidence_id,
                     },
                 )
+                if self.workflow is not None and not result.is_error:
+                    if call.name in {"skills_plan", "skill"}:
+                        self.workflow.skills_reviewed = True
+                    if call.name == "workflow_plan":
+                        self.workflow.plan_recorded = True
                 if self.campaign is not None and call.name == "record_finding" and not result.is_error:
                     try:
                         self.campaign.refresh()

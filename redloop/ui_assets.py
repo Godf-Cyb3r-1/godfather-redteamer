@@ -229,7 +229,7 @@ UI_HTML = r"""<!doctype html>
               </div>
             </div>
           </div>
-          <div class="hint">Enter to send · Shift+Enter for a new line · status questions are answered from state · /btw &lt;note&gt; queues a side note (works stopped too)</div>
+          <div class="hint">Enter to send · Shift+Enter for a new line · answers stream from engagement state · workflow: skills → plan → execute · /btw &lt;note&gt; queues a side note (works stopped too)</div>
         </div>
       </div>
     </section>
@@ -261,7 +261,7 @@ const S = {
   },
   task: '', events: [], eventKey: '', active: false, runId: '', sessionId: '',
   selectedSession: '', sessions: [], sessionFilter: '', tab: 'engagement', autoScroll: true, newDraft: false,
-  localChat: []
+  localChat: [], streaming: false
 };
 const GROUPS = [
   {id:'engagement', label:'Engagement', fields:[
@@ -408,6 +408,48 @@ async function loadDefaults() {
   } catch (e) {}
   syncScope();
 }
+function clearStream() {
+  const el = document.getElementById('streamBubble');
+  if (el) el.remove();
+}
+function appendStream(text) {
+  if (!text) return;
+  const messages = $('messages');
+  messages.style.display = 'flex';
+  let el = document.getElementById('streamBubble');
+  if (!el) {
+    el = document.createElement('div');
+    el.id = 'streamBubble';
+    el.className = 'msg assistant';
+    el.innerHTML = '<div class="avatar">AI</div><div class="bubble"><div class="content"></div><div class="meta">streaming</div></div>';
+    messages.appendChild(el);
+  }
+  el.querySelector('.content').textContent += text;
+  const chat = $('chat');
+  chat.scrollTop = chat.scrollHeight;
+}
+async function streamAsk(text, sessionId, onEvent) {
+  const r = await fetch('/api/ask/stream', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({text, session_id: sessionId})});
+  if (!r.ok) { const body = await r.text(); throw new Error(body || ('HTTP ' + r.status)); }
+  if (!r.body) throw new Error('streaming unsupported');
+  const reader = r.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  while (true) {
+    const {value, done} = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, {stream:true});
+    let idx;
+    while ((idx = buffer.indexOf('\n\n')) >= 0) {
+      const frame = buffer.slice(0, idx);
+      buffer = buffer.slice(idx + 2);
+      for (const line of frame.split('\n')) {
+        if (!line.startsWith('data: ')) continue;
+        try { onEvent(JSON.parse(line.slice(6))); } catch (e) {}
+      }
+    }
+  }
+}
 async function start() {
   if (!$('task').value.trim() && S.selectedSession) $('task').value = 'Continue the engagement from where it left off.';
   const task = $('task').value.trim();
@@ -415,13 +457,19 @@ async function start() {
   const sessionId = S.active ? (S.sessionId || S.selectedSession || '') : (S.selectedSession || S.sessionId || '');
   $('startBtn').disabled = true; $('startBtn').textContent = 'Checking…';
   try {
-    // Questions and /btw are answered/queued from state without starting a run.
-    const ar = await fetch('/api/ask', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({text: task, session_id: sessionId})});
-    const ad = await ar.json();
-    if (ar.ok && ad.handled) {
+    // Questions and /btw stream from the engagement dossier without starting a run.
+    S.streaming = true; clearStream();
+    let final = null;
+    await streamAsk(task, sessionId, ev => {
+      if (ev.type === 'delta') appendStream(ev.text || '');
+      else if (ev.type === 'final') final = ev;
+    });
+    S.streaming = false; clearStream();
+    if (!final) throw new Error('stream ended without a final event');
+    if (final.handled) {
       $('task').value = '';
-      if (!ad.session_id) S.localChat.push({time: Date.now(), question: task, answer: ad.answer});
-      toast(ad.intent === 'btw' ? (ad.queued ? 'BTW queued' : 'BTW not queued') : (ad.intent === 'stop' ? 'Stop requested' : 'Answered'));
+      if (!final.session_id) S.localChat.push({time: Date.now(), question: task, answer: final.answer});
+      toast(final.intent === 'btw' ? (final.queued ? 'BTW queued' : 'BTW not queued') : (final.intent === 'stop' ? 'Stop requested' : 'Answered'));
       await refresh();
       return;
     }
@@ -451,8 +499,8 @@ async function start() {
     $('runPill').style.display = 'inline-flex'; $('runPill').textContent = 'run ' + d.run_id;
     toast('Engagement started');
     await refresh();
-  } catch (e) { toast('Start failed: ' + e); }
-  finally { $('startBtn').disabled = false; $('startBtn').textContent = (S.selectedSession && !S.newDraft) ? 'Continue session' : 'Start scan'; }
+  } catch (e) { S.streaming = false; clearStream(); toast('Start failed: ' + e); }
+  finally { S.streaming = false; clearStream(); $('startBtn').disabled = false; $('startBtn').textContent = (S.selectedSession && !S.newDraft) ? 'Continue session' : 'Start scan'; }
 }
 async function stop() {
   try { await fetch('/api/stop', {method:'POST'}); toast('Stop requested'); await refresh(); }
@@ -468,7 +516,17 @@ function renderEvents(data) {
   S.eventKey = key; S.events = events;
   const messages = $('messages');
   const calls = new Map();
-  for (const ev of events) if (ev.type === 'tool/call') calls.set(ev.data?.call_id, ev.data);
+  const deltaMap = new Map();
+  const finalized = new Set();
+  for (const ev of events) {
+    if (ev.type === 'tool/call') calls.set(ev.data?.call_id, ev.data);
+    else if (ev.type === 'assistant/delta') {
+      const d = ev.data || {}; const id = d.stream_id || 'stream';
+      deltaMap.set(id, (deltaMap.get(id) || '') + String(d.delta || ''));
+    } else if (ev.type === 'assistant/message' && ev.data?.stream_id) {
+      finalized.add(ev.data.stream_id);
+    }
+  }
   const html = [];
   for (const ev of events) {
     const d = ev.data || {};
@@ -502,6 +560,10 @@ function renderEvents(data) {
     } else if (ev.type === 'error') {
       html.push(`<div class="sys" style="color:#ffb4ab;border-color:#5c2f2a">error · ${esc(d.message||'')}</div>`);
     }
+  }
+  for (const [id, text] of deltaMap) {
+    if (finalized.has(id) || !text.trim()) continue;
+    html.push(`<div class="msg assistant"><div class="avatar">AI</div><div class="bubble"><div class="content">${md(text)}<span class="cursor">▍</span></div><div class="meta">streaming</div></div></div>`);
   }
   for (const qa of chat) {
     const meta = [qa.intent || qa.kind || 'answer', qa.topic].filter(Boolean).join(' · ');
@@ -538,6 +600,7 @@ function newSession() {
   $('task').value = ''; $('task').focus(); syncScope();
 }
 async function refresh() {
+  if (S.streaming) return;
   try {
     const endpoint = S.selectedSession ? '/api/chat?session=' + encodeURIComponent(S.selectedSession) : '/api/chat';
     const r = await fetch(endpoint); const d = await r.json();

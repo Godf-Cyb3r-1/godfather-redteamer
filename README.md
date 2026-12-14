@@ -276,6 +276,8 @@ It writes an internal `scope.json`/`config.json` under `REDLOOP_HOME/ui-runs/<id
 
 **Chat is routed by intent, not by canned answers.** The classifier decides whether a message is a question, a control command, a `/btw` side note, a greeting, help, or a new objective. Every question then goes to a read-only chat agent with an engagement dossier built from `findings.db`, `coverage.db`, `campaign.db`, the graph, evidence, recent tool calls, and recent agent messages. The dossier includes **tested** subdomains vs **discovered but not tested**, host/endpoint/parameter inventories, request counts, status mixes, findings, open obligations, campaign tasks, and report paths. The agent answers whatever is asked from those logs; there are no per-question answer templates. No tools are exposed and no target traffic is sent. The same message sent while a run is active is answered without interrupting the run. `redloop ask "how many findings"` does the same from the CLI; `redloop run --task "how many findings"` answers unless `--force-run` is passed.
 
+Chat answers stream token-by-token through `/api/ask/stream` (SSE). The UI appends deltas to a live bubble and finalizes from `chat.jsonl`; the run view remains step-streamed from the session event log. `OpenAICompatProvider.stream` assembles content, reasoning, and tool-call argument deltas, and falls back to a normal JSON response if a provider ignores `stream`.
+
 `/btw <note>` queues a side note to the selected session (or the active/latest session if none is selected). It works while a run is **stopped** too; the note is saved in `inbox.jsonl` and drained at the next agent step. The UI shows Q&A and `/btw` confirmations in `chat.jsonl`, separately from the run event log. The scope gate still applies; the UI cannot create authorization.
 
 ### How `/btw` is ingested
@@ -499,7 +501,7 @@ campaign_update {"task_id": "...", "status": "done|blocked|skipped|pending", "re
 campaign_plan
 ```
 
-A phase gate blocks test/probe tools during recon/surface. `finish` is blocked while campaign tasks remain unless called with `force=true` and a reason. Each delegated task includes an objective, target, acceptance criteria, and a required WHAT/HOW/WHY/EVIDENCE/GAPS return. The lead can mark a task blocked with the exact missing capability and continue.
+A phase gate blocks test/probe tools during recon/surface. Before any delegation or active/test tool, every lead and child agent must follow the workflow order: `skills_plan`/`skill` → `workflow_plan` → execute. The workflow gate blocks `campaign_delegate`, `spawn_subagent`, and active/test tools until the plan is recorded; state-only tools remain allowed. `workflow_plan` writes a `workflow/plan` event with the objective, skills used, ordered steps, and obligations. `finish` is blocked while campaign tasks remain unless called with `force=true` and a reason. Each delegated task includes an objective, target, acceptance criteria, and a required WHAT/HOW/WHY/EVIDENCE/GAPS return. The lead can mark a task blocked with the exact missing capability and continue.
 
 The reporter task calls `write_report` (`md`, `html`, or `latex`) and writes to `<engagement>/reports/` by default. Continuous mode stops on `campaign_complete` when all phases and the report are done, or on the usual wall-clock/cycle/no-progress limits.
 

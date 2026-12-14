@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import socket
 import ssl
 import time
@@ -18,8 +19,16 @@ def _parse_ports(value: Any) -> list[int]:
     if isinstance(value, list):
         ports = [int(p) for p in value]
     else:
+        text = str(value).strip()
+        if text.startswith("[") and text.endswith("]"):
+            try:
+                parsed = json.loads(text)
+            except json.JSONDecodeError:
+                parsed = None
+            if isinstance(parsed, list):
+                return _parse_ports(parsed)
         ports = []
-        for chunk in str(value).split(","):
+        for chunk in text.split(","):
             chunk = chunk.strip()
             if not chunk:
                 continue

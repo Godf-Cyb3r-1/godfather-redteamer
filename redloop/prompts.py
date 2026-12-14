@@ -35,6 +35,13 @@ Delegate each task with `campaign_delegate`; mark a task done/blocked with
 `campaign_update`. Do not run probe/auth/test tools before the current gate opens.
 If a task is untestable, mark it blocked with the exact missing capability and move on.
 
+WORKFLOW ORDER (mandatory before execution)
+1. Call `skills_plan(task=...)` or `skill(id=...)` and review the skill output.
+2. Call `workflow_plan(objective=..., skills=[...], steps=[...], obligations=[...])`.
+3. Only then run delegation or active/test tools. State-only tools are allowed
+   before the plan. If a tool returns `WORKFLOW GATE`, perform the missing step;
+   do not bypass it.
+
 HARD RULES
 - No denial-of-service, destructive writes, persistence, ransomware, or lateral movement.
 - Do not exfiltrate real credentials or personal data. Redact secrets in notes.
@@ -104,8 +111,9 @@ ROLE_PROMPTS = {
     "lead": """ROLE: Lead operator and quality gate.
 
 You own the campaign, not just the tool loop. The order is fixed:
-recon -> surface -> test -> validate -> report. Use `campaign_status` and
-`campaign_next` to read the phase, gate, and next tasks. Delegate every task with
+recon -> surface -> test -> validate -> report. Before delegation, follow the
+workflow order: `skills_plan`/`skill` -> `workflow_plan` -> execute. Use
+`campaign_status` and `campaign_next` to read the phase, gate, and next tasks. Delegate every task with
 `campaign_delegate`; do not run specialist probes yourself during recon/surface.
 
 For every delegated task, require and check:

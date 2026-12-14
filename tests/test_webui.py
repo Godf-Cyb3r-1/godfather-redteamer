@@ -214,6 +214,25 @@ class WebUITests(unittest.TestCase):
                     self.assertEqual(run_data["action"], "answer")
                     self.assertIn("Findings", run_data["answer"])
 
+                def fake_stream_answer(self, text, session, on_delta=None):
+                    if on_delta:
+                        on_delta("streamed ")
+                        on_delta("answer")
+                    return "streamed answer"
+
+                stream_request = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/api/ask/stream",
+                    data=json.dumps({"text": "summarize", "session_id": session.id}).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with patch.object(RunManager, "_agent_answer", fake_stream_answer):
+                    with urllib.request.urlopen(stream_request, timeout=10) as response:
+                        stream_body = response.read().decode("utf-8")
+                self.assertIn("delta", stream_body)
+                self.assertIn("streamed answer", stream_body)
+                self.assertIn("final", stream_body)
+
                 request = urllib.request.Request(
                     f"http://127.0.0.1:{port}/api/run",
                     data=json.dumps({"targets": "app.example.com", "authorized_by": "T"}).encode("utf-8"),

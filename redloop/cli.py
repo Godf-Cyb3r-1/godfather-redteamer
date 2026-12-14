@@ -56,6 +56,8 @@ from .tools.proof import build_proof_tools
 from .tools.protocol import build_protocol_tools
 from .tools.reasoning import build_chain_tools
 from .tools.report import build_report_tool
+from .tools.workflow import build_workflow_tool
+from .workflow import WorkflowState
 from .tools.registry import ToolRegistry
 from .tools.shell import build_shell_tool
 from .tools.sandbox import build_sandbox_tools
@@ -179,6 +181,7 @@ def _registry(config: Config, eng_dir: Path, with_mcp: bool = True) -> tuple[Too
     specs.extend(build_state_tools())
     specs.extend(build_protocol_tools())
     specs.append(build_report_tool())
+    specs.append(build_workflow_tool())
     specs.extend(build_evidence_tools(EvidenceStore(eng_dir, redact=config.redact_evidence, max_bytes=config.max_evidence_bytes)))
     specs.extend(build_finding_tools(FindingStore(eng_dir)))
     specs.append(build_subagent_tool())
@@ -522,6 +525,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         signals=signals,
         knowledge=knowledge,
         campaign=campaign,
+        workflow=WorkflowState(),
     )
     loop.printer = printer
     try:

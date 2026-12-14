@@ -13,6 +13,7 @@ from ..prompts import build_system_prompt
 from ..roles import ROLE_DESCRIPTIONS, ROLE_TOOL_SETS
 from ..session import Session
 from ..util import json_dumps
+from ..workflow import WorkflowState
 
 QA_LABELS = ("WHAT:", "HOW:", "WHY:", "EVIDENCE:", "GAPS:")
 
@@ -117,6 +118,7 @@ def build_subagent_tool() -> ToolSpec:
             cookies=ctx.cookies,
             signals=ctx.signals,
             knowledge=ctx.knowledge,
+            workflow=WorkflowState(),
         )
         try:
             summary = loop.run(task, max_turns=max_turns)
@@ -219,6 +221,7 @@ def build_parallel_subagent_tool() -> ToolSpec:
             cookies=ctx.cookies,
             signals=ctx.signals,
             knowledge=ctx.knowledge,
+            workflow=WorkflowState(),
         )
         summary = loop.run(task, max_turns=max_turns)
         findings = [f for f in FindingStore(ctx.engagement_dir).list(limit=500) if f.get("session_id") == child.id]

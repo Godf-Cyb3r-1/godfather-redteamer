@@ -38,6 +38,7 @@ class ToolContext:
     cookies: Any = None
     signals: Any = None
     knowledge: Any = None
+    workflow: Any = None
 
 
 @dataclass

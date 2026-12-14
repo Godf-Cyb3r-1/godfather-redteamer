@@ -47,6 +47,8 @@ class IntentTests(unittest.TestCase):
             "status",
             "coverage",
             "how many endpoints did recon find?",
+            "summarize what has been tested",
+            "explain the current coverage",
         ):
             self.assertEqual(classify_intent(text), "question", text)
         for text in (

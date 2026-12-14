@@ -170,6 +170,161 @@ class OpenAICompatProvider:
             raw=data,
         )
 
+    def stream(
+        self,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]] | None = None,
+        on_delta: Any = None,
+    ) -> LLMResponse:
+        """Stream content deltas and return the assembled response.
+
+        Tool-call argument deltas are accumulated and parsed at the end. If the
+        provider ignores ``stream`` and returns a normal JSON body, the body is
+        parsed and delivered as one delta.
+        """
+        payload: dict[str, Any] = {
+            "model": self.model,
+            "messages": messages,
+            "temperature": self.temperature,
+            "max_tokens": self.max_tokens,
+            "stream": True,
+        }
+        if tools:
+            payload["tools"] = tools
+            payload["tool_choice"] = "auto"
+        headers = {
+            "Content-Type": "application/json",
+            "Accept": "text/event-stream",
+            "User-Agent": "redloop/0.1 (authorized-assessment)",
+        }
+        if self.api_key:
+            headers["Authorization"] = f"Bearer {self.api_key}"
+        headers.update(self.extra_headers)
+
+        req = urllib.request.Request(
+            self.endpoint,
+            data=json_dumps(payload).encode("utf-8"),
+            headers=headers,
+            method="POST",
+        )
+        content_parts: list[str] = []
+        reasoning_parts: list[str] = []
+        tool_slots: dict[int, dict[str, str]] = {}
+        usage: dict[str, Any] = {}
+        finish_reason = ""
+        model = self.model
+        raw_lines: list[str] = []
+        saw_sse = False
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                for raw_line in resp:
+                    line = raw_line.decode("utf-8", "replace").strip()
+                    if not line:
+                        continue
+                    if not line.startswith("data:"):
+                        if not saw_sse:
+                            raw_lines.append(line)
+                        continue
+                    saw_sse = True
+                    data_text = line[5:].strip()
+                    if data_text == "[DONE]":
+                        break
+                    try:
+                        event = json.loads(data_text)
+                    except json.JSONDecodeError:
+                        continue
+                    model = str(event.get("model") or model)
+                    if event.get("usage"):
+                        usage = event["usage"]
+                    choices = event.get("choices") or []
+                    if not choices:
+                        continue
+                    choice = choices[0]
+                    delta = choice.get("delta") or {}
+                    text = delta.get("content")
+                    if text:
+                        content_parts.append(str(text))
+                        if on_delta:
+                            on_delta(str(text))
+                    reasoning = delta.get("reasoning_content") or delta.get("reasoning")
+                    if reasoning:
+                        reasoning_parts.append(str(reasoning))
+                    for tc in delta.get("tool_calls") or []:
+                        idx = int(tc.get("index") or 0)
+                        slot = tool_slots.setdefault(idx, {"id": "", "name": "", "arguments": ""})
+                        if tc.get("id"):
+                            slot["id"] = str(tc["id"])
+                        fn = tc.get("function") or {}
+                        if fn.get("name"):
+                            slot["name"] = str(fn["name"])
+                        if fn.get("arguments"):
+                            slot["arguments"] += str(fn["arguments"])
+                    if choice.get("finish_reason"):
+                        finish_reason = str(choice["finish_reason"])
+        except urllib.error.HTTPError as exc:
+            body = exc.read().decode("utf-8", "replace")[:2000]
+            raise LLMError(f"HTTP {exc.code}: {body}") from exc
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            raise LLMError(f"transport error: {exc}") from exc
+
+        if not saw_sse and raw_lines:
+            try:
+                data = json.loads("".join(raw_lines))
+            except json.JSONDecodeError as exc:
+                raise LLMError(f"provider returned non-JSON stream: {''.join(raw_lines)[:500]}") from exc
+            choices = data.get("choices") or []
+            if not choices:
+                raise LLMError(f"provider returned no choices: {json_dumps(data)[:500]}")
+            choice = choices[0]
+            message = choice.get("message") or {}
+            text = str(message.get("content") or "")
+            if text:
+                content_parts.append(text)
+                if on_delta:
+                    on_delta(text)
+            reasoning = str(message.get("reasoning_content") or message.get("reasoning") or "")
+            if reasoning:
+                reasoning_parts.append(reasoning)
+            for idx, raw_call in enumerate(message.get("tool_calls") or []):
+                fn = raw_call.get("function") or {}
+                tool_slots[idx] = {
+                    "id": str(raw_call.get("id") or ""),
+                    "name": str(fn.get("name") or ""),
+                    "arguments": str(fn.get("arguments") or "{}"),
+                }
+            finish_reason = str(choice.get("finish_reason") or finish_reason)
+            model = str(data.get("model") or model)
+            usage = data.get("usage") or usage
+
+        calls: list[ToolCall] = []
+        for idx in sorted(tool_slots):
+            slot = tool_slots[idx]
+            raw_args = slot.get("arguments") or "{}"
+            try:
+                args = json.loads(raw_args) if raw_args.strip() else {}
+            except json.JSONDecodeError as exc:
+                raise LLMError(
+                    f"tool call {slot.get('name')!r} returned invalid JSON arguments: {raw_args[:500]}"
+                ) from exc
+            if not isinstance(args, dict):
+                raise LLMError(f"tool call {slot.get('name')!r} arguments are not an object")
+            calls.append(
+                ToolCall(
+                    id=slot.get("id") or f"call_{idx}_{int(time.time() * 1000)}",
+                    name=slot.get("name") or "",
+                    arguments=args,
+                    raw_arguments=raw_args,
+                )
+            )
+        return LLMResponse(
+            content="".join(content_parts),
+            tool_calls=calls,
+            usage=usage,
+            finish_reason=finish_reason,
+            model=model,
+            reasoning="".join(reasoning_parts),
+        )
+
 
 class MockProvider:
     """Deterministic provider for tests and offline demos."""
@@ -186,6 +341,19 @@ class MockProvider:
     def complete(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None = None) -> LLMResponse:
         with self._lock:
             return self._complete(messages, tools)
+
+    def stream(
+        self,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]] | None = None,
+        on_delta: Any = None,
+    ) -> LLMResponse:
+        response = self.complete(messages, tools)
+        if on_delta and response.content:
+            text = response.content
+            for index in range(0, len(text), 80):
+                on_delta(text[index : index + 80])
+        return response
 
     def _complete(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None = None) -> LLMResponse:
         if self.index >= len(self.script):
