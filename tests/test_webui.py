@@ -10,6 +10,7 @@ from http.server import ThreadingHTTPServer
 from pathlib import Path
 
 from redloop.config import Config
+from redloop.findings import FindingStore
 from redloop.scope import Scope
 from redloop.session import Session
 from redloop.webui import RunManager, _build_config, _build_scope, make_handler
@@ -115,6 +116,55 @@ class WebUITests(unittest.TestCase):
                 self.assertIn("admin receipt", inbox.read_text(encoding="utf-8"))
                 chat = manager.chat(session.id)
                 self.assertEqual(chat["session_scope"]["targets"][0]["value"], "app.example.com")
+
+    def test_idle_manager_does_not_adopt_latest_session(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            scope = Scope({"engagement": "idle", "targets": [{"kind": "domain", "value": "app.example.com"}]})
+            session = Session.create(
+                home=home,
+                task="old scan",
+                role="lead",
+                provider_name="mock",
+                model="mock",
+                scope=scope,
+                system_prompt="test",
+                cwd=home,
+            )
+            config = Config.from_dict({"workspace": tmp}, home=home)
+            manager = RunManager(home, config)
+            self.assertIsNone(manager._session())
+            self.assertIsNone(manager._session_for(None))
+            idle = manager.chat()
+            self.assertEqual(idle["session_id"], "")
+            self.assertEqual(idle["events"], [])
+            self.assertEqual(idle["chat_log"], [])
+            explicit = manager.chat(session.id)
+            self.assertEqual(explicit["session_id"], session.id)
+            self.assertEqual(explicit["session_scope"]["targets"][0]["value"], "app.example.com")
+
+    def test_progress_is_scoped_to_the_viewed_session(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            scope = Scope({"engagement": "progress", "targets": [{"kind": "domain", "value": "app.example.com"}]})
+            first = Session.create(
+                home=home, task="first", role="lead", provider_name="mock", model="mock",
+                scope=scope, system_prompt="test", cwd=home,
+            )
+            second = Session.create(
+                home=home, task="second", role="lead", provider_name="mock", model="mock",
+                scope=scope, system_prompt="test", cwd=home,
+            )
+            FindingStore(first.engagement_dir).create(
+                "Session A finding", "high", "app.example.com", "only in session A",
+                session_id=first.id,
+            )
+            config = Config.from_dict({"workspace": tmp}, home=home)
+            manager = RunManager(home, config)
+            self.assertEqual(manager._progress(first)["findings"], 1)
+            self.assertEqual(manager._progress(second)["findings"], 0)
+            self.assertEqual(manager.chat(first.id)["progress"]["findings"], 1)
+            self.assertEqual(manager.chat(second.id)["progress"]["findings"], 0)
 
     def test_ui_serves_form_and_defaults(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import secrets
 import time
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -17,8 +18,59 @@ def default_home() -> Path:
     return Path.home() / ".redloop"
 
 
-def engagement_dir(home: Path, scope: Scope) -> Path:
-    return home / "engagements" / f"{slugify(scope.engagement)}-{scope.hash[:8]}"
+def new_session_id() -> str:
+    ts = time.strftime("%Y%m%d-%H%M%S", time.gmtime())
+    return f"{ts}-{secrets.token_hex(2)}"
+
+
+def engagement_dir(home: Path, scope: Scope, session_id: str | None = None) -> Path:
+    """Directory holding one scan's engagement state (graph, findings,
+    coverage, campaign, evidence, context store).
+
+    State is scoped to a session: a new session id gets an isolated
+    directory under the scope root, so a fresh scan never inherits a
+    previous scan's graph, findings, obligations, or campaign tasks.
+    Resuming the same session reuses its directory. Omitting
+    ``session_id`` returns the legacy scope-level root (used by
+    scope-based CLI views over older data).
+    """
+    base = home / "engagements" / f"{slugify(scope.engagement)}-{scope.hash[:8]}"
+    return base / session_id if session_id else base
+
+
+def latest_engagement_dir(home: Path, scope: Scope) -> Path:
+    """Engagement directory of the newest session with this scope.
+
+    Used by scope-based CLI views (report/graph/coverage listings) now
+    that state lives per session. Falls back to the legacy scope root.
+    """
+    root = sessions_root(Path(home))
+    best: tuple[float, str, Path] | None = None
+    if root.exists():
+        for path in root.iterdir():
+            meta_path = path / "session.json"
+            if not meta_path.exists():
+                continue
+            try:
+                meta = read_json(meta_path)
+            except Exception:  # noqa: BLE001
+                continue
+            if meta.get("scope_hash") != scope.hash or not meta.get("engagement_dir"):
+                continue
+            stamp = 0.0
+            try:
+                stamp = datetime.fromisoformat(str(meta.get("created_at") or "")).timestamp()
+            except (ValueError, TypeError):
+                try:
+                    stamp = meta_path.stat().st_mtime
+                except OSError:
+                    stamp = 0.0
+            candidate = (stamp, path.name, Path(meta["engagement_dir"]))
+            if best is None or candidate[:2] > best[:2]:
+                best = candidate
+    if best is not None:
+        return best[2]
+    return engagement_dir(home, scope)
 
 
 def sessions_root(home: Path) -> Path:
@@ -45,12 +97,17 @@ class Session:
         system_prompt: str,
         cwd: str | Path,
         parent: str | None = None,
+        session_id: str | None = None,
+        engagement_dir_override: str | Path | None = None,
     ) -> "Session":
-        ts = time.strftime("%Y%m%d-%H%M%S", time.gmtime())
-        session_id = f"{ts}-{secrets.token_hex(2)}"
+        session_id = session_id or new_session_id()
         session_dir = ensure_dir(sessions_root(home) / session_id)
         ensure_dir(session_dir / "artifacts")
-        eng_dir = ensure_dir(engagement_dir(home, scope))
+        if engagement_dir_override is not None:
+            # Subagents share their parent scan's state directory explicitly.
+            eng_dir = ensure_dir(Path(engagement_dir_override))
+        else:
+            eng_dir = ensure_dir(engagement_dir(home, scope, session_id=session_id))
         ensure_dir(eng_dir / "evidence")
         write_json(eng_dir / "scope.json", scope.raw)
         meta = {

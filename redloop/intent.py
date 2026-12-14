@@ -206,20 +206,15 @@ def classify_intent(text: str) -> str:
 
 
 def load_session(home: str | Path, session_id: str | None = None) -> Session | None:
-    base = Path(home)
-    if session_id:
-        try:
-            return Session.load(base, session_id)
-        except Exception:
-            return None
-    try:
-        rows = Session.list(base, limit=1)
-    except Exception:
-        return None
-    if not rows:
+    """Load an explicitly selected session.
+
+    No session id means no session context: chat/memory must never
+    silently fall back to the newest stored session.
+    """
+    if not session_id:
         return None
     try:
-        return Session.load(base, rows[0]["id"])
+        return Session.load(Path(home), session_id)
     except Exception:
         return None
 

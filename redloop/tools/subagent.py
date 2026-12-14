@@ -94,6 +94,7 @@ def build_subagent_tool() -> ToolSpec:
             system_prompt=child_prompt,
             cwd=ctx.config.workspace,
             parent=ctx.session.id,
+            engagement_dir_override=ctx.session.engagement_dir,
         )
         if isinstance(ctx.approver, AutoApprover):
             approver = AutoApprover(ctx.approver.allow)
@@ -209,6 +210,7 @@ def build_parallel_subagent_tool() -> ToolSpec:
             system_prompt=child_prompt,
             cwd=ctx.config.workspace,
             parent=ctx.session.id,
+            engagement_dir_override=ctx.session.engagement_dir,
         )
         if isinstance(ctx.approver, AutoApprover):
             approver = AutoApprover(ctx.approver.allow)

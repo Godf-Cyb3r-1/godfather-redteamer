@@ -528,7 +528,7 @@ async function start() {
   if (!$('task').value.trim() && S.selectedSession) $('task').value = 'Continue the engagement from where it left off.';
   const task = $('task').value.trim();
   if (!task) { $('task').focus(); toast('Describe the task first'); return; }
-  const sessionId = S.active ? (S.sessionId || S.selectedSession || '') : (S.selectedSession || S.sessionId || '');
+  const sessionId = S.active ? (S.sessionId || S.selectedSession || '') : (S.selectedSession || '');
   $('startBtn').disabled = true; $('startBtn').textContent = 'Checking…';
   try {
     // Questions and /btw stream from the engagement dossier without starting a run.
@@ -684,7 +684,7 @@ async function refresh() {
     const endpoint = S.selectedSession ? '/api/chat?session=' + encodeURIComponent(S.selectedSession) : '/api/chat';
     const r = await fetch(endpoint); const d = await r.json();
     S.active = !!d.active; S.sessionId = d.session_id || '';
-    if (!S.selectedSession && !S.newDraft && d.session_id) S.selectedSession = d.session_id;
+    if (!S.selectedSession && !S.newDraft && d.active && d.session_id) S.selectedSession = d.session_id;
     if (d.session_scope && !S.newDraft) applySessionScope(d.session_scope);
     if (S.newDraft && !S.selectedSession) { d.events = []; d.session_id = ''; }
     renderSessions(d.sessions || []);

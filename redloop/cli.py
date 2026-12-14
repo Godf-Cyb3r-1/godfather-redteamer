@@ -42,7 +42,14 @@ from .reason.signals import SignalStore
 from .scope import Scope
 from .server import serve
 from .webui import serve_ui
-from .session import Session, default_home, engagement_dir, sessions_root
+from .session import (
+    Session,
+    default_home,
+    engagement_dir,
+    latest_engagement_dir,
+    new_session_id,
+    sessions_root,
+)
 from .skills import SkillRegistry, build_skill_tools
 from .tools.base import ToolContext, ToolSpec
 from .tools.http import build_http_tool
@@ -427,7 +434,15 @@ def cmd_run(args: argparse.Namespace) -> int:
             if not info.get("ok"):
                 print(f"[mcp] {name}: {info.get('error') or 'not ready'} (log: {info.get('log')})")
 
-    eng_dir = engagement_dir(cfg.home, scope)
+    # Engagement state is per session: a resumed session reuses its own
+    # directory; a new session starts with isolated graph/findings/
+    # coverage/campaign/evidence/context state.
+    if session is not None:
+        eng_dir = session.engagement_dir
+        pending_session_id = None
+    else:
+        pending_session_id = new_session_id()
+        eng_dir = engagement_dir(cfg.home, scope, session_id=pending_session_id)
     registry, manager, skills, coverage = _registry(cfg, eng_dir)
     graph = GraphStore(eng_dir / "graph.db")
     context_store = ContextStore(eng_dir / "context.db")
@@ -478,6 +493,7 @@ def cmd_run(args: argparse.Namespace) -> int:
             scope=scope,
             system_prompt=system_prompt,
             cwd=cfg.workspace,
+            session_id=pending_session_id,
         )
 
     approver = _approver(args)
@@ -589,7 +605,7 @@ def cmd_scope(args: argparse.Namespace) -> int:
 def cmd_findings(args: argparse.Namespace) -> int:
     cfg = load_config(args.config)
     scope = Scope.from_file(args.scope)
-    store = FindingStore(engagement_dir(cfg.home, scope))
+    store = FindingStore(latest_engagement_dir(cfg.home, scope))
     if args.action == "list":
         rows = store.list(severity=args.severity, status=args.status, limit=args.limit)
         if args.json:
@@ -620,7 +636,7 @@ def cmd_findings(args: argparse.Namespace) -> int:
 def cmd_report(args: argparse.Namespace) -> int:
     cfg = load_config(args.config)
     scope = Scope.from_file(args.scope)
-    eng_dir = engagement_dir(cfg.home, scope)
+    eng_dir = latest_engagement_dir(cfg.home, scope)
     out = Path(args.out or f"report.{args.format}")
     path = export_report(scope, eng_dir, out, format=args.format, title=args.title)
     print(f"wrote {path}")
@@ -638,7 +654,7 @@ def cmd_ui(args: argparse.Namespace) -> int:
 def cmd_serve(args: argparse.Namespace) -> int:
     cfg = load_config(args.config)
     scope = Scope.from_file(args.scope)
-    serve(scope, engagement_dir(cfg.home, scope), cfg.home, host=args.host, port=args.port)
+    serve(scope, latest_engagement_dir(cfg.home, scope), cfg.home, host=args.host, port=args.port)
     return 0
 
 
@@ -717,7 +733,7 @@ def cmd_mcp(args: argparse.Namespace) -> int:
 def cmd_graph(args: argparse.Namespace) -> int:
     cfg = load_config(args.config)
     scope = Scope.from_file(args.scope)
-    eng_dir = engagement_dir(cfg.home, scope)
+    eng_dir = latest_engagement_dir(cfg.home, scope)
     graph = GraphStore(eng_dir / "graph.db")
 
     if args.action == "rebuild":
@@ -811,7 +827,7 @@ def cmd_coverage(args: argparse.Namespace) -> int:
     scope = Scope.from_file(args.scope)
     if not cfg.identities and isinstance(scope.raw.get("identities"), dict):
         cfg = Config.from_dict({**cfg.raw, "identities": scope.raw["identities"]}, home=cfg.home)
-    eng_dir = engagement_dir(cfg.home, scope)
+    eng_dir = latest_engagement_dir(cfg.home, scope)
     store = ObligationStore(eng_dir)
 
     if args.action == "generate":
@@ -883,7 +899,7 @@ def cmd_coverage(args: argparse.Namespace) -> int:
 def cmd_context(args: argparse.Namespace) -> int:
     cfg = load_config(args.config)
     scope = Scope.from_file(args.scope)
-    eng_dir = engagement_dir(cfg.home, scope)
+    eng_dir = latest_engagement_dir(cfg.home, scope)
     store = ContextStore(eng_dir / "context.db")
     if args.action == "stats":
         print(json_dumps(store.stats(), indent=2))
@@ -906,7 +922,7 @@ def cmd_plan(args: argparse.Namespace) -> int:
     scope = Scope.from_file(args.scope)
     if not cfg.identities and isinstance(scope.raw.get("identities"), dict):
         cfg = Config.from_dict({**cfg.raw, "identities": scope.raw["identities"]}, home=cfg.home)
-    eng_dir = engagement_dir(cfg.home, scope)
+    eng_dir = latest_engagement_dir(cfg.home, scope)
     graph = GraphStore(eng_dir / "graph.db")
     coverage = ObligationStore(eng_dir)
     ledger = AttemptLedger(eng_dir)
@@ -959,7 +975,7 @@ def cmd_chain(args: argparse.Namespace) -> int:
             raw["allow_active"] = True
         cfg = Config.from_dict(raw, home=cfg.home)
     scope = Scope.from_file(args.scope)
-    eng_dir = engagement_dir(cfg.home, scope)
+    eng_dir = latest_engagement_dir(cfg.home, scope)
     graph = GraphStore(eng_dir / "graph.db")
     chains = find_chains(graph, limit=max(args.limit, int(getattr(args, "index", 0)) + 1))
     if args.action == "execute":
@@ -977,6 +993,7 @@ def cmd_chain(args: argparse.Namespace) -> int:
             scope=scope,
             system_prompt="chain execute",
             cwd=cfg.workspace,
+            engagement_dir_override=eng_dir,
         )
         ctx = ToolContext(
             session=session,

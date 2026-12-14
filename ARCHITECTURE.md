@@ -488,13 +488,13 @@ Skills are guidance, not authorization. The scope gate, policy, and approvals st
   sessions/<id>/session.json
   sessions/<id>/events.jsonl
   sessions/<id>/artifacts/
-  engagements/<slug>-<hash8>/scope.json
-  engagements/<slug>-<hash8>/findings.db
-  engagements/<slug>-<hash8>/graph.db
-  engagements/<slug>-<hash8>/coverage.db
-  engagements/<slug>-<hash8>/context.db
-  engagements/<slug>-<hash8>/plan.db
-  engagements/<slug>-<hash8>/evidence/
+  engagements/<slug>-<hash8>/<session-id>/scope.json
+  engagements/<slug>-<hash8>/<session-id>/findings.db
+  engagements/<slug>-<hash8>/<session-id>/graph.db
+  engagements/<slug>-<hash8>/<session-id>/coverage.db
+  engagements/<slug>-<hash8>/<session-id>/context.db
+  engagements/<slug>-<hash8>/<session-id>/plan.db
+  engagements/<slug>-<hash8>/<session-id>/evidence/
   logs/
 ```
 

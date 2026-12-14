@@ -364,7 +364,7 @@ Limits you should know:
 
 ## World graph
 
-Every live session projects its observations into a SQLite property graph at `engagements/<slug>-<hash8>/graph.db`. The event log remains the source of truth; the graph is a derived view that can be rebuilt.
+Every live session projects its observations into its own SQLite property graph at `engagements/<slug>-<hash8>/<session-id>/graph.db` (subagent children share their parent session's graph). The event log remains the source of truth; the graph is a derived view that can be rebuilt.
 
 Nodes include `Engagement`, `ScopeTarget`, `Session`, `Host`, `IP`, `Service`, `Endpoint`, `Parameter`, `Certificate`, `Observation`, `Evidence`, `Finding`, and `Asset`.
 
@@ -816,18 +816,23 @@ The planner is a deterministic controller, not another LLM agent. It decides *wh
     session.json          # metadata, scope hash, system prompt
     events.jsonl          # append-only event log
     artifacts/            # full tool output, tracebacks
-  engagements/<name>-<hash8>/
-    scope.json            # scope snapshot used for the engagement
+  engagements/<name>-<hash8>/<session-id>/
+    scope.json            # scope snapshot used for this session
     findings.db           # SQLite findings
     graph.db              # derived attack graph
     coverage.db           # coverage obligations
+    campaign.db           # campaign tasks for this session
     context.db            # context DAG + compiled bundles
     plan.db               # planner attempt ledger
     evidence/             # redacted evidence records + hashes
   logs/                   # MCP stderr logs
 ```
 
-Event types: `session/start`, `turn/start`, `user/message`, `assistant/message`, `tool/call`, `tool/result`, `error`, `turn/end`. The message history sent to the model is derived from this log.
+Engagement state is **per session**: a new session starts with isolated graph, findings, coverage, campaign, evidence, and context stores; resuming a session reuses its own stores. Subagent child sessions explicitly share their parent session's directory, so one scan's delegation stays in one memory scope. Scope-based CLI views (report/graph/coverage listings) resolve the newest session for the scope. Older sessions whose metadata points at the legacy scope-level root keep working unchanged.
+
+Session selection is explicit: the UI and chat/btw endpoints target a session only when one is selected or a run is active — they never silently fall back to the newest stored session. Learned lessons (`lessons.db`) are the one deliberate exception: they are global across sessions so mistakes carry forward.
+
+Event types: `session/start`, `turn/start`, `user/message`, `assistant/message`, `tool/call`, `tool/result`, `error`, `turn/end`. The message history sent to the model is derived from this log and compiled per session (recent tail + retrieved prior events + graph slice + open obligations, within the configured token budget).
 
 Reload a session:
 

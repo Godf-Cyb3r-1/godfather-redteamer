@@ -31,7 +31,7 @@ from .intent import classify
 from .lessons import LessonStore
 from .llm import OpenAICompatProvider
 from .scope import Scope
-from .session import Session, engagement_dir
+from .session import Session
 from .ui_assets import UI_HTML
 from .util import ensure_dir, iso_ts, json_dumps
 
@@ -313,31 +313,31 @@ class RunManager:
             return None
 
     def _session(self) -> Session | None:
+        """Session of the run this manager started (active or last), else None.
+
+        Never falls back to the newest stored session: an idle workspace
+        must not silently adopt an old scan as the current one.
+        """
         if self.session_id:
             try:
                 return Session.load(self.home, self.session_id)
             except Exception:
                 pass
-        rows = Session.list(self.home, limit=60)
-        for row in rows:
-            created = str(row.get("created_at") or "")
-            if not self.started_at or created >= self.started_at:
+        if not self.started_at:
+            return None
+        for row in Session.list(self.home, limit=60):
+            if str(row.get("created_at") or "") >= self.started_at:
                 try:
                     return Session.load(self.home, str(row["id"]))
                 except Exception:
                     continue
-        if rows:
-            try:
-                return Session.load(self.home, str(rows[0]["id"]))
-            except Exception:
-                return None
         return None
 
-    def _progress(self) -> dict[str, Any]:
-        scope = self._scope()
-        if scope is None:
+    def _progress(self, session: Session | None = None) -> dict[str, Any]:
+        sess = session if session is not None else self._session()
+        if sess is None:
             return {"total": 0, "covered": 0, "gaps": 0, "blocked": 0, "ratio": 0.0, "findings": 0}
-        eng = engagement_dir(self.home, scope)
+        eng = Path(sess.engagement_dir)
         try:
             coverage = ObligationStore(eng)
             stats = coverage.stats()
@@ -371,7 +371,7 @@ class RunManager:
             "log": log,
             "sessions": sessions,
             "session_id": session.id if session else "",
-            "progress": self._progress(),
+            "progress": self._progress(session),
         }
 
     def chat(self, session_id: str | None = None) -> dict[str, Any]:
@@ -391,6 +391,8 @@ class RunManager:
             except Exception:
                 events = []
         status["events"] = events
+        status["session_id"] = session.id if session is not None else ""
+        status["progress"] = self._progress(session)
         if session is not None:
             status["session_task"] = session.meta.get("task") or ""
             status["session_scope"] = session.meta.get("scope") or {}
@@ -400,25 +402,21 @@ class RunManager:
         return status
 
     def _session_for(self, session_id: str | None = None) -> Session | None:
+        """Resolve the session a chat/btw/learn call targets.
+
+        Explicit id wins; while a run is active its session is used.
+        Otherwise there is no implicit target — memory/context are
+        session-scoped and must never silently attach to the newest
+        stored session.
+        """
         if session_id:
             try:
                 return Session.load(self.home, session_id)
             except Exception:
                 return None
         if self.active():
-            session = self._session()
-            if session is not None:
-                return session
-        try:
-            rows = Session.list(self.home, limit=1)
-        except Exception:
-            return None
-        if not rows:
-            return None
-        try:
-            return Session.load(self.home, rows[0]["id"])
-        except Exception:
-            return None
+            return self._session()
+        return None
 
     def _chat_log(self, session: Session | None) -> list[dict[str, Any]]:
         if session is None:
