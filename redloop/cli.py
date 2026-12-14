@@ -140,8 +140,8 @@ def _apply_overrides(cfg: Config, args: argparse.Namespace) -> Config:
         raw["stealth_min_delay"] = float(args.stealth_min_delay)
     if getattr(args, "stealth_max_delay", None) is not None:
         raw["stealth_max_delay"] = float(args.stealth_max_delay)
-    if getattr(args, "cleanup_traces", False):
-        raw["cleanup_traces"] = True
+    if getattr(args, "cleanup_traces", None) is not None:
+        raw["cleanup_traces"] = bool(args.cleanup_traces)
     if getattr(args, "autonomy", None):
         raw["autonomy"] = args.autonomy
     if getattr(args, "no_auto_knowledge", False):
@@ -1091,8 +1091,9 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--stealth-max-delay", type=float, help="stealth jitter maximum seconds (default 0.35)")
     run.add_argument(
         "--cleanup-traces",
-        action="store_true",
-        help="after a confirmed non-info finding, remove RedLoop's own local session traces",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="enable/disable removing RedLoop's own local session traces after a confirmed non-info finding",
     )
     run.add_argument(
         "--force-run",

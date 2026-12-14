@@ -243,7 +243,7 @@ MCP sessions are shared: `MCPManager` keeps one lock-protected `MCPClient` per s
 
 ## 7.2.1.3 Local trace cleanup
 
-`trace_cleanup.py` implements opt-in cleanup of RedLoop's own local traces (`config.cleanup_traces`, Settings → Permissions toggle, `--cleanup-traces`). After a run finishes, `cmd_run` calls `maybe_cleanup_traces(cfg, session, run_dir)`; it fires only when `FindingStore.list(status="confirmed")` contains at least one non-info finding. `cleanup_session_traces` removes allowlisted files only: session `events.jsonl`, `chat.jsonl`, `inbox*.jsonl`, files in the session `artifacts/` directory, and the current UI run's `run.log`. Session-dir containment under `REDLOOP_HOME/sessions` and run-dir containment under `REDLOOP_HOME/ui-runs` are checked via resolved paths before deletion. `session.json`, findings, evidence, reports, and target-side logs are preserved.
+`trace_cleanup.py` implements opt-in cleanup of RedLoop's own local traces (`config.cleanup_traces`, Settings → Permissions toggle, `--cleanup-traces` / `--no-cleanup-traces`; default off). After a run finishes, `cmd_run` calls `maybe_cleanup_traces(cfg, session, run_dir)`; it fires only when `FindingStore.list(status="confirmed")` contains at least one non-info finding. `cleanup_session_traces` removes allowlisted files only: session `events.jsonl`, `chat.jsonl`, `inbox*.jsonl`, files in the session `artifacts/` directory, and the current UI run's `run.log`. Session-dir containment under `REDLOOP_HOME/sessions` and run-dir containment under `REDLOOP_HOME/ui-runs` are checked via resolved paths before deletion. `session.json`, findings, evidence, reports, and target-side logs are preserved.
 
 ## 7.2.2 Lessons and host hygiene
 

@@ -303,7 +303,7 @@ The mode shapes RedLoop's own traffic and concurrency. It does not alter target-
 
 ### Local trace cleanup (opt-in)
 
-Settings → Permissions → **Remove local RedLoop traces after confirmed finding** (or `--cleanup-traces`) runs after a session finishes. It fires only when the engagement has a confirmed non-info finding and deletes RedLoop's own local trace files under `REDLOOP_HOME`:
+Settings → Permissions → **Remove local RedLoop traces after confirmed finding** toggles this on/off (off by default). On the CLI use `--cleanup-traces` to enable or `--no-cleanup-traces` to disable. It runs after a session finishes. It fires only when the engagement has a confirmed non-info finding and deletes RedLoop's own local trace files under `REDLOOP_HOME`:
 
 - session `events.jsonl`, `chat.jsonl`, `inbox*.jsonl`
 - session `artifacts/` files

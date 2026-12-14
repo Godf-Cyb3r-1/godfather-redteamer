@@ -93,6 +93,23 @@ class TraceCleanupTests(unittest.TestCase):
             cleanup_session_traces(home, session, outside.parent)
             self.assertTrue(outside.exists())
 
+    def test_cli_enable_disable_flags(self):
+        from redloop.cli import _apply_overrides, build_parser
+
+        parser = build_parser()
+        enabled_args = parser.parse_args(["run", "--cleanup-traces"])
+        disabled_args = parser.parse_args(["run", "--no-cleanup-traces"])
+        self.assertTrue(enabled_args.cleanup_traces)
+        self.assertFalse(disabled_args.cleanup_traces)
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            cfg = Config.from_dict({"workspace": tmp, "cleanup_traces": True}, home=home)
+            self.assertTrue(_apply_overrides(cfg, enabled_args).cleanup_traces)
+            self.assertFalse(_apply_overrides(cfg, disabled_args).cleanup_traces)
+            default_cfg = Config.from_dict({"workspace": tmp}, home=home)
+            untouched = parser.parse_args(["run"])
+            self.assertTrue(_apply_overrides(default_cfg, untouched).cleanup_traces is False)
+
     def test_config_and_ui_toggle(self):
         from redloop.ui_assets import UI_HTML
 
