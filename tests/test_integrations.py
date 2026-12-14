@@ -73,7 +73,7 @@ class IntegrationTests(unittest.TestCase):
             self.assertEqual(calls[-1]["arguments"]["phase"], "map")
             specs["skills_plan"].handler(ctx, {"task": "test", "phase": "nonsense"})
             self.assertNotIn("phase", calls[-1]["arguments"])
-            self.assertIn("map", specs["skills_plan"].parameters["properties"]["phase"]["enum"])
+            self.assertIn("mapped to map", specs["skills_plan"].description)
 
     def test_disallowed_mcp_tool(self):
         with tempfile.TemporaryDirectory() as tmp:

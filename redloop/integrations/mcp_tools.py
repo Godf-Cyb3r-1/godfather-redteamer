@@ -204,12 +204,16 @@ def build_mcp_integration_tools(manager: MCPManager | None, config: Config) -> l
         ),
         ToolSpec(
             name="skills_plan",
-            description="Ask the local skills index for the phased skill plan, cards to load now, and next milestone.",
+            description=(
+                "Ask the local skills index for the phased skill plan, cards to load now, "
+                "and next milestone. phase is one of scope, map, hunt, support, escalate, "
+                "validate, report; recon/surface are accepted and mapped to map."
+            ),
             parameters={
                 "type": "object",
                 "properties": {
                     "task": {"type": "string"},
-                    "phase": {"type": "string", "enum": PHASE_VALUES},
+                    "phase": {"type": "string"},
                     "hints": {"type": "array", "items": {"type": "string"}},
                     "max_load": {"type": "integer"},
                 },
