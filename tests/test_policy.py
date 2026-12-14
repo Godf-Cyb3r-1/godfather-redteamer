@@ -96,7 +96,26 @@ class PolicyTests(unittest.TestCase):
         self.assertEqual(denied.effect, "deny")
         self.assertIn("scope", denied.reason)
         empty = p.evaluate(triage, {"hosts": []})
-        self.assertEqual(empty.effect, "deny")
+        self.assertEqual(empty.effect, "allow")
+
+    def test_proxy_control_local_and_nested_targets(self):
+        s = scope()
+        p = Policy(self.cfg(), s, None)
+        proxy = spec("proxy_control", "recon")
+        ensure = p.evaluate(proxy, {"action": "ensure"})
+        self.assertEqual(ensure.effect, "allow")
+        self.assertIn("local", ensure.reason)
+        send_in = p.evaluate(
+            proxy,
+            {"action": "send", "payload": {"method": "GET", "url": "https://example.com/"}},
+        )
+        self.assertEqual(send_in.effect, "allow")
+        send_out = p.evaluate(
+            proxy,
+            {"action": "send", "payload": {"method": "GET", "url": "https://evil.org/"}},
+        )
+        self.assertEqual(send_out.effect, "deny")
+        self.assertIn("scope", send_out.reason)
 
     def test_subagent_depth(self):
         s = scope()

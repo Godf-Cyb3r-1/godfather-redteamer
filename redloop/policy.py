@@ -41,6 +41,23 @@ def _host_candidates(value: Any) -> list[str]:
     return hosts
 
 
+def _target_url(args: dict[str, Any]) -> str:
+    """Return the first URL in top-level or nested tool arguments."""
+    for key in ("url", "base_url"):
+        value = args.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    for container in ("payload", "arguments"):
+        value = args.get(container)
+        if not isinstance(value, dict):
+            continue
+        for key in ("url", "base_url"):
+            nested = value.get(key)
+            if isinstance(nested, str) and nested.strip():
+                return nested.strip()
+    return ""
+
+
 @dataclass
 class Decision:
     effect: str  # allow | ask | deny
@@ -142,7 +159,7 @@ class Policy:
             return Decision("allow", f"in-scope {method} request")
 
         if action == "recon":
-            url = str(args.get("url") or args.get("base_url") or "")
+            url = _target_url(args)
             if url:
                 decision = self.scope.check_url(url)
             else:
@@ -157,9 +174,10 @@ class Policy:
                 else:
                     candidates = _host_candidates(args.get("hosts"))
                     decisions = [self.scope.check_host(item) for item in candidates]
+                    if not decisions:
+                        return Decision("allow", "no target supplied; local/control action only")
                     if not any(item.allowed for item in decisions):
-                        reason = decisions[0].reason if decisions else "hosts is empty"
-                        return Decision("deny", f"scope: {reason}")
+                        return Decision("deny", f"scope: {decisions[0].reason}")
                     decision = next(item for item in decisions if item.allowed)
             if not decision.allowed:
                 return Decision("deny", f"scope: {decision.reason}")
