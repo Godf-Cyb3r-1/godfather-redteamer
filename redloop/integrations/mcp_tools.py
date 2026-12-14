@@ -152,7 +152,19 @@ def build_mcp_integration_tools(manager: MCPManager | None, config: Config) -> l
             payload["phase"] = phase
         if args.get("hints"):
             payload["hints"] = list(args["hints"])
-        return _mcp(ctx, manager, "skills-picker", "plan_skills", payload)
+        result = _mcp(ctx, manager, "skills-picker", "plan_skills", payload)
+        installed = str(getattr(ctx, "skills_index", "") or "").strip()
+        if result.is_error or not installed:
+            return result
+        # The external catalog may recommend cards that are not installed in
+        # this runtime. Show the exact local ids so `skill` calls succeed.
+        return ToolResult(
+            result.content
+            + "\n\n[INSTALLED REDLOOP SKILLS — pass these exact ids to `skill`]\n"
+            + installed,
+            meta=result.meta,
+            evidence_id=result.evidence_id,
+        )
 
     def tools_recommend(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
         payload = {"task": str(args.get("task") or "")}

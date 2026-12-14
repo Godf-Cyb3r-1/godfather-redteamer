@@ -74,6 +74,11 @@ class IntegrationTests(unittest.TestCase):
             specs["skills_plan"].handler(ctx, {"task": "test", "phase": "nonsense"})
             self.assertNotIn("phase", calls[-1]["arguments"])
             self.assertIn("mapped to map", specs["skills_plan"].description)
+            ctx.skills_index = "- recon-coverage: coverage\n- authz-matrix: authz"
+            enriched = specs["skills_plan"].handler(ctx, {"task": "recon", "phase": "map"})
+            self.assertFalse(enriched.is_error)
+            self.assertIn("INSTALLED REDLOOP SKILLS", enriched.content)
+            self.assertIn("recon-coverage", enriched.content)
 
     def test_skills_plan_falls_back_when_mcp_call_bridge_missing(self):
         with tempfile.TemporaryDirectory() as tmp:
