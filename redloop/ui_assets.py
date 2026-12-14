@@ -128,6 +128,7 @@ UI_HTML = r"""<!doctype html>
   .ghost { border:1px solid var(--line2); border-radius:9px; padding:8px 12px; background:#0c141c; color:var(--text); }
   .ghost:hover { border-color:#46657f; }
   .ghost.danger { color:#ffb4ab; border-color:#5c2f2a; background:#1a1010; }
+  .ghost:disabled { opacity:.5; cursor:not-allowed; }
   .hint { color:var(--muted); font-size:11px; padding:7px 2px 0; }
   dialog#settings { border:0; padding:0; background:transparent; color:var(--text); width:min(780px, calc(100vw - 28px)); max-height:min(760px, calc(100vh - 30px)); }
   dialog#settings::backdrop { background:rgba(3,7,11,.72); backdrop-filter:blur(5px); }
@@ -233,8 +234,9 @@ UI_HTML = r"""<!doctype html>
             <div class="composer-row">
               <span class="scope-chip" id="scopeChip">⚙ <b>No targets configured</b> — open settings</span>
               <div class="btns">
+                <button class="ghost" id="newScanBtn" title="Start a fresh scan (new session)">New scan</button>
                 <button class="ghost danger" id="stopBtn" style="display:none">Stop</button>
-                <button class="primary" id="startBtn">Start scan</button>
+                <button class="primary" id="startBtn">Start new scan</button>
               </div>
             </div>
           </div>
@@ -572,7 +574,7 @@ async function start() {
     toast('Engagement started');
     await refresh();
   } catch (e) { S.streaming = false; clearStream(); toast('Start failed: ' + e); }
-  finally { S.streaming = false; clearStream(); $('startBtn').disabled = false; $('startBtn').textContent = (S.selectedSession && !S.newDraft) ? 'Continue session' : 'Start scan'; }
+  finally { S.streaming = false; clearStream(); $('startBtn').disabled = false; $('startBtn').textContent = (S.selectedSession && !S.newDraft) ? 'Continue session' : 'Start new scan'; }
 }
 async function stop() {
   try { await fetch('/api/stop', {method:'POST'}); toast('Stop requested'); await refresh(); }
@@ -669,7 +671,12 @@ function renderSessions(sessions) {
 function newSession() {
   S.selectedSession = ''; S.newDraft = true; S.events = []; S.eventKey = ''; S.sessionId = ''; S.localChat = [];
   $('messages').style.display = 'none'; $('messages').innerHTML = ''; $('empty').style.display = '';
-  $('task').value = ''; $('task').focus(); syncScope();
+  $('task').value = ''; $('task').focus(); $('startBtn').textContent = 'Start new scan'; syncScope();
+}
+function startNewScan() {
+  if (S.active) { toast('Stop the current run before starting a new scan'); return; }
+  newSession();
+  toast('New scan draft — describe the objective, then press Start new scan');
 }
 async function refresh() {
   if (S.streaming) return;
@@ -684,8 +691,9 @@ async function refresh() {
     $('statusPill').className = 'pill ' + (d.active ? 'live' : (d.returncode && d.returncode !== 0 ? 'error' : ''));
     $('statusText').textContent = d.active ? 'running' : (d.returncode === null ? 'idle' : (d.returncode === 0 ? 'complete' : 'stopped'));
     $('stopBtn').style.display = d.active ? 'inline-block' : 'none';
+    $('newScanBtn').disabled = !!d.active;
     $('startBtn').style.display = d.active ? 'none' : 'inline-block';
-    $('startBtn').textContent = (S.selectedSession && !S.newDraft) ? 'Continue session' : 'Start scan';
+    $('startBtn').textContent = (S.selectedSession && !S.newDraft) ? 'Continue session' : 'Start new scan';
     $('typing').classList.toggle('on', d.active);
     $('typingText').textContent = d.active ? 'Agent is thinking, planning, or running a tool…' : '';
     const p = d.progress || {};
@@ -710,6 +718,7 @@ $('sessionSearch').oninput = () => { S.sessionFilter = $('sessionSearch').value;
 $('closeSettings').onclick = () => $('settings').close();
 $('saveSettings').onclick = () => { $('settings').close(); syncScope(); };
 $('startBtn').onclick = start;
+$('newScanBtn').onclick = startNewScan;
 $('stopBtn').onclick = stop;
 $('task').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); start(); } });
 document.querySelectorAll('[data-prompt]').forEach(b => b.onclick = () => { $('task').value = b.dataset.prompt; $('task').focus(); });

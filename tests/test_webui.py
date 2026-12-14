@@ -128,7 +128,8 @@ class WebUITests(unittest.TestCase):
                 with urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=10) as response:
                     body = response.read().decode("utf-8")
                 self.assertIn("RedLoop", body)
-                self.assertIn("Start scan", body)
+                self.assertIn("Start new scan", body)
+                self.assertIn('id="newScanBtn"', body)
                 self.assertIn("Settings", body)
                 self.assertIn("Sessions", body)
                 self.assertIn("/btw", body)
@@ -254,6 +255,15 @@ class WebUITests(unittest.TestCase):
 
 
 class UiRenderingTests(unittest.TestCase):
+    def test_new_scan_button_always_available(self):
+        from redloop.ui_assets import UI_HTML
+
+        self.assertIn('id="newScanBtn"', UI_HTML)
+        self.assertIn("$('newScanBtn').onclick = startNewScan;", UI_HTML)
+        self.assertIn("function startNewScan()", UI_HTML)
+        self.assertIn("'Start new scan'", UI_HTML)
+        self.assertIn("$('newScanBtn').disabled = !!d.active;", UI_HTML)
+
     def test_streaming_bubbles_render_markdown(self):
         from redloop.ui_assets import UI_HTML
 
