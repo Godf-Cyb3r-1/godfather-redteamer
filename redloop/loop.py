@@ -479,7 +479,11 @@ class AgentLoop:
             f"Coverage update: {update.get('new')} new obligation(s). "
             f"Total: {update.get('total')}.\n"
             + "\n".join(lines)
-            + "\nUse next_obligations to pick the highest-value test; mark outcomes with update_obligation."
+            + "\nPlan first: 3-5 actions with obligation -> tool/action -> target -> expected signal. "
+            "Use proxy_control (MITM Studio) for HTTP and browser_open/browser_action for SPA work; "
+            "http_request is fallback only. If a tool is missing, call proxy_control action=ensure or tool_ensure, "
+            "retry once, then mark the obligation blocked with the exact capability. "
+            "Mark outcomes with update_obligation."
         )
         self.session.append("user/message", {"content": content, "source": "coverage"})
         self._say(f"[coverage] {update.get('new')} new obligation(s), total {update.get('total')}")

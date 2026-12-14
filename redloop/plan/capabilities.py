@@ -43,6 +43,14 @@ CAPABILITIES: dict[str, Capability] = {
         "http.method", "http_request", ("http.method",), 1.0, 0.1,
         "probe method handling with a HEAD request",
     ),
+    "http.proxy_read": Capability(
+        "http.proxy_read", "proxy_control", ("data.exposure", "cache.deception"), 1.0, 0.1,
+        "send the read through MITM Studio; capture the flow, response, and evidence",
+    ),
+    "http.proxy_method": Capability(
+        "http.proxy_method", "proxy_control", ("http.method",), 1.0, 0.1,
+        "send a HEAD through MITM Studio; capture the flow and method handling",
+    ),
     "tls.inspect": Capability(
         "tls.inspect", "tls_info", ("transport.tls",), 1.0, 0.0,
         "inspect certificate, issuer, SAN, and negotiated parameters",
@@ -54,10 +62,6 @@ CAPABILITIES: dict[str, Capability] = {
     "dns.enumerate": Capability(
         "dns.enumerate", "subdomain_enum", ("recon.coverage",), 3.0, 0.2,
         "certificate transparency plus bounded DNS wordlist",
-    ),
-    "surface.probe": Capability(
-        "surface.probe", "api_discover", ("recon.coverage",), 2.0, 0.1,
-        "probe common API/docs surfaces",
     ),
     "ports.probe": Capability(
         "ports.probe", "port_check", ("recon.coverage",), 2.0, 0.2,
@@ -191,6 +195,11 @@ def _host_of(url: str) -> str:
         return ""
 
 
+def _mcp_http(config: Config) -> bool:
+    """Use MITM Studio as the HTTP primitive when it is configured."""
+    return bool(config.allow_mcp and (config.mcp_servers or {}).get("mitm-studio"))
+
+
 def _first_login_identity(config: Config) -> str:
     for name, item in (config.identities or {}).items():
         if isinstance(item, dict) and isinstance(item.get("login"), dict) and item["login"].get("url"):
@@ -254,7 +263,8 @@ def _action(
     obligation: dict[str, Any],
     rationale: str,
 ) -> PlannedAction:
-    url = str(args.get("url") or args.get("base_url") or "")
+    payload = args.get("payload") if isinstance(args.get("payload"), dict) else {}
+    url = str(args.get("url") or args.get("base_url") or payload.get("url") or "")
     host = _host_of(url) or str(args.get("host") or "")
     return PlannedAction(
         capability=capability.name,
@@ -330,6 +340,17 @@ def build_action(obligation: dict[str, Any], graph: Any, config: Config) -> Plan
         headers = _identity_headers(config, principal) if principal and principal != "unknown" else None
         if principal and principal != "unknown" and headers is None:
             return None
+        if _mcp_http(config):
+            proxy_payload = {"method": "GET", "url": url}
+            if headers:
+                proxy_payload["headers"] = headers
+            return _action(
+                CAPABILITIES["http.proxy_read"],
+                {"action": "send", "payload": proxy_payload},
+                obligation,
+                f"read {url} via MITM Studio"
+                + (f" as {principal}" if principal and principal != "unknown" else ""),
+            )
         args = {"url": url, "method": "GET"}
         if headers:
             args["headers"] = headers
@@ -344,6 +365,13 @@ def build_action(obligation: dict[str, Any], graph: Any, config: Config) -> Plan
         url = endpoint_url(graph, subject)
         if not url:
             return None
+        if _mcp_http(config):
+            return _action(
+                CAPABILITIES["http.proxy_method"],
+                {"action": "send", "payload": {"url": url, "method": "HEAD"}},
+                obligation,
+                f"HEAD {url} via MITM Studio",
+            )
         return _action(CAPABILITIES["http.method"], {"url": url, "method": "HEAD"}, obligation, f"HEAD {url}")
 
     if prop == "state.transition":

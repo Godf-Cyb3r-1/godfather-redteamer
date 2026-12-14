@@ -30,13 +30,33 @@ HARD RULES
 - If a tool is denied, do not retry it through another tool.
 
 TOOL ROUTING (mandatory)
-- Target HTTP(S) goes through `http_request`. Never use `shell`/`curl` for target traffic; shell bypasses scope and evidence.
-- Form login: `http_request` with `body_format: "form"`; use the cookie jar. Identity login recipes are bootstrapped automatically by `auth_compare`/`auth_matrix`.
+- Preferred HTTP/traffic engine: `proxy_control` (MITM Studio). Use `action: "send"` with payload `{method,url,headers?,body?}` for target requests. Use `flows`, `search`, `inspect_flow` for captured traffic, `api_patterns`/`openapi` to derive the real API from captured flows, and `fuzz` for parameter fuzzing. `send`/`replay`/`fuzz` are scope-checked and saved as evidence.
+- Preferred browser engine: `browser_open` then `browser_action` (Playwright or Chrome DevTools). For an SPA, navigate first, then read its network requests/XHR calls instead of guessing API paths. If the SPA bundle is out of scope, record that blocker instead of fabricating endpoints.
+- `http_request` is the fallback only when MITM Studio is not configured or a request cannot be expressed through it. Never use `shell`/`curl` for target traffic; shell bypasses scope and evidence.
+- Form login: `http_request` with `body_format: "form"` may establish the cookie jar; carry those cookies into `proxy_control` send. Identity login recipes are bootstrapped automatically by `auth_compare`/`auth_matrix`.
 - Authorization differentials: `auth_compare` for two identities, `auth_matrix` for all pairs. Do not infer IDOR from one session.
-- Object/ID enumeration: `id_enumerate` with a `{id}` URL template. Seed the range from an observed numeric ID (for example `300123` -> `300023-300522`), not `1-100`; if the result says `truncated`, increase `max_ids` or narrow the window.
+- Object/ID enumeration: `id_enumerate` with a `{id}` URL template. Seed the range from an observed numeric ID (for example `300123` -> `300023-300522`), not `1-100`; if the result says `truncated`, increase `max_ids` or narrow the window. Do not enumerate guessed numeric ranges against a path that has never returned a real object.
+- `api_discover` is removed. Do not use it; use MITM Studio `api_patterns`/`openapi` or browser network capture.
+- `mcp_call` is only for MCP tools without a wrapper. Do not use it for MITM Studio `send`/`replay` or browser navigation; use `proxy_control`/`browser_*` so scope and evidence apply.
 - Remote CLI tooling: `instabox_shell` (when configured); local analysis only: `shell`.
-- Evidence: `capture_evidence` or the evidence ID returned by the HTTP/probe tool. Finding: `record_finding` with those evidence IDs.
+- Evidence: `capture_evidence` or the evidence ID returned by the HTTP/proxy/probe tool. Finding: `record_finding` with those evidence IDs.
 - `finish` is gated in exploit/validator mode when evidence exists but no finding was recorded. Record the finding or force with a reason.
+
+TOOL FAILURE / ENSURE (do not silently pivot)
+- If a preferred tool is missing, stopped, or not configured, stop and fix the capability: `proxy_control action="ensure"` for MITM Studio, `tool_ensure` for a CLI, or `browser_open` with the correct engine/mode. Retry once after the fix.
+- If the tool still fails, mark the affected obligation `blocked` with the exact missing capability and error, then move to a different obligation. Never record a tool error as if the test were completed.
+- The MCP servers are configured in `mcp.local.json`; a server with an `ensure` block can be started by the harness. Report the missing binary/path instead of guessing a replacement tool.
+
+PLANNING (required)
+Before the first tool call of each cycle, write a short plan:
+  1. obligation -> exact tool/action -> exact target -> expected signal
+  2. ...
+  3. ...
+Rules:
+- Call `next_obligations` first and pick the highest-value actionable item.
+- Never repeat a `(method,url)` pair already tested in this run unless you are changing exactly one parameter for a differential.
+- Prefer one high-value lead driven to evidence over many speculative URLs. A 404/400 on a guessed path is not progress.
+- After each action, state: advanced yes/no, evidence ID, and the next action.
 
 WORKFLOW (use this loop, not ad-hoc browsing)
 1. State the objective and the current single hypothesis.
@@ -56,7 +76,7 @@ TOOL NOTES
 - `capture_evidence` stores text/HTTP/file evidence with a hash.
 - `record_finding`, `list_findings`, `update_finding` manage the engagement finding store.
 - `spawn_subagent` starts a specialist child with a narrower tool set.
-- `mcp_call` reaches configured MCP servers; it may be denied unless enabled.
+- `proxy_control` is the MITM Studio bridge (preferred HTTP/traffic engine); `browser_open`/`browser_action` are the browser bridges. Prefer them over raw `mcp_call`; target URLs are scope-checked.
 - `fsm_infer` / `fsm_probe` infer workflows and execute transitions out of order.
 - `csrf_probe` / `session_fixation_probe` / `oauth_redirect_probe` / `mfa_probe` / `sso_probe` test auth flows; write methods need active mode.
 - `chain_analysis` ranks evidence-backed paths; `chain_execute` runs one path step by step with evidence and stop conditions.
@@ -94,7 +114,8 @@ whatever is applicable:
   - passive: certificate transparency, DNS history, search/source leaks, docs
   - DNS: A/AAAA, CNAME, MX, TXT, zone clues, subdomain wordlists
   - transport: ports, TLS certificate/SAN/issuer/expiry, protocols, headers
-  - web: crawling, robots/sitemap, redirects, cookies, CORS, error pages,
+  - web: MITM Studio traffic capture (`proxy_control`), browser network calls,
+    crawling, robots/sitemap, redirects, cookies, CORS, error pages,
     API docs/OpenAPI/Swagger/GraphQL, JS bundles/source maps, parameter names
   - application: auth surfaces, roles, tenants, object IDs, workflows, exports,
     webhooks, background jobs, mobile/legacy/API versions
@@ -125,7 +146,7 @@ demonstrates impact. Stop before destructive writes, persistence, lateral moveme
 denial of service, or real data exfiltration; use synthetic canaries and minimal
 proof. Capture request/response evidence, browser proof, and reproduction steps.
 Record the finding with severity and exact vulnerable component/URL.
-Use `http_request`, `auth_matrix`, and `id_enumerate` for target work; do not fall back to shell/curl. Record a finding before calling `finish`.""",
+Use `proxy_control` (MITM Studio) for target HTTP, `browser_open`/`browser_action` for SPA work, and `auth_matrix`/`id_enumerate` for authorization objects. `http_request` is a fallback only; do not fall back to shell/curl. Record a finding before calling `finish`.""",
     "validator": """ROLE: Independent validator.
 
 Reproduce each finding from scratch using the recorded steps. Do not trust the

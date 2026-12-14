@@ -34,7 +34,12 @@
     "mitm-studio": {
       "type": "local",
       "command": ["/data/data/com.termux/files/home/bin/mitm-studio-mcp"],
-      "enabled": true
+      "enabled": true,
+      "ensure": {
+        "url": "http://127.0.0.1:8082/api/status",
+        "command": ["proot-distro", "login", "ubuntu", "--", "/opt/mitm/bin/python3", "/opt/mitm-web/server.py", "--port", "8082", "--listen", "8080", "--start"],
+        "timeout": 15
+      }
     },
     "instabox-pool": {
       "type": "local",

@@ -1,6 +1,7 @@
 __pycache__/
 *.py[cod]
 .tmp/
+.playwright-mcp/
 .redloop/
 *.egg-info/
 dist/

@@ -298,14 +298,14 @@ const GROUPS = [
   ]},
   {id:'permissions', label:'Permissions', fields:[
     {key:'allow_active', label:'Active / write testing', type:'check'},
-    {key:'allow_mcp', label:'Allow MCP', type:'check'},
+    {key:'allow_mcp', label:'Allow MCP (mitm-studio + browsers)', type:'check', hint:'Defaults to mcp.local.json: MITM Studio, Playwright headless, Chrome DevTools headless'},
     {key:'allow_install', label:'Allow installs', type:'check'},
     {key:'redteam', label:'Red-team mode', type:'check'},
     {key:'until_coverage', label:'Until coverage', type:'check'},
     {key:'auto_knowledge', label:'Auto knowledge', type:'check'},
     {key:'allow_shell_network', label:'Shell target network', type:'check'},
     {key:'read_only', label:'Read-only', type:'check'},
-    {key:'mcp_config', label:'MCP config path', type:'text'},
+    {key:'mcp_config', label:'MCP config path (blank = mcp.local.json)', type:'text'},
     {key:'shell_mode', label:'Shell mode', type:'select', options:['allow','ask','deny']},
     {key:'http_approval', label:'HTTP approval', type:'select', options:['never','writes','always']}
   ]}

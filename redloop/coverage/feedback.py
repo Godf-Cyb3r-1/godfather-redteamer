@@ -24,6 +24,7 @@ TOOL_PROPERTIES: dict[str, set[str]] = {
     "upload_probe": {"upload.insecure"},
     "deserialization_probe": {"input.deserialization"},
     "http_request": {"data.exposure", "http.method", "cache.deception"},
+    "proxy_control": {"data.exposure", "http.method", "cache.deception"},
     "tls_info": {"transport.tls"},
     "http2_probe": {"transport.http2"},
     "passive_dns": {"recon.passive_dns"},
@@ -64,7 +65,7 @@ def _status(tool: str, payload: dict[str, Any]) -> str:
         return "inconclusive" if suspicious else "covered"
     if tool in {"input_probe", "mass_assignment_probe", "state_probe", "ssrf_probe", "xxe_probe", "upload_probe", "deserialization_probe"}:
         return "inconclusive" if payload.get("differential") else "covered"
-    if tool == "http_request":
+    if tool in {"http_request", "proxy_control"}:
         status = payload.get("status")
         if isinstance(status, int) and status >= 500:
             return "inconclusive"
@@ -83,6 +84,10 @@ def record_tool_result(
         return
     properties = TOOL_PROPERTIES.get(tool)
     url = str(args.get("url") or "")
+    if not url:
+        payload_args = args.get("payload")
+        if isinstance(payload_args, dict):
+            url = str(payload_args.get("url") or "")
     if not properties or not url:
         return
     parts = urlsplit(url)

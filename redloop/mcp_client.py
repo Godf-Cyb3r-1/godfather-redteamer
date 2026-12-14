@@ -21,6 +21,85 @@ class MCPError(RuntimeError):
     pass
 
 
+def _endpoint_ready(url: str, timeout: float = 2.0) -> bool:
+    """Return True when a local HTTP control endpoint answers."""
+    if not url:
+        return False
+    try:
+        import urllib.request
+
+        with urllib.request.urlopen(url, timeout=timeout) as response:  # noqa: S310 - local control URL
+            return 200 <= int(response.status) < 500
+    except Exception:
+        return False
+
+
+def ensure_mcp_servers(
+    servers: dict[str, Any] | None,
+    log_dir: Path | None = None,
+    default_timeout: float = 10.0,
+) -> dict[str, dict[str, Any]]:
+    """Start optional MCP backends declared with an ``ensure`` block.
+
+    A server config may contain::
+
+        "ensure": {"url": "http://127.0.0.1:8082/api/status",
+                    "command": ["proot-distro", "login", "ubuntu", "--", "..."],
+                    "timeout": 15}
+
+    The command is detached (its own session) and is only started when the URL
+    is not already answering. This is used for local consoles such as MITM
+    Studio that the MCP server itself does not launch.
+    """
+    results: dict[str, dict[str, Any]] = {}
+    for name, config in (servers or {}).items():
+        if not isinstance(config, dict):
+            continue
+        ensure = config.get("ensure")
+        if not isinstance(ensure, dict):
+            continue
+        url = str(ensure.get("url") or "")
+        if url and _endpoint_ready(url):
+            results[name] = {"ok": True, "already": True, "url": url}
+            continue
+        command = ensure.get("command")
+        if not command:
+            results[name] = {"ok": False, "error": "ensure command is missing", "url": url}
+            continue
+        log = ensure_dir(log_dir or Path.home() / ".redloop" / "logs") / f"ensure-{name}.log"
+        try:
+            with open(log, "ab") as handle:
+                proc = subprocess.Popen(
+                    [str(part) for part in command],
+                    stdout=handle,
+                    stderr=subprocess.STDOUT,
+                    stdin=subprocess.DEVNULL,
+                    start_new_session=True,
+                )
+        except OSError as exc:
+            results[name] = {"ok": False, "error": str(exc), "log": str(log)}
+            continue
+        deadline = time.time() + float(ensure.get("timeout") or default_timeout)
+        ready = False
+        while time.time() < deadline:
+            if url and _endpoint_ready(url):
+                ready = True
+                break
+            if proc.poll() is not None:
+                break
+            time.sleep(0.4)
+        if not url:
+            ready = proc.poll() is None
+        results[name] = {
+            "ok": ready,
+            "pid": proc.pid,
+            "url": url,
+            "log": str(log),
+            **({} if ready else {"error": "ensure target did not become ready"}),
+        }
+    return results
+
+
 class MCPClient:
     def __init__(self, name: str, config: dict[str, Any], log_dir: Path | None = None):
         self.name = name

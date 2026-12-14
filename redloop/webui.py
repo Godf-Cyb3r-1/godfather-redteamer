@@ -95,6 +95,15 @@ def _build_config(payload: dict[str, Any], base: Config, run_dir: Path) -> dict[
     mode = str(payload.get("mode") or "engagement")
     read_only = bool(payload.get("read_only"))
     shell_mode = "deny" if read_only else str(payload.get("shell_mode") or ("allow" if mode in {"lab", "auto"} else "ask"))
+    mcp_servers = dict(base.mcp_servers or {})
+    mcp_allowed = dict(base.mcp_allowed or {})
+    mcp_path = str(payload.get("mcp_config") or "").strip()
+    if mcp_path:
+        from .config import load_mcp_config
+
+        loaded_mcp = load_mcp_config(mcp_path)
+        mcp_servers.update(loaded_mcp["mcp_servers"])
+        mcp_allowed.update(loaded_mcp["mcp_allowed"])
     raw = {
         "provider": "openai",
         "model": str(payload.get("model") or base.model),
@@ -108,7 +117,7 @@ def _build_config(payload: dict[str, Any], base: Config, run_dir: Path) -> dict[
         "http_approval": "never" if mode in {"lab", "auto"} else str(payload.get("http_approval") or "writes"),
         "allow_active": bool(payload.get("allow_active")) and not read_only,
         "allow_shell_network": bool(payload.get("allow_shell_network")) and not read_only,
-        "allow_mcp": bool(payload.get("allow_mcp")),
+        "allow_mcp": bool(payload.get("allow_mcp", bool(base.mcp_servers))),
         "allow_install": bool(payload.get("allow_install")) and not read_only,
         "redteam": bool(payload.get("redteam")) and not read_only,
         "autonomy": str(payload.get("autonomy") or "hybrid"),
@@ -122,8 +131,8 @@ def _build_config(payload: dict[str, Any], base: Config, run_dir: Path) -> dict[
         "continuous_no_progress_limit": int(payload.get("no_progress_limit") or base.continuous_no_progress_limit),
         "knowledge_auto_ingest": bool(payload.get("auto_knowledge", True)),
         "identities": identities,
-        "mcp_servers": dict(base.mcp_servers or {}),
-        "mcp_allowed": dict(base.mcp_allowed or {}),
+        "mcp_servers": mcp_servers,
+        "mcp_allowed": mcp_allowed,
         "instabox": dict(base.instabox or {}),
         "skills_dirs": list(base.skills_dirs or []),
     }
@@ -191,6 +200,13 @@ class RunManager:
                 resume = None
                 scope_raw = _build_scope(payload)
             config_raw = _build_config(payload, self.base_config, run_dir)
+            if bool(config_raw.get("allow_mcp")) and config_raw.get("mcp_servers"):
+                try:
+                    from .mcp_client import ensure_mcp_servers
+
+                    ensure_mcp_servers(config_raw["mcp_servers"], log_dir=self.home / "logs")
+                except Exception:
+                    pass
             if bool(payload.get("test_provider", True)):
                 probe = self.test_provider(payload)
                 if not probe.get("ok"):
@@ -452,6 +468,8 @@ def make_handler(home: Path, base_config: Config):
                             "planner_batch": base_config.planner_batch,
                             "has_key": bool(base_config.api_key) or bool(key_file),
                             "instabox": bool(base_config.instabox),
+                            "mcp_servers": sorted((base_config.mcp_servers or {}).keys()),
+                            "mcp_configured": bool(base_config.mcp_servers),
                         },
                     )
                     return

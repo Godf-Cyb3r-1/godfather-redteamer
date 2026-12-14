@@ -141,7 +141,19 @@ class AutonomousController:
             else:
                 status = "covered"
                 note += " | no signal observed"
-        elif action.tool in {"http2_probe", "js_sourcemap", "passive_dns", "apk_analyze", "tls_info", "subdomain_enum", "api_discover", "crawl", "js_analyze", "port_check"}:
+        elif action.tool == "proxy_control":
+            try:
+                payload = json.loads(content)
+            except json.JSONDecodeError:
+                payload = {}
+            status_code = payload.get("status")
+            if isinstance(status_code, int) and status_code >= 500:
+                status = "inconclusive"
+                note += " | MITM Studio request returned 5xx; validate"
+            else:
+                status = "covered"
+                note += " | MITM Studio request captured"
+        elif action.tool in {"http2_probe", "js_sourcemap", "passive_dns", "apk_analyze", "tls_info", "subdomain_enum", "crawl", "js_analyze", "port_check"}:
             status = "covered"
         else:
             status = "inconclusive"

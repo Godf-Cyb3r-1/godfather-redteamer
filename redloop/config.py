@@ -185,6 +185,41 @@ class Config:
         )
 
 
+def load_mcp_config(path: str | Path) -> dict[str, Any]:
+    """Load a RedLoop MCP config file and keep only enabled servers."""
+    data = read_json(Path(path))
+    servers = data.get("servers") or (data.get("mcp") or {}).get("servers") or {}
+    enabled = {
+        str(name): dict(server)
+        for name, server in servers.items()
+        if isinstance(server, dict) and server.get("enabled", True)
+    }
+    allowed = data.get("mcp_allowed") or {}
+    if not isinstance(allowed, dict):
+        allowed = {}
+    return {"mcp_servers": enabled, "mcp_allowed": dict(allowed)}
+
+
+def _default_mcp_candidates() -> list[Path]:
+    package_root = Path(__file__).resolve().parent.parent
+    candidates = [
+        Path("mcp.local.json"),
+        package_root / "mcp.local.json",
+        Path.home() / ".config/redloop/mcp.json",
+        default_home() / "mcp.json",
+        Path("mcp.json"),
+    ]
+    unique: list[Path] = []
+    seen: set[str] = set()
+    for candidate in candidates:
+        key = str(candidate)
+        if key in seen:
+            continue
+        seen.add(key)
+        unique.append(candidate)
+    return unique
+
+
 def load_config(path: str | Path | None = None) -> Config:
     candidates: list[Path] = []
     if path:
@@ -231,6 +266,21 @@ def load_config(path: str | Path | None = None) -> Config:
         raw["allow_active"] = os.environ["REDLOOP_ALLOW_ACTIVE"].lower() in {"1", "true", "yes"}
     if os.environ.get("REDLOOP_ALLOW_MCP"):
         raw["allow_mcp"] = os.environ["REDLOOP_ALLOW_MCP"].lower() in {"1", "true", "yes"}
+
+    if not raw.get("mcp_servers"):
+        for mcp_candidate in _default_mcp_candidates():
+            if not mcp_candidate.exists():
+                continue
+            try:
+                mcp_raw = load_mcp_config(mcp_candidate)
+            except Exception:
+                continue
+            if not mcp_raw["mcp_servers"]:
+                continue
+            raw["mcp_servers"] = mcp_raw["mcp_servers"]
+            raw["mcp_allowed"] = {**mcp_raw["mcp_allowed"], **(raw.get("mcp_allowed") or {})}
+            raw["_mcp_config_path"] = str(mcp_candidate)
+            break
 
     cfg = Config.from_dict(raw, home=home)
     cfg.raw["_config_path"] = str(chosen) if chosen else None

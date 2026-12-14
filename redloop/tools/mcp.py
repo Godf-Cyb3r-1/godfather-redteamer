@@ -6,6 +6,7 @@ from typing import Any
 
 from .base import ToolContext, ToolResult, ToolSpec
 from ..mcp_client import MCPError
+from ..mcp_scope import check_mcp_call
 from ..util import json_dumps
 
 
@@ -25,7 +26,8 @@ def _content_text(result: dict[str, Any]) -> str:
             parts.append(str(resource.get("text") or resource.get("uri") or "[resource]"))
         else:
             parts.append(json_dumps(block))
-    if result.get("structuredContent") is not None:
+    has_text = any(part.strip() and not part.startswith("[") for part in parts)
+    if result.get("structuredContent") is not None and not has_text:
         parts.append(json_dumps(result["structuredContent"]))
     return "\n".join(parts).strip() or "(no content)"
 
@@ -53,6 +55,9 @@ def build_mcp_tools(manager: Any) -> list[ToolSpec]:
         arguments = args.get("arguments") or {}
         if not isinstance(arguments, dict):
             return ToolResult("arguments must be an object", is_error=True)
+        denial = check_mcp_call(ctx, server, tool, arguments)
+        if denial:
+            return ToolResult(denial, is_error=True, meta={"scope_denied": True})
         try:
             result = manager.call(server, tool, arguments)
         except MCPError as exc:

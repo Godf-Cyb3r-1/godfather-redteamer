@@ -24,7 +24,7 @@ from .integrations.knowledge import KnowledgeIngestor
 from .integrations.mcp_tools import build_mcp_integration_tools
 from .llm import MockProvider, OpenAICompatProvider
 from .loop import AgentLoop
-from .mcp_client import MCPManager
+from .mcp_client import MCPManager, ensure_mcp_servers
 from .plan.controller import AutonomousController
 from .plan.voi import AttemptLedger
 from .policy import AutoApprover, DenyApprover, InteractiveApprover, Policy
@@ -189,6 +189,10 @@ def _registry(config: Config, eng_dir: Path, with_mcp: bool = True) -> tuple[Too
     specs.extend(build_skill_tools(skills))
     coverage = ObligationStore(eng_dir)
     specs.extend(build_coverage_tools(coverage))
+    # api_discover is replaced by MITM Studio api_patterns/openapi and browser
+    # network capture. Keep the implementation for direct/legacy tests, but do
+    # not offer the guessing tool to the model.
+    specs = [spec for spec in specs if spec.name != "api_discover"]
     manager = None
     if with_mcp and config.allow_mcp and config.mcp_servers:
         manager = MCPManager(config.mcp_servers, log_dir=config.home / "logs")
@@ -328,6 +332,12 @@ def cmd_run(args: argparse.Namespace) -> int:
         # Build the prompt after the registry exists so it can list tools.
         session = None
         system_prompt = ""
+
+    if cfg.allow_mcp and cfg.mcp_servers:
+        ensure_results = ensure_mcp_servers(cfg.mcp_servers, log_dir=cfg.home / "logs")
+        for name, info in ensure_results.items():
+            if not info.get("ok"):
+                print(f"[mcp] {name}: {info.get('error') or 'not ready'} (log: {info.get('log')})")
 
     eng_dir = engagement_dir(cfg.home, scope)
     registry, manager, skills, coverage = _registry(cfg, eng_dir)

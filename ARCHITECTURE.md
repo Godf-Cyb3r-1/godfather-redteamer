@@ -275,13 +275,15 @@ When no executable action remains, planner mode calls `finish` with a coverage s
 - skills-picker: `plan_skills`
 - tool-enforcer: `recommend_tools`, `check_tools`
 
-The wrappers require `allow_mcp`, a configured server, and an allowlist entry. They do not bypass policy by opening a new transport; they use the same stdio MCP client and log stream.
+The wrappers require `allow_mcp`, a configured server, and an allowlist entry. They do not bypass policy by opening a new transport; they use the same stdio MCP client and log stream. When no explicit MCP block exists, `load_config` loads `mcp.local.json` (or the package/home equivalents) and keeps only `enabled: true` servers.
+
+Servers may declare an `ensure` block (`url`, `command`, `timeout`). `ensure_mcp_servers` checks the URL and detaches the command when it is not answering; this is how the MITM Studio console is started before a run. `proxy_control action=ensure` performs the same check mid-run.
 
 ## 7.7 Toolchain, browser, proxy, sandbox
 
 `toolchain.py` is an on-demand installer. It detects Termux/Linux/macOS/Windows, checks `shutil.which`, and returns a per-OS command plan. `tool_ensure(install=true)` executes only when `allow_install` is true (`lab`/`auto` modes). The catalog carries a small common baseline, not a full tool dump.
 
-`integrations/browser.py` selects `playwright-headless`, `playwright-headed`, `chrome-devtools-headless`, or `chrome-devtools-headed` from MCP config and calls the appropriate navigate/snapshot tool. `proxy_control` wraps the MITM Studio action API.
+`integrations/browser.py` selects `playwright-headless`, `playwright-headed`, `chrome-devtools-headless`, or `chrome-devtools-headed` from MCP config and calls the appropriate navigate/snapshot tool. `proxy_control` wraps the MITM Studio action API: `send`/`replay`/`fuzz` are scope-checked, saved as evidence, and normalized into the same payload shape as `http_request` so coverage feedback works. `proxy_control` auto-starts the Studio proxy and can `ensure` the backend. `api_discover` is removed from the model's registry; the planner uses `proxy_control` for `http.read`/`http.method` when MITM Studio is configured.
 
 `exec/sandbox.py` detects bubblewrap, firejail, or Docker and wraps argv. `sandboxed_shell` fails closed when no backend exists. Network access is retained; filesystem effects are confined.
 
@@ -424,7 +426,7 @@ If the check fails, the child is re-run with the exact missing questions, up to 
 - `tools/call`.
 - stderr is drained to `~/.redloop/logs/mcp-<server>.log`.
 
-`MCPManager` lazily starts servers. `mcp_call` is gated by `allow_mcp`, the server config, and `mcp_allowed`. MCP tools are not automatically scope-checked; the server may do anything. Treat each server as a trust boundary.
+`MCPManager` lazily starts servers. `mcp_call` is gated by `allow_mcp`, the server config, and `mcp_allowed`. Target URL arguments for MITM Studio `send`/`replay`/`fuzz` and Playwright/Chrome DevTools navigation are checked by `mcp_scope` before dispatch; `proxy_control` and `browser_open` perform the same check with flow-id resolution. A server can still do more than its advertised tool, so treat each one as a trust boundary.
 
 ## 10.1 Skills
 
