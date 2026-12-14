@@ -20,7 +20,8 @@ from .evidence import EvidenceStore, build_evidence_tools
 from .exec.continuous import ContinuousRunner
 from .exec.scheduler import HealthMonitor, Scheduler
 from .findings import FindingStore, build_finding_tools
-from .intent import answer_state, classify, surface_focus
+from .chat import answer_question
+from .intent import classify
 from .integrations.browser import build_browser_tools
 from .integrations.knowledge import KnowledgeIngestor
 from .integrations.mcp_tools import build_mcp_integration_tools
@@ -326,13 +327,12 @@ def cmd_ask(args: argparse.Namespace) -> int:
         return 0
     if intent.kind == "question":
         print(
-            answer_state(
+            answer_question(
                 cfg.home,
                 session_id,
+                question,
+                cfg,
                 active=False,
-                question=question,
-                topic=intent.topics or intent.topic,
-                focus=surface_focus(question),
             )
         )
         return 0
@@ -354,13 +354,12 @@ def cmd_run(args: argparse.Namespace) -> int:
     ):
         if probe_intent.kind == "question":
             print(
-                answer_state(
+                answer_question(
                     cfg.home,
                     getattr(args, "resume", None),
+                    task_probe,
+                    cfg,
                     active=False,
-                    question=task_probe,
-                    topic=probe_intent.topics or probe_intent.topic,
-                    focus=surface_focus(task_probe),
                 )
             )
         elif probe_intent.kind == "greeting":

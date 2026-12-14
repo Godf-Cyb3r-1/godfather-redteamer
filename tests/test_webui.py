@@ -188,28 +188,31 @@ class WebUITests(unittest.TestCase):
                 self.assertTrue(btw_data["queued"])
                 self.assertTrue((session.dir / "inbox.jsonl").exists())
 
-                ask_request = urllib.request.Request(
-                    f"http://127.0.0.1:{port}/api/ask",
-                    data=json.dumps({"text": "how many findings", "session_id": session.id}).encode("utf-8"),
-                    headers={"Content-Type": "application/json"},
-                    method="POST",
-                )
-                with urllib.request.urlopen(ask_request, timeout=10) as response:
-                    ask_data = json.loads(response.read().decode("utf-8"))
-                self.assertTrue(ask_data["handled"])
-                self.assertIn("Findings", ask_data["answer"])
-                self.assertTrue((session.dir / "chat.jsonl").exists())
+                with patch.object(
+                    RunManager, "_agent_answer", return_value="**Findings:** 1 total"
+                ):
+                    ask_request = urllib.request.Request(
+                        f"http://127.0.0.1:{port}/api/ask",
+                        data=json.dumps({"text": "how many findings", "session_id": session.id}).encode("utf-8"),
+                        headers={"Content-Type": "application/json"},
+                        method="POST",
+                    )
+                    with urllib.request.urlopen(ask_request, timeout=10) as response:
+                        ask_data = json.loads(response.read().decode("utf-8"))
+                    self.assertTrue(ask_data["handled"])
+                    self.assertIn("Findings", ask_data["answer"])
+                    self.assertTrue((session.dir / "chat.jsonl").exists())
 
-                run_question = urllib.request.Request(
-                    f"http://127.0.0.1:{port}/api/run",
-                    data=json.dumps({"task": "how many findings?", "session_id": session.id}).encode("utf-8"),
-                    headers={"Content-Type": "application/json"},
-                    method="POST",
-                )
-                with urllib.request.urlopen(run_question, timeout=10) as response:
-                    run_data = json.loads(response.read().decode("utf-8"))
-                self.assertEqual(run_data["action"], "answer")
-                self.assertIn("Findings", run_data["answer"])
+                    run_question = urllib.request.Request(
+                        f"http://127.0.0.1:{port}/api/run",
+                        data=json.dumps({"task": "how many findings?", "session_id": session.id}).encode("utf-8"),
+                        headers={"Content-Type": "application/json"},
+                        method="POST",
+                    )
+                    with urllib.request.urlopen(run_question, timeout=10) as response:
+                        run_data = json.loads(response.read().decode("utf-8"))
+                    self.assertEqual(run_data["action"], "answer")
+                    self.assertIn("Findings", run_data["answer"])
 
                 request = urllib.request.Request(
                     f"http://127.0.0.1:{port}/api/run",

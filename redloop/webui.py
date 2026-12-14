@@ -25,7 +25,8 @@ from urllib.parse import unquote, urlsplit
 from .config import Config, load_config
 from .coverage.obligations import ObligationStore
 from .findings import FindingStore
-from .intent import answer_state, classify, surface_focus
+from .chat import answer_question
+from .intent import classify
 from .llm import OpenAICompatProvider
 from .scope import Scope
 from .session import Session, engagement_dir
@@ -546,25 +547,7 @@ class RunManager:
             return {"handled": False, "intent": intent.kind, "topic": intent.topic}
 
         session = self._session_for(session_id)
-        if session is None:
-            answer = answer_state(
-                self.home,
-                None,
-                active=bool(self.active()),
-                topic=intent.topics or intent.topic,
-                focus=surface_focus(text),
-            )
-        elif intent.topic == "general":
-            answer = self._agent_answer(text, session)
-        else:
-            answer = answer_state(
-                self.home,
-                session.id,
-                active=bool(self.active() and self.session_id == session.id),
-                question=text,
-                topic=intent.topics or intent.topic,
-                focus=surface_focus(text),
-            )
+        answer = self._agent_answer(text, session)
         self._append_chat(
             session,
             text,
@@ -581,62 +564,16 @@ class RunManager:
             "session_id": session.id if session else "",
         }
 
-    def _chat_config(self) -> Config:
-        cfg = self.chat_config
-        local_key = Path.home() / ".config/redloop/provider_key"
-        if local_key.exists() and (
-            not cfg.api_key_file
-            or cfg.model == "deepseek-chat"
-            or "provider_key" in str(cfg.api_key_file)
-        ):
-            return Config.from_dict(
-                {
-                    **cfg.raw,
-                    "model": "deepseek-v4.1-flash",
-                    "base_url": "https://opencode.ai/zen/go/v1",
-                    "api_key_file": str(local_key),
-                },
-                home=self.home,
-            )
-        return cfg
-
-    def _agent_answer(self, text: str, session: Session) -> str:
-        """Read-only model answer for a general question about the engagement."""
-        state = answer_state(
+    def _agent_answer(self, text: str, session: Session | None) -> str:
+        """Answer any question from the engagement dossier, read-only."""
+        active = bool(session and self.active() and self.session_id == session.id)
+        return answer_question(
             self.home,
-            session.id,
-            active=bool(self.active() and self.session_id == session.id),
-            topic="all",
+            session.id if session else None,
+            text,
+            self.chat_config,
+            active=active,
         )
-        cfg = self._chat_config()
-        extra_headers: dict[str, str] = {}
-        if "opencode.ai/zen/go" in (cfg.base_url or ""):
-            extra_headers["x-opencode-session"] = secrets.token_hex(16)
-        provider = OpenAICompatProvider(
-            base_url=cfg.base_url,
-            model=cfg.model,
-            api_key=cfg.api_key,
-            temperature=0.1,
-            max_tokens=900,
-            timeout=60,
-            extra_headers=extra_headers,
-        )
-        system = (
-            "You are RedLoop, a scope-gated authorized security testing agent. "
-            "Answer the user's question using only the engagement state below. "
-            "Do not claim tests that are not recorded. If the answer requires new testing, "
-            "name the next campaign task. Keep it concise and evidence-aware.\n\n"
-            + state
-        )
-        try:
-            response = provider.complete(
-                [{"role": "system", "content": system}, {"role": "user", "content": text}],
-                [],
-            )
-            return (response.content or "").strip() or state
-        except Exception as exc:  # noqa: BLE001 - read-only chat fallback
-            detail = str(exc).replace("\n", " ")[:240]
-            return state + f"\n\n_General answer unavailable: {type(exc).__name__}: {detail}_"
 
     def stop(self) -> dict[str, Any]:
         with self.lock:

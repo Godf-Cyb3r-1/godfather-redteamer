@@ -328,6 +328,18 @@ class CampaignOrchestrator:
         self._bootstrapped = self.store.count() > 0
         if not self._bootstrapped:
             self.bootstrap()
+        self._recover_running()
+
+    def _recover_running(self) -> None:
+        """A fresh orchestrator means no child is active; retry stale running tasks."""
+        try:
+            running = self.store.list(status="running", limit=100)
+        except Exception:
+            return
+        for task in running:
+            note = str(task.get("result") or "").strip()
+            note = (note + "\n" if note else "") + "Recovered after process restart; re-delegate."
+            self.store.update(task["id"], status="pending", result=note)
 
     # ---------------------------------------------------------------- seeding
     def bootstrap(self) -> None:

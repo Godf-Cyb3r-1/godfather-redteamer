@@ -1,10 +1,11 @@
-"""Classify chat intent and answer from local state.
+"""Classify chat intent and build the engagement dossier.
 
-The chat surface must decide whether a message is a status question, a control
-command, a side note, a greeting, or a new campaign objective. State questions
-are answered locally without a model call or target traffic. General questions
-fall back to a read-only model answer in the web UI. Objectives are handed back
-to the normal run/campaign path.
+The classifier decides whether a message is a question, a control command, a
+side note, a greeting, or a new campaign objective. It does not contain canned
+answers. Questions are passed to the read-only chat agent together with the
+dossier built here: findings, coverage, obligations, assets, campaign tasks,
+report paths, recent tool calls, evidence, and recent agent messages. The agent
+answers from that context; objectives go back to the normal run/campaign path.
 """
 
 from __future__ import annotations
@@ -243,7 +244,7 @@ def _findings_block(engagement_dir: Path) -> list[str]:
     lines = [
         f"**Findings:** {len(findings)} total; {len(actionable)} actionable confirmed; {severity_text}."
     ]
-    for finding in findings[:6]:
+    for finding in findings[:20]:
         lines.append(
             f"- `{finding.get('id')}` {finding.get('title')} "
             f"({finding.get('severity')}, {finding.get('status')})"
@@ -267,20 +268,7 @@ def _coverage_block(engagement_dir: Path) -> list[str]:
     ]
 
 
-def surface_focus(text: str) -> str:
-    lowered = str(text or "").lower()
-    if "subdomain" in lowered:
-        return "subdomains"
-    if "host" in lowered:
-        return "hosts"
-    if "endpoint" in lowered or "url" in lowered:
-        return "endpoints"
-    if "parameter" in lowered:
-        return "parameters"
-    return "assets"
-
-
-def _assets_block(session: Session, focus: str = "assets") -> list[str]:
+def _assets_block(session: Session) -> list[str]:
     engagement_dir = Path(session.engagement_dir)
     tested: dict[tuple[str, str], dict[str, Any]] = {}
     host_stats: dict[str, dict[str, Any]] = defaultdict(
@@ -386,7 +374,7 @@ def _assets_block(session: Session, focus: str = "assets") -> list[str]:
         f"**Assets tested:** {len(host_stats)} hosts, {len(grouped)} endpoint families, "
         f"{request_count} requests."
     ]
-    if focus in {"assets", "subdomains"} and roots:
+    if roots:
         subdomain_text = ", ".join(f"`{host}`" for host in subdomains[:40]) if subdomains else "none."
         lines.append(f"**Subdomains tested:** {subdomain_text}")
         untested = sorted(
@@ -400,33 +388,30 @@ def _assets_block(session: Session, focus: str = "assets") -> list[str]:
                 "**Subdomains discovered (not yet tested):** "
                 + ", ".join(f"`{host}`" for host in untested[:40])
             )
-    if focus in {"assets", "hosts"}:
-        lines.append("**Hosts:**")
-        for host in sorted(host_stats, key=lambda item: -host_stats[item]["requests"])[:20]:
-            stats = host_stats[host]
-            statuses = ", ".join(
-                f"{key}×{count}" for key, count in stats["statuses"].most_common(5)
-            )
-            lines.append(f"- `{host}` — {stats['requests']} request(s); {statuses}")
-    if focus in {"assets", "endpoints"}:
-        lines.append("**Endpoints tested (sample):**")
-        for info in sorted(grouped.values(), key=lambda item: (item["host"], item["url"]))[:40]:
-            statuses = ", ".join(
-                f"{key}×{count}" for key, count in info["statuses"].most_common(5)
-            )
-            lines.append(
-                f"- `{info['method']} {info['url']}` — {info['count']} request(s); {statuses}"
-            )
-        if len(grouped) > 40:
-            lines.append(f"- … {len(grouped) - 40} more")
-    if focus == "parameters":
-        lines.append("**Parameters observed (sample):**")
-        for param in parameters[:40]:
-            lines.append(
-                f"- `{param.get('name')}` ({param.get('location')}) on `{param.get('endpoint')}`"
-            )
-        if not parameters:
-            lines.append("- none")
+    lines.append("**Hosts:**")
+    for host in sorted(host_stats, key=lambda item: -host_stats[item]["requests"])[:20]:
+        stats = host_stats[host]
+        statuses = ", ".join(
+            f"{key}×{count}" for key, count in stats["statuses"].most_common(5)
+        )
+        lines.append(f"- `{host}` — {stats['requests']} request(s); {statuses}")
+    lines.append("**Endpoints tested (sample):**")
+    for info in sorted(grouped.values(), key=lambda item: (item["host"], item["url"]))[:40]:
+        statuses = ", ".join(
+            f"{key}×{count}" for key, count in info["statuses"].most_common(5)
+        )
+        lines.append(
+            f"- `{info['method']} {info['url']}` — {info['count']} request(s); {statuses}"
+        )
+    if len(grouped) > 40:
+        lines.append(f"- … {len(grouped) - 40} more")
+    lines.append("**Parameters observed (sample):**")
+    for param in parameters[:40]:
+        lines.append(
+            f"- `{param.get('name')}` ({param.get('location')}) on `{param.get('endpoint')}`"
+        )
+    if not parameters:
+        lines.append("- none")
     return lines
 
 
@@ -447,17 +432,15 @@ def _campaign_block(engagement_dir: Path) -> list[str]:
         f"{int(counts.get('running') or 0)} running, {int(counts.get('done') or 0)} done, "
         f"{int(counts.get('blocked') or 0)} blocked."
     ]
-    if phase not in {"done", "none"}:
-        try:
-            tasks = [
-                task
-                for task in store.list(phase=phase)
-                if task["status"] in {"pending", "running"}
-            ][:3]
-        except Exception:
-            tasks = []
-        for task in tasks:
-            lines.append(f"- next: {task.get('role')} — {task.get('objective')}")
+    try:
+        tasks = store.list(limit=20)
+    except Exception:
+        tasks = []
+    for task in tasks:
+        lines.append(
+            f"- [{task.get('status')}] {task.get('phase')}/{task.get('role')}: "
+            f"{task.get('objective')} (target: {task.get('target') or 'n/a'})"
+        )
     return lines
 
 
@@ -507,7 +490,7 @@ def _activity_block(session: Session) -> list[str]:
             calls.append(data)
         elif event.get("type") == "tool/result":
             results[str(data.get("call_id"))] = data
-    recent = calls[-6:]
+    recent = calls[-20:]
     if not recent:
         return ["**Recent activity:** none yet."]
     lines = ["**Recent activity:**"]
@@ -534,49 +517,114 @@ def _activity_block(session: Session) -> list[str]:
     return lines
 
 
+def _evidence_block(engagement_dir: Path) -> list[str]:
+    try:
+        from .evidence import EvidenceStore
+
+        rows = EvidenceStore(engagement_dir).list(limit=200)
+    except Exception:
+        return []
+    if not rows:
+        return ["**Recent evidence:** none recorded."]
+    lines = ["**Recent evidence:**"]
+    for evidence in rows[:40]:
+        metadata = evidence.get("metadata") or {}
+        status = metadata.get("status")
+        url = metadata.get("url") or evidence.get("label") or ""
+        suffix = f" -> {status}" if status is not None else ""
+        lines.append(f"- `{evidence.get('id')}` {url}{suffix}")
+    return lines
+
+
+def _obligations_block(engagement_dir: Path) -> list[str]:
+    try:
+        rows = ObligationStore(engagement_dir).list(status="open", limit=40)
+    except Exception:
+        return []
+    if not rows:
+        return ["**Open obligations:** none."]
+    lines = [f"**Open obligations:** {len(rows)} shown (priority order)."]
+    for obligation in rows[:30]:
+        lines.append(
+            f"- {obligation.get('property')} on {obligation.get('subject')} "
+            f"(priority {obligation.get('priority')})"
+        )
+    return lines
+
+
+def _messages_block(session: Session) -> list[str]:
+    try:
+        events = list(session.events())
+    except Exception:
+        return []
+    messages = []
+    for event in events:
+        if event.get("type") != "assistant/message":
+            continue
+        content = (event.get("data") or {}).get("content")
+        if content:
+            messages.append(str(content))
+    if not messages:
+        return []
+    lines = ["**Recent agent messages:**"]
+    for message in messages[-5:]:
+        lines.append(f"- {message[:500].replace(chr(10), ' ')}")
+    return lines
+
+
+def state_context(
+    home: str | Path,
+    session_id: str | None = None,
+    active: bool | None = None,
+    question: str = "",
+) -> str:
+    """Build the full engagement dossier used by the chat agent.
+
+    This is context, not a canned answer. The chat agent reads it and answers
+    whatever the user asked.
+    """
+    session = load_session(home, session_id)
+    if session is None:
+        return (
+            "No engagement session yet. Add a target and start a run; after that the chat agent "
+            "can inspect findings, coverage, campaign tasks, assets, evidence, and logs."
+        )
+    engagement_dir = Path(session.engagement_dir)
+    lines = [
+        "# Engagement dossier",
+        f"Session: {session.id}",
+        f"Task: {session.meta.get('task') or '(none)'}",
+        f"Role: {session.meta.get('role') or '(none)'}",
+        f"Engagement: {session.meta.get('scope', {}).get('engagement') or '(none)'}",
+        f"Authorized by: {session.meta.get('scope', {}).get('authorized_by') or '(none)'}",
+    ]
+    if active is not None:
+        lines.append(f"**Run:** {'active' if active else 'stopped'}")
+    if question:
+        lines.append(f"User question: {question}")
+    lines.append("")
+    for block in (
+        _run_block(session),
+        _findings_block(engagement_dir),
+        _coverage_block(engagement_dir),
+        _obligations_block(engagement_dir),
+        _assets_block(session),
+        _campaign_block(engagement_dir),
+        _report_block(engagement_dir),
+        _activity_block(session),
+        _evidence_block(engagement_dir),
+        _messages_block(session),
+    ):
+        lines.extend(block)
+    return "\n".join(lines)
+
+
 def answer_state(
     home: str | Path,
     session_id: str | None = None,
     active: bool | None = None,
     question: str = "",
-    topic: str = "all",
-    focus: str = "assets",
+    **_: Any,
 ) -> str:
-    """Answer a findings/coverage/campaign/status question from local state."""
-    session = load_session(home, session_id)
-    if session is None:
-        return (
-            "No engagement session yet. Add a target and start a run; after that I can answer "
-            "findings, coverage, campaign, surface, report, and activity questions from its state."
-        )
-    engagement_dir = Path(session.engagement_dir)
-    blocks: dict[str, Any] = {
-        "findings": lambda: _findings_block(engagement_dir),
-        "coverage": lambda: _coverage_block(engagement_dir),
-        "surface": lambda: _assets_block(session, focus=focus),
-        "campaign": lambda: _campaign_block(engagement_dir),
-        "report": lambda: _report_block(engagement_dir),
-        "run": lambda: _run_block(session),
-        "activity": lambda: _activity_block(session),
-    }
-    if isinstance(topic, (list, tuple)):
-        selected = [name for name in topic if name in blocks]
-        if "surface" in selected and "activity" in selected:
-            # A concrete asset/subdomain question is not an activity question.
-            selected = [name for name in selected if name != "activity"]
-        if not selected:
-            selected = ["status"]
-    elif topic == "all":
-        selected = ["run", "findings", "coverage", "surface", "campaign", "report", "activity"]
-    elif topic == "status":
-        selected = ["run", "findings", "coverage", "campaign"]
-    elif topic == "activity":
-        selected = ["run", "campaign", "activity"]
-    else:
-        selected = [topic] if topic in blocks else ["status"]
-    lines: list[str] = []
-    if active is not None:
-        lines.append(f"**Run:** {'active' if active else 'stopped'}.")
-    for name in selected:
-        lines.extend(blocks[name]())
-    return "\n".join(lines)
+    """Backward-compatible context builder; chat answers are model-generated."""
+    return state_context(home, session_id, active, question)

@@ -69,7 +69,7 @@ class IntentTests(unittest.TestCase):
         self.assertEqual(classify_intent("is the login page vulnerable?"), "question")
         self.assertEqual(classify_intent("write the report"), "run")
 
-    def test_topics_and_targeted_answers(self):
+    def test_topics_and_engagement_dossier(self):
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)
             session = make_session(home)
@@ -95,20 +95,17 @@ class IntentTests(unittest.TestCase):
             self.assertEqual(classify("is the login page vulnerable?").topic, "general")
             combined = classify("show coverage and findings")
             self.assertEqual(set(combined.topics), {"findings", "coverage"})
-            combined_answer = answer_state(home, session.id, topic=combined.topics)
-            self.assertIn("**Findings:**", combined_answer)
-            self.assertIn("**Coverage:**", combined_answer)
-
-            findings = answer_state(home, session.id, topic="findings")
-            self.assertIn("**Findings:** 1 total", findings)
-            self.assertNotIn("**Coverage:**", findings)
-            coverage = answer_state(home, session.id, topic="coverage")
-            self.assertIn("**Coverage:**", coverage)
-            self.assertNotIn("**Findings:**", coverage)
-            campaign = answer_state(home, session.id, topic="campaign")
-            self.assertIn("**Campaign:** phase recon", campaign)
-            report = answer_state(home, session.id, topic="report")
-            self.assertIn("**Report:**", report)
+            dossier = answer_state(home, session.id)
+            for marker in (
+                "# Engagement dossier",
+                "**Findings:** 1 total",
+                "**Coverage:**",
+                "**Campaign:** phase recon",
+                "**Report:**",
+                "**Recent activity:**",
+                "**Recent evidence:**",
+            ):
+                self.assertIn(marker, dossier)
 
     def test_assets_answer_reads_graph_and_distinguishes_tested(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -144,10 +141,7 @@ class IntentTests(unittest.TestCase):
             self.assertIn("**Subdomains tested:** `bughunters.example.com`", answer)
             self.assertIn("**Subdomains discovered (not yet tested):** `admin.example.com`", answer)
             self.assertIn("`GET https://bughunters.example.com/`", answer)
-            sub_only = answer_state(home, session.id, topic="surface", focus="subdomains")
-            self.assertIn("**Subdomains tested:**", sub_only)
-            self.assertNotIn("**Hosts:**", sub_only)
-            self.assertNotIn("**Endpoints tested", sub_only)
+            self.assertIn("**Recent activity:**", answer)
 
     def test_answer_state_reports_findings_coverage_campaign(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -204,7 +198,8 @@ class IntentTests(unittest.TestCase):
             inbox = session.dir / "inbox.jsonl"
             self.assertIn("check the admin panel", inbox.read_text(encoding="utf-8"))
 
-            answer = manager.ask("how many findings", session.id)
+            with patch.object(RunManager, "_agent_answer", return_value="**Findings:** 1 total"):
+                answer = manager.ask("how many findings", session.id)
             self.assertTrue(answer["handled"])
             self.assertIn("**Findings:** 1 total", answer["answer"])
             self.assertTrue((session.dir / "chat.jsonl").exists())
@@ -233,7 +228,10 @@ class IntentTests(unittest.TestCase):
             self.assertEqual(stop["intent"], "stop")
             self.assertIn("No active run", stop["answer"])
 
-            report = manager.ask("show report", session.id)
+            with patch.object(
+                RunManager, "_agent_answer", return_value="**Report:** none written yet."
+            ):
+                report = manager.ask("show report", session.id)
             self.assertTrue(report["handled"])
             self.assertEqual(report["topic"], "report")
             self.assertIn("**Report:**", report["answer"])
