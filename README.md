@@ -133,7 +133,7 @@ Semantics:
 
 - `domain` grants the exact host, plus subdomains when `include_subdomains` is true. A trailing-dot or bracket variant is normalized.
 - `cidr` and `ip` require the resolved address to fall inside the range.
-- `url` grants only matching URLs (path pattern with `*`); a domain/ip/cidr target also grants the host.
+- `url` grants its origin and path subtree: `https://app.example.com/` covers every path on that origin, and `https://app.example.com/admin` covers `/admin` and `/admin/...` but not `/administrator`. Wildcards keep `fnmatch` semantics (`https://api.example.com/v1/*`). A domain/ip/cidr target also grants the host.
 - `ports` restricts matching to those ports; omit to allow any port.
 - Metadata endpoints (`169.254.169.254`, `fd00:ec2::254`, etc.) are blocked unless `allow_metadata_endpoints` is true.
 - A domain that resolves to a private address is denied unless `allow_private_networks` is true. An explicit `ip`/`cidr` target is allowed.

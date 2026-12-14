@@ -305,6 +305,17 @@ class WebUITests(unittest.TestCase):
 
 
 class UiRenderingTests(unittest.TestCase):
+    def test_chat_ordering_empty_state_and_mobile_sessions(self):
+        from redloop.ui_assets import UI_HTML
+
+        self.assertIn("items.sort((a, b) =>", UI_HTML)
+        self.assertIn("empty.style.display = 'none'", UI_HTML)
+        self.assertIn("No messages in this session yet.", UI_HTML)
+        self.assertIn('id="sessionsBtn"', UI_HTML)
+        self.assertIn("rail-open", UI_HTML)
+        self.assertIn("body.rail-open aside.rail", UI_HTML)
+        self.assertIn("max-width:118px", UI_HTML)
+
     def test_new_scan_button_always_available(self):
         from redloop.ui_assets import UI_HTML
 

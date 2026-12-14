@@ -371,7 +371,12 @@ def build_external_tools() -> list[ToolSpec]:
             except Exception as exc:  # noqa: BLE001
                 ct_error = f"{type(exc).__name__}: {exc}"
         wordlist = PathLike(args.get("wordlist"))
-        words = _wordlist(wordlist) if wordlist else BUILTIN_SUBDOMAINS
+        wordlist_error = ""
+        try:
+            words = _wordlist(wordlist) if wordlist else BUILTIN_SUBDOMAINS
+        except OSError as exc:
+            words = BUILTIN_SUBDOMAINS
+            wordlist_error = f"{type(exc).__name__}: {exc}"
         for word in words[: max(0, max_hosts - len(hosts))]:
             candidate = f"{word}.{domain}"
             try:
@@ -395,6 +400,7 @@ def build_external_tools() -> list[ToolSpec]:
                     "count": len(in_scope),
                     "rejected": normalized["rejected"][:50],
                     "ct_error": ct_error,
+                    "wordlist_error": wordlist_error,
                 }
             )
         )
@@ -570,10 +576,21 @@ def _crtsh(domain: str) -> set[str]:
     return hosts
 
 
+BUILTIN_WORDLIST_ALIASES = {
+    "common", "default", "builtin", "short", "subdomains", "top", "quick",
+}
+
+
 def _wordlist(path: Any) -> list[str]:
     if not path:
         return BUILTIN_SUBDOMAINS
-    text = PathLike(path).read_text(encoding="utf-8", errors="replace")
+    name = str(path).strip()
+    if name.lower() in BUILTIN_WORDLIST_ALIASES:
+        return BUILTIN_SUBDOMAINS
+    candidate = PathLike(name)
+    if candidate is None or not candidate.is_file():
+        raise FileNotFoundError(f"wordlist not found: {name}")
+    text = candidate.read_text(encoding="utf-8", errors="replace")
     return [line.strip() for line in text.splitlines() if line.strip() and not line.startswith("#")]
 
 

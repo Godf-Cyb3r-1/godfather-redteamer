@@ -102,6 +102,43 @@ def normalize_host(host: str) -> str:
     return host.rstrip(".")
 
 
+def _url_origin(value: str) -> tuple[str, str, int | None, str]:
+    parts = urlsplit(value.strip())
+    scheme = parts.scheme.lower()
+    default_port = 443 if scheme == "https" else 80 if scheme == "http" else None
+    return (
+        scheme,
+        normalize_host(parts.hostname or ""),
+        parts.port or default_port,
+        parts.path or "/",
+    )
+
+
+def _url_target_covers(pattern: str, url: str) -> bool:
+    """Return True when a URL scope target authorizes a request URL.
+
+    A target path is a subtree: `/` covers the whole origin, `/app` covers
+    `/app` and `/app/...` but not `/application`. Wildcard patterns keep
+    fnmatch semantics.
+    """
+    pattern = str(pattern or "").strip()
+    if not pattern:
+        return False
+    if any(ch in pattern for ch in "*?["):
+        return fnmatch.fnmatch(url, pattern) or fnmatch.fnmatch(
+            url.rstrip("/"), pattern.rstrip("/")
+        )
+    p_scheme, p_host, p_port, p_path = _url_origin(pattern)
+    u_scheme, u_host, u_port, u_path = _url_origin(url)
+    if (p_scheme, p_host, p_port) != (u_scheme, u_host, u_port):
+        return False
+    base = p_path.rstrip("/") or "/"
+    if base == "/":
+        return True
+    requested = u_path.rstrip("/") or "/"
+    return requested == base or requested.startswith(base + "/")
+
+
 def is_metadata_host(host: str) -> bool:
     host = normalize_host(host)
     if host in METADATA_HOSTS:
@@ -334,12 +371,15 @@ class Scope:
         decision = self.check_host(host, port, resolved_ips=resolved_ips, now=now)
         if not decision.allowed:
             return decision
-        # A URL target is path-specific. A domain/ip/cidr target grants the host.
+        # A URL target covers its origin and path subtree: a target with path
+        # "/" (or no path) covers every path on that origin, and a target with
+        # a deeper path covers that path and anything beneath it. Wildcard
+        # patterns retain fnmatch semantics.
         host_grant = any(t.kind in {"domain", "ip", "cidr"} for t in decision.matched)
         if not host_grant:
             normalized = url.strip()
             patterns = [t.value for t in decision.matched if t.kind == "url"]
-            if not any(fnmatch.fnmatch(normalized, p) or fnmatch.fnmatch(normalized.rstrip("/"), p.rstrip("/")) for p in patterns):
+            if not any(_url_target_covers(p, normalized) for p in patterns):
                 return ScopeDecision(
                     False,
                     f"URL path is not covered by a URL target (host {host} is in scope)",

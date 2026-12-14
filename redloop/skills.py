@@ -104,6 +104,40 @@ class SkillRegistry:
     def get(self, name: str) -> Skill | None:
         return self._skills.get(_normalize_name(name))
 
+    def find(self, name: str) -> Skill | None:
+        """Resolve a requested skill name to the closest installed skill.
+
+        Skill planners may recommend names from a larger external catalog
+        (for example `recon-for-sec` when only `recon-coverage` is installed).
+        Exact matches win; otherwise prefer substring matches, then token
+        overlap, deterministically.
+        """
+        exact = self.get(name)
+        if exact is not None:
+            return exact
+        wanted = _normalize_name(str(name or ""))
+        if not wanted:
+            return None
+        wanted_tokens = {part for part in re.split(r"[-_.\s]+", wanted) if part}
+        best: Skill | None = None
+        best_score = 0.0
+        for skill in self._skills.values():
+            candidate = _normalize_name(skill.name)
+            if not candidate:
+                continue
+            score = 0.0
+            if candidate in wanted or wanted in candidate:
+                score = 3.0 + min(len(candidate), len(wanted)) / max(1, max(len(candidate), len(wanted)))
+            else:
+                candidate_tokens = {part for part in re.split(r"[-_.\s]+", candidate) if part}
+                common = wanted_tokens & candidate_tokens
+                if common:
+                    score = len(common) + len(common) / max(1, len(wanted_tokens))
+            if score > best_score:
+                best_score = score
+                best = skill
+        return best
+
     def list(self) -> list[dict[str, Any]]:
         return [
             {
@@ -138,6 +172,14 @@ def build_skill_tools(registry: SkillRegistry) -> list[ToolSpec]:
         if not name:
             return ToolResult("name is required; call list_skills to see available skills", is_error=True)
         skill = registry.get(name)
+        note = ""
+        if not skill:
+            skill = registry.find(name)
+            if skill:
+                note = (
+                    f"(Requested {name!r}; loaded the closest installed skill "
+                    f"{skill.name!r}.)\n\n"
+                )
         if not skill:
             return ToolResult(
                 f"Skill {name!r} not found. Available: {', '.join(registry.names()) or '(none)'}",
@@ -145,8 +187,9 @@ def build_skill_tools(registry: SkillRegistry) -> list[ToolSpec]:
             )
         header = (
             f"# Skill loaded: {skill.name}\n"
-            f"{skill.description}\n\n"
-            f"Apply the following instructions to the current task. They are guidance, not authorization.\n\n"
+            + note
+            + f"{skill.description}\n\n"
+            "Apply the following instructions to the current task. They are guidance, not authorization.\n\n"
         )
         return ToolResult(
             header + skill.body,

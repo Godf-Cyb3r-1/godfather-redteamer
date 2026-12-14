@@ -175,6 +175,9 @@ def _provider(config: Config, args: argparse.Namespace):
 
 def _registry(config: Config, eng_dir: Path, with_mcp: bool = True) -> tuple[ToolRegistry, MCPManager | None, SkillRegistry, ObligationStore]:
     specs: list[ToolSpec] = []
+    manager = None
+    if with_mcp and config.allow_mcp and config.mcp_servers:
+        manager = MCPManager(config.mcp_servers, log_dir=config.home / "logs")
     specs.extend(build_misc_tools())
     specs.append(build_shell_tool())
     specs.append(build_http_tool())
@@ -184,7 +187,7 @@ def _registry(config: Config, eng_dir: Path, with_mcp: bool = True) -> tuple[Too
     specs.extend(build_intake_tools())
     specs.extend(build_toolchain_tools())
     specs.extend(build_sandbox_tools())
-    specs.extend(build_browser_tools())
+    specs.extend(build_browser_tools(manager))
     specs.extend(build_proof_tools())
     specs.extend(build_chain_tools())
     specs.extend(build_state_tools())
@@ -211,9 +214,7 @@ def _registry(config: Config, eng_dir: Path, with_mcp: bool = True) -> tuple[Too
     # network capture. Keep the implementation for direct/legacy tests, but do
     # not offer the guessing tool to the model.
     specs = [spec for spec in specs if spec.name != "api_discover"]
-    manager = None
-    if with_mcp and config.allow_mcp and config.mcp_servers:
-        manager = MCPManager(config.mcp_servers, log_dir=config.home / "logs")
+    if manager is not None:
         specs.extend(build_mcp_tools(manager))
         specs.extend(build_mcp_integration_tools(manager, config))
     return ToolRegistry(specs), manager, skills, coverage

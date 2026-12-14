@@ -102,6 +102,37 @@ class IntegrationTests(unittest.TestCase):
             self.assertEqual(calls[0][0], "skills-picker")
             self.assertEqual(calls[0][2]["phase"], "map")
 
+    def test_browser_tool_falls_back_when_mcp_call_bridge_missing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            config = Config.from_dict(
+                {
+                    "allow_mcp": True,
+                    "mcp_servers": {"playwright-headless": {"command": "x"}},
+                    "mcp_allowed": {"playwright-headless": ["browser_navigate"]},
+                },
+                home=home,
+            )
+            calls = []
+
+            class FakeManager:
+                def call(self, server, tool, arguments):
+                    calls.append((server, tool, arguments))
+                    return {"content": [{"type": "text", "text": "navigated"}]}
+
+            ctx = context(home, config, scope=scope_for("example.com"))
+            ctx.registry = ToolRegistry([])
+            specs = {spec.name: spec for spec in build_browser_tools(FakeManager())}
+            result = specs["browser_open"].handler(
+                ctx,
+                {"url": "https://example.com/", "engine": "playwright", "mode": "headless"},
+            )
+            self.assertFalse(result.is_error, result.content)
+            self.assertEqual(result.content, "navigated")
+            self.assertEqual(calls[0][0], "playwright-headless")
+            self.assertEqual(calls[0][1], "browser_navigate")
+            self.assertEqual(calls[0][2]["url"], "https://example.com/")
+
     def test_disallowed_mcp_tool(self):
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)

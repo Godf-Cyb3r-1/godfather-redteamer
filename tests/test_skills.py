@@ -38,6 +38,20 @@ class SkillTests(unittest.TestCase):
             self.assertIn("other", registry.names())
             self.assertIn("same:", registry.index_text())
 
+    def test_find_and_load_resolves_catalog_names(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            write_skill(Path(tmp), "recon-coverage", "Recon coverage")
+            write_skill(Path(tmp), "authz-matrix", "Authz matrix")
+            write_skill(Path(tmp), "evidence-discipline", "Evidence")
+            registry = SkillRegistry([Path(tmp)])
+            self.assertEqual(registry.find("recon-for-sec").name, "recon-coverage")
+            self.assertEqual(registry.find("authz").name, "authz-matrix")
+            specs = {spec.name: spec for spec in build_skill_tools(registry)}
+            loaded = specs["skill"].handler(None, {"name": "recon-for-sec"})
+            self.assertFalse(loaded.is_error)
+            self.assertIn("Skill loaded: recon-coverage", loaded.content)
+            self.assertIn("closest installed skill", loaded.content)
+
     def test_tools(self):
         with tempfile.TemporaryDirectory() as tmp:
             write_skill(Path(tmp), "alpha", "Alpha description")

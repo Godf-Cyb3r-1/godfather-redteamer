@@ -70,6 +70,34 @@ class ScopeTests(unittest.TestCase):
         self.assertTrue(scope.check_url("https://api.example.org/v1/users").allowed)
         self.assertFalse(scope.check_url("https://api.example.org/v2/users").allowed)
 
+    def test_url_root_and_subtree_targets_cover_paths(self):
+        root = Scope(
+            {
+                "engagement": "url-root",
+                "authorized_by": "unit test",
+                "targets": [
+                    {"kind": "url", "value": "https://ginandjuice.shop/", "ports": [443]}
+                ],
+                "allowed_actions": ["recon", "http_get"],
+            }
+        )
+        self.assertTrue(root.check_url("https://ginandjuice.shop/").allowed)
+        self.assertTrue(root.check_url("https://ginandjuice.shop/login.php").allowed)
+        self.assertTrue(root.check_url("https://ginandjuice.shop/a/b?x=1").allowed)
+        self.assertFalse(root.check_url("https://ginandjuice.shop.evil.org/").allowed)
+        subtree = Scope(
+            {
+                "engagement": "url-subtree",
+                "authorized_by": "unit test",
+                "targets": [{"kind": "url", "value": "https://app.example.org/admin", "ports": [443]}],
+                "allowed_actions": ["recon", "http_get"],
+            }
+        )
+        self.assertTrue(subtree.check_url("https://app.example.org/admin").allowed)
+        self.assertTrue(subtree.check_url("https://app.example.org/admin/users").allowed)
+        self.assertFalse(subtree.check_url("https://app.example.org/administrator").allowed)
+        self.assertFalse(subtree.check_url("https://app.example.org/other").allowed)
+
     def test_expiry(self):
         scope = make_scope(expires="2000-01-01T00:00:00Z")
         self.assertFalse(scope.check_url("https://example.com/").allowed)

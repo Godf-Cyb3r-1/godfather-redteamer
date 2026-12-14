@@ -9,7 +9,7 @@ from redloop.config import Config
 from redloop.scope import Scope
 from redloop.session import Session
 from redloop.tools.base import ToolContext
-from redloop.tools.external import build_external_tools
+from redloop.tools.external import BUILTIN_SUBDOMAINS, _wordlist, build_external_tools
 from redloop.tools.http import build_http_tool
 from redloop.tools.registry import ToolRegistry
 from redloop.world.graph import GraphStore
@@ -123,6 +123,15 @@ class ExternalToolTests(unittest.TestCase):
             graph=graph,
         )
         return ctx, registry
+
+    def test_wordlist_aliases_and_missing_files(self):
+        self.assertEqual(_wordlist("common"), BUILTIN_SUBDOMAINS)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "words.txt"
+            path.write_text("# comment\nwww\napi\n\n", encoding="utf-8")
+            self.assertEqual(_wordlist(path), ["www", "api"])
+        with self.assertRaises(FileNotFoundError):
+            _wordlist("no-such-wordlist.txt")
 
     def test_crawl(self):
         with tempfile.TemporaryDirectory() as tmp:

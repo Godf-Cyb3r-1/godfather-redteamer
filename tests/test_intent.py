@@ -57,6 +57,10 @@ class IntentTests(unittest.TestCase):
             "test the login page",
             "find the login page",
             "validate the finding",
+            "Call browser_open on https://ginandjuice.shop/ and report the title",
+            "Open https://ginandjuice.shop/ with browser_open",
+            "Use proxy_control to send a GET request",
+            "Fetch the robots.txt file",
         ):
             self.assertEqual(classify_intent(text), "run", text)
         self.assertEqual(classify_intent("/btw check the admin panel"), "btw")

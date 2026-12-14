@@ -14,7 +14,13 @@ from ..tools.base import ToolContext, ToolResult, ToolSpec
 from ..util import json_dumps
 
 
-def _mcp(ctx: ToolContext, server: str, tool: str, arguments: dict[str, Any]) -> ToolResult:
+def _mcp(
+    ctx: ToolContext,
+    manager: Any,
+    server: str,
+    tool: str,
+    arguments: dict[str, Any],
+) -> ToolResult:
     if not ctx.config.allow_mcp:
         return ToolResult("MCP is disabled (use --allow-mcp / auto mode)", is_error=True)
     if server not in (ctx.config.mcp_servers or {}):
@@ -24,7 +30,30 @@ def _mcp(ctx: ToolContext, server: str, tool: str, arguments: dict[str, Any]) ->
         return ToolResult(f"MCP server {server!r} has no allowlist entry", is_error=True)
     if "*" not in allowed and tool not in allowed:
         return ToolResult(f"MCP tool {server}/{tool} is not allowlisted", is_error=True)
-    return ctx.registry.execute("mcp_call", {"server": server, "tool": tool, "arguments": arguments}, ctx)
+    if ctx.registry is not None:
+        result = ctx.registry.execute(
+            "mcp_call",
+            {"server": server, "tool": tool, "arguments": arguments},
+            ctx,
+        )
+        if not (result.is_error and str(result.content).startswith("Unknown tool: mcp_call")):
+            return result
+    # Child agent registries omit mcp_call; use the manager directly with the
+    # same config/allowlist checks. Server wrappers still scope-check targets.
+    if manager is None or not hasattr(manager, "call"):
+        return ToolResult("MCP call bridge is unavailable", is_error=True)
+    from ..mcp_client import MCPError
+    from ..tools.mcp import _content_text
+
+    try:
+        raw = manager.call(server, tool, arguments)
+    except MCPError as exc:
+        return ToolResult(str(exc), is_error=True)
+    return ToolResult(
+        _content_text(raw),
+        is_error=bool(raw.get("isError")),
+        meta={"server": server, "tool": tool},
+    )
 
 
 def _parse(content: str) -> dict[str, Any]:
@@ -54,10 +83,10 @@ def _ensure_studio(ctx: ToolContext) -> dict[str, Any]:
     ).get("mitm-studio", {"ok": False, "error": "ensure failed"})
 
 
-def _flow_url(ctx: ToolContext, flow_id: str) -> str:
+def _flow_url(ctx: ToolContext, manager: Any, flow_id: str) -> str:
     if not flow_id:
         return ""
-    result = _mcp(ctx, "mitm-studio", "mitm_studio", {"action": "flow", "payload": {"flow_id": flow_id}})
+    result = _mcp(ctx, manager, "mitm-studio", "mitm_studio", {"action": "flow", "payload": {"flow_id": flow_id}})
     if result.is_error:
         return ""
     data = _parse(result.content)
@@ -132,7 +161,7 @@ def _normalize_http(
     return ToolResult(json_dumps(payload_out), meta={"status": status, "evidence_id": evidence["id"]})
 
 
-def build_browser_tools() -> list[ToolSpec]:
+def build_browser_tools(manager: Any = None) -> list[ToolSpec]:
     def browser_open(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
         url = str(args.get("url") or "").strip()
         if not url:
@@ -151,8 +180,8 @@ def build_browser_tools() -> list[ToolSpec]:
                 is_error=True,
             )
         if engine == "chrome-devtools":
-            return _mcp(ctx, server, "new_page", {"url": url, "background": False})
-        return _mcp(ctx, server, "browser_navigate", {"url": url})
+            return _mcp(ctx, manager, server, "new_page", {"url": url, "background": False})
+        return _mcp(ctx, manager, server, "browser_navigate", {"url": url})
 
     def browser_action(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
         engine = str(args.get("engine") or "playwright")
@@ -175,7 +204,7 @@ def build_browser_tools() -> list[ToolSpec]:
                     reason = check_url(ctx, str(value or ""))
                     if reason:
                         return ToolResult(reason, is_error=True, meta={"scope_denied": True})
-        return _mcp(ctx, server, tool, payload)
+        return _mcp(ctx, manager, server, tool, payload)
 
     def proxy_control(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
         action = str(args.get("action") or "").strip().lower()
@@ -194,7 +223,7 @@ def build_browser_tools() -> list[ToolSpec]:
             url = str(payload.get("url") or "")
             if not url and action in {"replay", "replay_flow", "fuzz"}:
                 flow_id = str(payload.get("flow_id") or payload.get("id") or "")
-                url = _flow_url(ctx, flow_id)
+                url = _flow_url(ctx, manager, flow_id)
                 if url:
                     payload["url"] = url
             if not url:
@@ -206,7 +235,7 @@ def build_browser_tools() -> list[ToolSpec]:
             if denial:
                 return ToolResult(denial, is_error=True, meta={"scope_denied": True})
 
-        result = _mcp(ctx, "mitm-studio", "mitm_studio", {"action": action, "payload": payload})
+        result = _mcp(ctx, manager, "mitm-studio", "mitm_studio", {"action": action, "payload": payload})
         if result.is_error:
             return result
         data = _parse(result.content)
@@ -216,10 +245,10 @@ def build_browser_tools() -> list[ToolSpec]:
             if data.get("ok") is False and error in {"ConnectError", "studio_proxy_not_running"}:
                 if error == "ConnectError":
                     _ensure_studio(ctx)
-                start = _mcp(ctx, "mitm-studio", "mitm_studio", {"action": "start", "payload": {}})
+                start = _mcp(ctx, manager, "mitm-studio", "mitm_studio", {"action": "start", "payload": {}})
                 if start.is_error:
                     return start
-                result = _mcp(ctx, "mitm-studio", "mitm_studio", {"action": action, "payload": payload})
+                result = _mcp(ctx, manager, "mitm-studio", "mitm_studio", {"action": action, "payload": payload})
                 if result.is_error:
                     return result
                 data = _parse(result.content)

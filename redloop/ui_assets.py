@@ -20,14 +20,17 @@ UI_HTML = r"""<!doctype html>
     radial-gradient(700px 600px at 100% 110%, #2a1714 0%, transparent 60%),
     var(--bg); color:var(--text); }
   button { font:inherit; cursor:pointer; }
-  .app { height:100%; display:grid; grid-template-rows:58px 1fr; }
-  header.top { display:flex; align-items:center; gap:12px; padding:0 20px; border-bottom:1px solid var(--line); background:rgba(7,11,16,.78); backdrop-filter:blur(12px); z-index:2; }
+  .app { height:100%; display:grid; grid-template-rows:58px 1fr; min-width:0; }
+  header.top { display:flex; align-items:center; gap:12px; padding:0 20px; border-bottom:1px solid var(--line); background:rgba(7,11,16,.78); backdrop-filter:blur(12px); z-index:2; min-width:0; }
   .brand { display:flex; align-items:center; gap:10px; min-width:190px; }
   .logo { width:32px; height:32px; border-radius:10px; background:linear-gradient(135deg,var(--accent),var(--accent2)); color:#1a0b08; display:grid; place-items:center; font-weight:900; font-size:13px; letter-spacing:-.5px; box-shadow:0 6px 18px rgba(255,107,94,.18); }
   .brand h1 { margin:0; font-size:15px; letter-spacing:.3px; }
   .brand .sub { color:var(--muted); font-size:10px; letter-spacing:.8px; text-transform:uppercase; }
-  .runmeta { display:flex; align-items:center; gap:10px; margin-left:auto; flex-wrap:wrap; justify-content:flex-end; }
-  .pill { border:1px solid var(--line2); color:var(--muted); border-radius:999px; padding:4px 10px; font-size:11px; display:inline-flex; align-items:center; gap:6px; white-space:nowrap; background:rgba(255,255,255,.02); }
+  .runmeta { display:flex; align-items:center; gap:8px; margin-left:auto; min-width:0; overflow:hidden; justify-content:flex-end; }
+  .pill { border:1px solid var(--line2); color:var(--muted); border-radius:999px; padding:4px 10px; font-size:11px; display:inline-flex; align-items:center; gap:6px; white-space:nowrap; background:rgba(255,255,255,.02); max-width:180px; overflow:hidden; text-overflow:ellipsis; }
+  .brand > div { min-width:0; }
+  #sessionsBtn { display:none; }
+  #railBackdrop { display:none; }
   .pill .dot { width:7px; height:7px; border-radius:50%; background:var(--muted); }
   .pill.live { color:#b7f7c3; border-color:#245b33; background:rgba(63,185,80,.08); }
   .pill.live .dot { background:var(--good); animation:pulse 1.4s infinite; }
@@ -37,7 +40,23 @@ UI_HTML = r"""<!doctype html>
   .iconbtn svg { width:17px; height:17px; }
   .shell { display:grid; grid-template-columns:260px minmax(0,1fr); min-height:0; }
   aside.rail { border-right:1px solid var(--line); background:rgba(10,16,22,.5); padding:16px 14px; display:flex; flex-direction:column; gap:12px; min-height:0; overflow:auto; }
-  @media (max-width: 900px) { .shell { grid-template-columns:1fr; } aside.rail { display:none; } }
+  @media (max-width: 900px) {
+    .shell { grid-template-columns:1fr; }
+    aside.rail { display:none; }
+    #sessionsBtn { display:grid; }
+    body.rail-open aside.rail { display:flex; position:fixed; top:58px; left:0; bottom:0; width:min(320px,88vw); z-index:6; background:var(--panel); border-right:1px solid var(--line2); box-shadow:18px 0 50px rgba(0,0,0,.5); overflow:auto; }
+    body.rail-open #railBackdrop { display:block; position:fixed; inset:58px 0 0 0; z-index:5; background:rgba(3,6,9,.6); }
+  }
+  @media (max-width: 640px) {
+    header.top { padding:0 12px; gap:8px; }
+    .brand { min-width:0; flex:1 1 auto; }
+    .brand .sub { display:none; }
+    .runmeta { gap:6px; }
+    .pill { max-width:118px; padding:4px 8px; }
+    .chat { padding:18px 12px 16px; }
+    .msg.assistant .bubble { max-width:94%; }
+    .composer { padding:0 10px 10px; }
+  }
   .card { border:1px solid var(--line); border-radius:12px; background:linear-gradient(180deg,var(--panel),var(--panel2)); padding:13px; }
   .card h3 { margin:0 0 10px; font-size:10px; letter-spacing:1.3px; text-transform:uppercase; color:var(--muted); font-weight:600; }
   .kv { display:flex; justify-content:space-between; gap:10px; font-size:12px; padding:4px 0; }
@@ -175,6 +194,9 @@ UI_HTML = r"""<!doctype html>
     <div class="runmeta">
       <span class="pill" id="statusPill"><span class="dot"></span><span id="statusText">idle</span></span>
       <span class="pill" id="runPill" style="display:none"></span>
+      <button class="iconbtn" id="sessionsBtn" title="Sessions" aria-label="Sessions">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+      </button>
       <button class="iconbtn" id="settingsBtn" title="Settings" aria-label="Settings">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M12 15.2a3.2 3.2 0 1 0 0-6.4 3.2 3.2 0 0 0 0 6.4Z"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.88l.05.05-2.12 2.12-.05-.05a1.7 1.7 0 0 0-1.88-.34 1.7 1.7 0 0 0-1.03 1.56V20h-3v-.08a1.7 1.7 0 0 0-1.03-1.56 1.7 1.7 0 0 0-1.88.34l-.05.05-2.12-2.12.05-.05A1.7 1.7 0 0 0 5.2 15a1.7 1.7 0 0 0-1.56-1.03H3.5v-3h.14A1.7 1.7 0 0 0 5.2 9.94a1.7 1.7 0 0 0-.34-1.88l-.05-.05 2.12-2.12.05.05a1.7 1.7 0 0 0 1.88.34A1.7 1.7 0 0 0 9.9 4.72V4.5h3v.22a1.7 1.7 0 0 0 1.03 1.56 1.7 1.7 0 0 0 1.88-.34l.05-.05 2.12 2.12-.05.05a1.7 1.7 0 0 0-.34 1.88A1.7 1.7 0 0 0 19.15 11h.35v3h-.35A1.7 1.7 0 0 0 19.4 15Z"/></svg>
       </button>
@@ -255,6 +277,7 @@ UI_HTML = r"""<!doctype html>
     <footer><button class="ghost" id="testProvider">Test connection</button><span class="muted" id="testResult"></span><span style="flex:1"></span><button class="primary" id="saveSettings">Done</button></footer>
   </div>
 </dialog>
+<div id="railBackdrop"></div>
 <div class="toast" id="toast"></div>
 <script>
 const $ = (id) => document.getElementById(id);
@@ -601,8 +624,23 @@ function renderEvents(data) {
       finalized.add(ev.data.stream_id);
     }
   }
+  // Merge run events, chat Q&A, and local chat in true chronological order
+  // instead of rendering each source as a separate block at the bottom.
+  const items = [];
+  events.forEach((ev, i) => items.push({t: Number(ev.time) || 0, order: i, kind: 'event', ev}));
+  chat.forEach((qa, i) => items.push({t: (Date.parse(qa.time) || 0) / 1000, order: events.length + i, kind: 'qa', qa}));
+  local.forEach((qa, i) => items.push({t: (Number(qa.time) || 0) / 1000, order: events.length + chat.length + i, kind: 'local', qa}));
+  items.sort((a, b) => (a.t - b.t) || (a.order - b.order));
   const html = [];
-  for (const ev of events) {
+  for (const item of items) {
+    if (item.kind !== 'event') {
+      const qa = item.qa || {};
+      const meta = item.kind === 'qa' ? [qa.intent || qa.kind || 'answer', qa.topic].filter(Boolean).join(' · ') : 'engagement state';
+      if (qa.question) html.push(`<div class="msg user"><div class="bubble"><div class="content">${md(qa.question)}</div></div></div>`);
+      if (qa.answer) html.push(`<div class="msg assistant"><div class="avatar">AI</div><div class="bubble"><div class="content">${md(qa.answer)}</div><div class="meta">${esc(meta || 'engagement state')}</div></div></div>`);
+      continue;
+    }
+    const ev = item.ev;
     const d = ev.data || {};
     if (ev.type === 'user/message') {
       if (d.source === 'user') html.push(`<div class="msg user"><div class="bubble"><div class="content">${md(d.content)}</div></div></div>`);
@@ -639,18 +677,24 @@ function renderEvents(data) {
     if (finalized.has(id) || !text.trim()) continue;
     html.push(`<div class="msg assistant"><div class="avatar">AI</div><div class="bubble"><div class="content">${md(text, true)}<span class="cursor">▍</span></div><div class="meta">streaming</div></div></div>`);
   }
-  for (const qa of chat) {
-    const meta = [qa.intent || qa.kind || 'answer', qa.topic].filter(Boolean).join(' · ');
-    if (qa.question) html.push(`<div class="msg user"><div class="bubble"><div class="content">${md(qa.question)}</div></div></div>`);
-    if (qa.answer) html.push(`<div class="msg assistant"><div class="avatar">AI</div><div class="bubble"><div class="content">${md(qa.answer)}</div><div class="meta">${esc(meta || 'engagement state')}</div></div></div>`);
+  const empty = $('empty');
+  if (html.length) {
+    messages.innerHTML = html.join('');
+    messages.style.display = 'flex';
+    empty.style.display = 'none';
+  } else if (data.active) {
+    messages.innerHTML = '<div class="skel" style="width:70%"></div><div class="skel" style="width:45%"></div>';
+    messages.style.display = 'flex';
+    empty.style.display = 'none';
+  } else if (S.selectedSession) {
+    messages.innerHTML = '<div class="sys">No messages in this session yet.</div>';
+    messages.style.display = 'flex';
+    empty.style.display = 'none';
+  } else {
+    messages.innerHTML = '';
+    messages.style.display = 'none';
+    empty.style.display = '';
   }
-  for (const qa of local) {
-    if (qa.question) html.push(`<div class="msg user"><div class="bubble"><div class="content">${md(qa.question)}</div></div></div>`);
-    if (qa.answer) html.push(`<div class="msg assistant"><div class="avatar">AI</div><div class="bubble"><div class="content">${md(qa.answer)}</div><div class="meta">engagement state</div></div></div>`);
-  }
-  messages.innerHTML = html.join('');
-  messages.style.display = html.length ? 'flex' : 'none';
-  if (!html.length && data.active) messages.innerHTML = '<div class="skel" style="width:70%"></div><div class="skel" style="width:45%"></div>';
   const near = $('chat').scrollHeight - $('chat').scrollTop - $('chat').clientHeight < 140;
   if (near) $('chat').scrollTop = $('chat').scrollHeight;
 }
@@ -665,13 +709,15 @@ function renderSessions(sessions) {
   el.innerHTML = rows.map(s => `<button class="session ${S.selectedSession===s.id?'active':''}" data-session="${esc(s.id)}"><div class="sid">${esc(s.id)}</div><div class="stask">${esc(s.role || '')} · ${esc((s.task||'').slice(0,60))}</div></button>`).join('');
   el.querySelectorAll('[data-session]').forEach(b => b.onclick = () => {
     S.selectedSession = b.dataset.session; S.newDraft = false; S.events = []; S.eventKey = ''; S.localChat = [];
-    $('empty').style.display = 'none'; refresh();
+    document.body.classList.remove('rail-open');
+    refresh();
   });
 }
 function newSession() {
   S.selectedSession = ''; S.newDraft = true; S.events = []; S.eventKey = ''; S.sessionId = ''; S.localChat = [];
   $('messages').style.display = 'none'; $('messages').innerHTML = ''; $('empty').style.display = '';
   $('task').value = ''; $('task').focus(); $('startBtn').textContent = 'Start new scan'; syncScope();
+  document.body.classList.remove('rail-open');
 }
 function startNewScan() {
   if (S.active) { toast('Stop the current run before starting a new scan'); return; }
@@ -712,6 +758,9 @@ async function refresh() {
   }
 }
 $('settingsBtn').onclick = () => openSettings();
+$('sessionsBtn').onclick = () => document.body.classList.toggle('rail-open');
+$('railBackdrop').onclick = () => document.body.classList.remove('rail-open');
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') document.body.classList.remove('rail-open'); });
 $('testProvider').onclick = testProvider;
 $('newSession').onclick = newSession;
 $('sessionSearch').oninput = () => { S.sessionFilter = $('sessionSearch').value; renderSessions(S.sessions); };
