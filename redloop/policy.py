@@ -9,10 +9,36 @@ from typing import Any
 from .config import Config
 from .redact import redact_args
 from .scope import Scope
+from .targets import normalize_host
 from .tools.base import ToolSpec
 from .util import json_dumps
 
 WRITE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
+
+
+def _host_candidates(value: Any) -> list[str]:
+    """Flatten a noisy host list into scope-checkable names.
+
+    Multi-host recon tools receive mailboxes, URLs, and MX names by design and
+    filter them internally. Policy only needs to see whether the call is aimed
+    at at least one in-scope host.
+    """
+    if isinstance(value, str):
+        values = value.replace(",", " ").split()
+    elif isinstance(value, list):
+        values = value
+    else:
+        return []
+    hosts: list[str] = []
+    for item in values:
+        if not isinstance(item, str):
+            continue
+        host, reason = normalize_host(item)
+        if reason:
+            continue
+        if host not in hosts:
+            hosts.append(host)
+    return hosts
 
 
 @dataclass
@@ -121,12 +147,20 @@ class Policy:
                 decision = self.scope.check_url(url)
             else:
                 host = str(args.get("host") or args.get("domain") or "")
-                port = args.get("port")
-                try:
-                    port_i = int(port) if port is not None else None
-                except (TypeError, ValueError):
-                    port_i = None
-                decision = self.scope.check_host(host, port=port_i)
+                if host:
+                    port = args.get("port")
+                    try:
+                        port_i = int(port) if port is not None else None
+                    except (TypeError, ValueError):
+                        port_i = None
+                    decision = self.scope.check_host(host, port=port_i)
+                else:
+                    candidates = _host_candidates(args.get("hosts"))
+                    decisions = [self.scope.check_host(item) for item in candidates]
+                    if not any(item.allowed for item in decisions):
+                        reason = decisions[0].reason if decisions else "hosts is empty"
+                        return Decision("deny", f"scope: {reason}")
+                    decision = next(item for item in decisions if item.allowed)
             if not decision.allowed:
                 return Decision("deny", f"scope: {decision.reason}")
             return Decision("allow", f"in-scope recon on {decision.target}")

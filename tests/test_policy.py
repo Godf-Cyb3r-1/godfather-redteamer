@@ -71,6 +71,33 @@ class PolicyTests(unittest.TestCase):
         d = p.evaluate(spec("mcp_call", "mcp"), {"server": "x", "tool": "y"})
         self.assertEqual(d.effect, "deny")
 
+    def test_host_triage_multi_host_policy(self):
+        s = scope()
+        p = Policy(self.cfg(), s, None)
+        triage = spec("host_triage", "recon")
+        mixed = p.evaluate(
+            triage,
+            {
+                "hosts": [
+                    "aarjav@checkout.example.com",
+                    "aspmx.l.example.com",
+                    "docs.example.com",
+                    "evil.org",
+                ]
+            },
+        )
+        self.assertEqual(mixed.effect, "allow")
+        string_form = p.evaluate(
+            triage,
+            {"hosts": "docs.example.com, evil.org, aspmx.l.example.com"},
+        )
+        self.assertEqual(string_form.effect, "allow")
+        denied = p.evaluate(triage, {"hosts": ["one.evil.org", "two.evil.org"]})
+        self.assertEqual(denied.effect, "deny")
+        self.assertIn("scope", denied.reason)
+        empty = p.evaluate(triage, {"hosts": []})
+        self.assertEqual(empty.effect, "deny")
+
     def test_subagent_depth(self):
         s = scope()
         p = Policy(self.cfg(max_subagent_depth=1), s, None)
