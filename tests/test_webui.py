@@ -1,4 +1,5 @@
 import json
+import os
 import tempfile
 import threading
 import unittest
@@ -66,7 +67,8 @@ class WebUITests(unittest.TestCase):
             self.assertTrue(raw["redteam"])
             key_path = Path(raw["api_key_file"])
             self.assertTrue(key_path.exists())
-            self.assertEqual(key_path.stat().st_mode & 0o777, 0o600)
+            if os.name == "posix":
+                self.assertEqual(key_path.stat().st_mode & 0o777, 0o600)
             self.assertNotIn("test-key-not-real", json.dumps(raw))
 
     def test_resume_command_and_btw_inbox(self):
