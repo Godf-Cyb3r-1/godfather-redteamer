@@ -421,15 +421,15 @@ async function start() {
     if (ar.ok && ad.handled) {
       $('task').value = '';
       if (!ad.session_id) S.localChat.push({time: Date.now(), question: task, answer: ad.answer});
-      toast(ad.intent === 'btw' ? 'BTW queued' : 'Answered from engagement state');
+      toast(ad.intent === 'btw' ? (ad.queued ? 'BTW queued' : 'BTW not queued') : (ad.intent === 'stop' ? 'Stop requested' : 'Answered'));
       await refresh();
       return;
     }
     // While a run is active, a non-question message is a side note, not a new run.
     if (S.active) {
-      const br = await fetch('/api/btw', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({text: task, session_id: sessionId})});
+      const br = await fetch('/api/ask', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({text: '/btw ' + task, session_id: sessionId})});
       const bd = await br.json();
-      if (!br.ok) throw new Error(bd.error || ('HTTP ' + br.status));
+      if (!br.ok || !bd.handled) throw new Error(bd.error || ('HTTP ' + br.status));
       $('task').value = '';
       toast('Run active — note queued for the next step');
       await refresh();

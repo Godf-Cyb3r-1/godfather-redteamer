@@ -2,12 +2,13 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from redloop.campaign import CampaignStore
 from redloop.config import Config
 from redloop.coverage.obligations import ObligationStore
 from redloop.findings import FindingStore
-from redloop.intent import answer_state, classify_intent
+from redloop.intent import answer_state, classify, classify_intent
 from redloop.scope import Scope
 from redloop.session import Session
 from redloop.webui import RunManager
@@ -56,6 +57,56 @@ class IntentTests(unittest.TestCase):
             self.assertEqual(classify_intent(text), "run", text)
         self.assertEqual(classify_intent("/btw check the admin panel"), "btw")
         self.assertEqual(classify_intent(""), "empty")
+        self.assertEqual(classify_intent("hi"), "greeting")
+        self.assertEqual(classify_intent("hello there"), "greeting")
+        self.assertEqual(classify_intent("stop"), "stop")
+        self.assertEqual(classify_intent("pause"), "stop")
+        self.assertEqual(classify_intent("can you stop?"), "stop")
+        self.assertEqual(classify_intent("why did you stop?"), "question")
+        self.assertEqual(classify_intent("help"), "help")
+        self.assertEqual(classify_intent("is the login page vulnerable?"), "question")
+        self.assertEqual(classify_intent("write the report"), "run")
+
+    def test_topics_and_targeted_answers(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            session = make_session(home)
+            engagement = Path(session.engagement_dir)
+            FindingStore(engagement).create(
+                title="Test finding",
+                severity="high",
+                target="https://example.com/x",
+                description="demo",
+                status="confirmed",
+            )
+            CampaignStore(engagement).add(
+                "recon", "recon", "Crawl the root", "https://example.com/", "Page inventory", 8
+            )
+            self.assertEqual(classify("how many findings").topic, "findings")
+            self.assertEqual(classify("show coverage").topic, "coverage")
+            self.assertEqual(classify("what next").topic, "campaign")
+            self.assertEqual(classify("how many endpoints").topic, "surface")
+            self.assertEqual(classify("show report").topic, "report")
+            self.assertEqual(classify("why did you stop?").topic, "run")
+            self.assertEqual(classify("what are you doing?").topic, "activity")
+            self.assertEqual(classify("what did you test?").topic, "activity")
+            self.assertEqual(classify("is the login page vulnerable?").topic, "general")
+            combined = classify("show coverage and findings")
+            self.assertEqual(set(combined.topics), {"findings", "coverage"})
+            combined_answer = answer_state(home, session.id, topic=combined.topics)
+            self.assertIn("**Findings:**", combined_answer)
+            self.assertIn("**Coverage:**", combined_answer)
+
+            findings = answer_state(home, session.id, topic="findings")
+            self.assertIn("**Findings:** 1 total", findings)
+            self.assertNotIn("**Coverage:**", findings)
+            coverage = answer_state(home, session.id, topic="coverage")
+            self.assertIn("**Coverage:**", coverage)
+            self.assertNotIn("**Findings:**", coverage)
+            campaign = answer_state(home, session.id, topic="campaign")
+            self.assertIn("**Campaign:** phase recon", campaign)
+            report = answer_state(home, session.id, topic="report")
+            self.assertIn("**Report:**", report)
 
     def test_answer_state_reports_findings_coverage_campaign(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -125,6 +176,31 @@ class IntentTests(unittest.TestCase):
             run = manager.ask("continue", session.id)
             self.assertFalse(run["handled"])
             self.assertEqual(run["intent"], "run")
+
+    def test_ask_greeting_stop_report_and_general_fallback(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            session = make_session(home)
+            manager = RunManager(home, Config.from_dict({"workspace": tmp}, home=home))
+
+            greeting = manager.ask("hi", session.id)
+            self.assertTrue(greeting["handled"])
+            self.assertEqual(greeting["intent"], "greeting")
+
+            stop = manager.ask("stop", session.id)
+            self.assertTrue(stop["handled"])
+            self.assertEqual(stop["intent"], "stop")
+            self.assertIn("No active run", stop["answer"])
+
+            report = manager.ask("show report", session.id)
+            self.assertTrue(report["handled"])
+            self.assertEqual(report["topic"], "report")
+            self.assertIn("**Report:**", report["answer"])
+
+            with patch.object(RunManager, "_agent_answer", return_value="agent answer"):
+                general = manager.ask("is the login page vulnerable?", session.id)
+            self.assertTrue(general["handled"])
+            self.assertEqual(general["answer"], "agent answer")
 
 
 if __name__ == "__main__":

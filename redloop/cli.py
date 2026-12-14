@@ -20,7 +20,7 @@ from .evidence import EvidenceStore, build_evidence_tools
 from .exec.continuous import ContinuousRunner
 from .exec.scheduler import HealthMonitor, Scheduler
 from .findings import FindingStore, build_finding_tools
-from .intent import answer_state, classify_intent
+from .intent import answer_state, classify
 from .integrations.browser import build_browser_tools
 from .integrations.knowledge import KnowledgeIngestor
 from .integrations.mcp_tools import build_mcp_integration_tools
@@ -310,14 +310,32 @@ def cmd_init(args: argparse.Namespace) -> int:
 def cmd_ask(args: argparse.Namespace) -> int:
     cfg = load_config(getattr(args, "config", None))
     question = " ".join(getattr(args, "question", []) or [])
-    print(
-        answer_state(
-            cfg.home,
-            getattr(args, "session", None),
-            active=False,
-            question=question,
+    intent = classify(question)
+    session_id = getattr(args, "session", None)
+    if intent.kind == "greeting":
+        print("Hello. Ask for findings, coverage, campaign, surface, report, or activity status.")
+        return 0
+    if intent.kind == "help":
+        print(
+            "I can answer findings, coverage, campaign, surface, report, and activity questions "
+            "from engagement state. Use `redloop run --task ... --force-run` for a new task."
         )
-    )
+        return 0
+    if intent.kind == "stop":
+        print("No active run from the CLI ask command. Use the UI Stop button for a running UI process.")
+        return 0
+    if intent.kind == "question":
+        print(
+            answer_state(
+                cfg.home,
+                session_id,
+                active=False,
+                question=question,
+                topic=intent.topics or intent.topic,
+            )
+        )
+        return 0
+    print('This looks like a task, not a question. Use: redloop run --task "..." --force-run')
     return 0
 
 
@@ -326,19 +344,32 @@ def cmd_run(args: argparse.Namespace) -> int:
     task_probe = (
         getattr(args, "task_text", None) or " ".join(getattr(args, "task", []) or [])
     ).strip()
+    probe_intent = classify(task_probe) if task_probe else None
     if (
         task_probe
         and not getattr(args, "force_run", False)
-        and classify_intent(task_probe) == "question"
+        and probe_intent is not None
+        and probe_intent.kind in {"question", "greeting", "help", "stop"}
     ):
-        print(
-            answer_state(
-                cfg.home,
-                getattr(args, "resume", None),
-                active=False,
-                question=task_probe,
+        if probe_intent.kind == "question":
+            print(
+                answer_state(
+                    cfg.home,
+                    getattr(args, "resume", None),
+                    active=False,
+                    question=task_probe,
+                    topic=probe_intent.topics or probe_intent.topic,
+                )
             )
-        )
+        elif probe_intent.kind == "greeting":
+            print("Hello. Ask for findings, coverage, campaign, surface, report, or activity status.")
+        elif probe_intent.kind == "help":
+            print(
+                "I can answer findings, coverage, campaign, surface, report, and activity questions "
+                "from engagement state. Use --force-run for a new task."
+            )
+        else:
+            print("No active run.")
         return 0
     if args.scope:
         scope = Scope.from_file(args.scope)

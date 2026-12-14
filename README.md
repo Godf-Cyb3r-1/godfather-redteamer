@@ -274,9 +274,17 @@ Useful `run` flags:
 
 It writes an internal `scope.json`/`config.json` under `REDLOOP_HOME/ui-runs/<id>/`, launches the normal `redloop run` process, and streams its session events. Settings live in the gear sheet (Engagement, Model, Execution, Permissions tabs); the chat keeps the task/composer. The sidebar lists sessions with a filter box (task text, role, or session ID): click one to read its history, then **Continue session** to resume it, or **+ new** to start clean. Selecting a session hydrates its stored scope/authorization into the composer and settings, so continuing does not ask for the target again. `redloop sessions show <id>` now prints the stored scope summary too.
 
-**Chat questions are answered from state, not by starting a run.** Typing `how many findings?`, `any findings?`, `status`, `coverage`, `what did you find?`, or `what next?` returns the finding count, severity/status mix, coverage, surface counts, campaign phase, and last-run summary immediately. The same message sent while a run is active is answered without interrupting the run. `redloop ask "how many findings"` does the same from the CLI; `redloop run --task "how many findings"` answers unless `--force-run` is passed.
+**Chat is routed by intent, not by a single keyword.** The router handles findings, coverage, campaign/tasks/next, surface, report, activity, status, last-run/why-stopped, greetings, help, stop, `/btw`, and new objectives. State topics answer deterministically from `findings.db`, `coverage.db`, `campaign.db`, the graph, and the session log. General questions get a read-only model answer grounded in that state; no tools are exposed and no target traffic is sent. The same message sent while a run is active is answered without interrupting the run. `redloop ask "how many findings"` does the same from the CLI; `redloop run --task "how many findings"` answers unless `--force-run` is passed.
 
 `/btw <note>` queues a side note to the selected session (or the active/latest session if none is selected). It works while a run is **stopped** too; the note is saved in `inbox.jsonl` and drained at the next agent step. The UI shows Q&A and `/btw` confirmations in `chat.jsonl`, separately from the run event log. The scope gate still applies; the UI cannot create authorization.
+
+### How `/btw` is ingested
+
+1. The composer sends the text to `/api/ask` (or `/api/btw`).
+2. `intent.classify` returns `btw`; `RunManager.ask` strips the `/btw` prefix and calls `RunManager.btw`.
+3. `RunManager.btw` appends `{"text": "...", "source": "btw"}` to `<session>/inbox.jsonl`.
+4. At the next agent step, `AgentLoop._drain_inbox` atomically moves the inbox to `inbox.processing.jsonl`, appends a `control/btw` event, and appends a `user/message` with content `BTW: ...` and source `btw`.
+5. The model sees that BTW as a user message in the next context window. It is not a mid-tool interrupt; a long-running tool call finishes first. If the run is stopped, the note waits in the inbox until the next resume.
 
 The Model tab has provider presets (OpenCode Go / DeepSeek) and a **Test connection** button. The UI preflights the provider before launch, so an invalid or stale key returns a clear error instead of starting a failed run. If `~/.config/redloop/provider_key` exists, the UI defaults to the working OpenCode Go endpoint/model and that key file.
 

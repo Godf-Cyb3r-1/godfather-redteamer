@@ -25,7 +25,7 @@ from urllib.parse import unquote, urlsplit
 from .config import Config, load_config
 from .coverage.obligations import ObligationStore
 from .findings import FindingStore
-from .intent import answer_state, classify_intent
+from .intent import answer_state, classify
 from .llm import OpenAICompatProvider
 from .scope import Scope
 from .session import Session, engagement_dir
@@ -144,6 +144,7 @@ class RunManager:
     def __init__(self, home: Path, base_config: Config):
         self.home = home
         self.base_config = base_config
+        self.chat_config = base_config
         self.lock = threading.Lock()
         self.process: subprocess.Popen[str] | None = None
         self.run_dir: Path | None = None
@@ -201,6 +202,7 @@ class RunManager:
                 resume = None
                 scope_raw = _build_scope(payload)
             config_raw = _build_config(payload, self.base_config, run_dir)
+            self.chat_config = Config.from_dict(config_raw, home=self.home)
             if bool(config_raw.get("allow_mcp")) and config_raw.get("mcp_servers"):
                 try:
                     from .mcp_client import ensure_mcp_servers
@@ -468,12 +470,15 @@ class RunManager:
 
     def ask(self, text: str, session_id: str | None = None) -> dict[str, Any]:
         text = str(text or "").strip()
-        intent = classify_intent(text)
-        if intent == "btw":
+        intent = classify(text)
+        if intent.kind == "btw":
             note = text[4:].strip() if text.lower().startswith("/btw") else text
             if not note:
                 return {"handled": True, "intent": "btw", "answer": "Use /btw <note>."}
-            queued = self.btw(note, session_id)
+            try:
+                queued = self.btw(note, session_id)
+            except RuntimeError as exc:
+                return {"handled": True, "intent": "btw", "answer": str(exc), "session_id": "", "queued": False}
             session = self._session_for(session_id)
             answer = (
                 "BTW note queued for the next agent step."
@@ -482,24 +487,127 @@ class RunManager:
             )
             self._append_chat(session, text, answer, kind="btw")
             return {"handled": True, "intent": "btw", "answer": answer, **queued}
-        if intent != "question":
-            return {"handled": False, "intent": intent}
-        session = self._session_for(session_id)
-        if session is None:
+
+        if intent.kind == "stop":
+            result = self.stop()
+            answer = "Stopped the active run." if result.get("stopped") else "No active run."
+            session = self._session_for(session_id)
+            self._append_chat(session, text, answer, kind="control")
             return {
                 "handled": True,
-                "intent": "question",
-                "answer": answer_state(self.home, None, active=bool(self.active())),
-                "session_id": "",
+                "intent": "stop",
+                "answer": answer,
+                "session_id": session.id if session else "",
+                "stopped": bool(result.get("stopped")),
             }
-        answer = answer_state(
+
+        if intent.kind == "greeting":
+            answer = "Hello. Ask for findings, coverage, campaign status, surface, report, or activity — or give me a task."
+            session = self._session_for(session_id)
+            self._append_chat(session, text, answer, kind="greeting")
+            return {
+                "handled": True,
+                "intent": "greeting",
+                "answer": answer,
+                "session_id": session.id if session else "",
+            }
+
+        if intent.kind == "help":
+            answer = (
+                "I can answer findings, coverage, campaign, surface, report, and activity questions "
+                "from engagement state; queue side notes with `/btw <note>`; stop a run with `stop`; "
+                "and start or continue a campaign with a task or `continue`."
+            )
+            session = self._session_for(session_id)
+            self._append_chat(session, text, answer, kind="help")
+            return {
+                "handled": True,
+                "intent": "help",
+                "answer": answer,
+                "session_id": session.id if session else "",
+            }
+
+        if intent.kind != "question":
+            return {"handled": False, "intent": intent.kind, "topic": intent.topic}
+
+        session = self._session_for(session_id)
+        if session is None:
+            answer = answer_state(self.home, None, active=bool(self.active()), topic=intent.topics or intent.topic)
+        elif intent.topic == "general":
+            answer = self._agent_answer(text, session)
+        else:
+            answer = answer_state(
+                self.home,
+                session.id,
+                active=bool(self.active() and self.session_id == session.id),
+                question=text,
+                topic=intent.topics or intent.topic,
+            )
+        self._append_chat(session, text, answer, kind="answer")
+        return {
+            "handled": True,
+            "intent": "question",
+            "topic": intent.topic,
+            "answer": answer,
+            "session_id": session.id if session else "",
+        }
+
+    def _chat_config(self) -> Config:
+        cfg = self.chat_config
+        local_key = Path.home() / ".config/redloop/provider_key"
+        if local_key.exists() and (
+            not cfg.api_key_file
+            or cfg.model == "deepseek-chat"
+            or "provider_key" in str(cfg.api_key_file)
+        ):
+            return Config.from_dict(
+                {
+                    **cfg.raw,
+                    "model": "deepseek-v4.1-flash",
+                    "base_url": "https://opencode.ai/zen/go/v1",
+                    "api_key_file": str(local_key),
+                },
+                home=self.home,
+            )
+        return cfg
+
+    def _agent_answer(self, text: str, session: Session) -> str:
+        """Read-only model answer for a general question about the engagement."""
+        state = answer_state(
             self.home,
             session.id,
             active=bool(self.active() and self.session_id == session.id),
-            question=text,
+            topic="status",
         )
-        self._append_chat(session, text, answer, kind="answer")
-        return {"handled": True, "intent": "question", "answer": answer, "session_id": session.id}
+        cfg = self._chat_config()
+        extra_headers: dict[str, str] = {}
+        if "opencode.ai/zen/go" in (cfg.base_url or ""):
+            extra_headers["x-opencode-session"] = secrets.token_hex(16)
+        provider = OpenAICompatProvider(
+            base_url=cfg.base_url,
+            model=cfg.model,
+            api_key=cfg.api_key,
+            temperature=0.1,
+            max_tokens=900,
+            timeout=60,
+            extra_headers=extra_headers,
+        )
+        system = (
+            "You are RedLoop, a scope-gated authorized security testing agent. "
+            "Answer the user's question using only the engagement state below. "
+            "Do not claim tests that are not recorded. If the answer requires new testing, "
+            "name the next campaign task. Keep it concise and evidence-aware.\n\n"
+            + state
+        )
+        try:
+            response = provider.complete(
+                [{"role": "system", "content": system}, {"role": "user", "content": text}],
+                [],
+            )
+            return (response.content or "").strip() or state
+        except Exception as exc:  # noqa: BLE001 - read-only chat fallback
+            detail = str(exc).replace("\n", " ")[:240]
+            return state + f"\n\n_General answer unavailable: {type(exc).__name__}: {detail}_"
 
     def stop(self) -> dict[str, Any]:
         with self.lock:
@@ -654,10 +762,12 @@ def make_handler(home: Path, base_config: Config):
                 if not isinstance(payload, dict):
                     raise ValueError("JSON object required")
                 task_text = str(payload.get("task") or "").strip()
+                task_intent = classify(task_text) if task_text else None
                 if (
                     task_text
                     and not bool(payload.get("force_run"))
-                    and classify_intent(task_text) == "question"
+                    and task_intent is not None
+                    and task_intent.kind in {"question", "greeting", "help", "stop"}
                 ):
                     answer = manager.ask(
                         task_text,
