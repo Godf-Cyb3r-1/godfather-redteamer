@@ -25,7 +25,7 @@ from urllib.parse import unquote, urlsplit
 from .config import Config, load_config
 from .coverage.obligations import ObligationStore
 from .findings import FindingStore
-from .intent import answer_state, classify
+from .intent import answer_state, classify, surface_focus
 from .llm import OpenAICompatProvider
 from .scope import Scope
 from .session import Session, engagement_dir
@@ -547,7 +547,13 @@ class RunManager:
 
         session = self._session_for(session_id)
         if session is None:
-            answer = answer_state(self.home, None, active=bool(self.active()), topic=intent.topics or intent.topic)
+            answer = answer_state(
+                self.home,
+                None,
+                active=bool(self.active()),
+                topic=intent.topics or intent.topic,
+                focus=surface_focus(text),
+            )
         elif intent.topic == "general":
             answer = self._agent_answer(text, session)
         else:
@@ -557,6 +563,7 @@ class RunManager:
                 active=bool(self.active() and self.session_id == session.id),
                 question=text,
                 topic=intent.topics or intent.topic,
+                focus=surface_focus(text),
             )
         self._append_chat(
             session,
@@ -599,7 +606,7 @@ class RunManager:
             self.home,
             session.id,
             active=bool(self.active() and self.session_id == session.id),
-            topic="status",
+            topic="all",
         )
         cfg = self._chat_config()
         extra_headers: dict[str, str] = {}

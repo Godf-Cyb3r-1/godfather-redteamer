@@ -10,10 +10,11 @@ to the normal run/campaign path.
 from __future__ import annotations
 
 import re
-from collections import Counter
+from collections import Counter, defaultdict
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from .campaign import CampaignStore, PHASES
 from .coverage.obligations import ObligationStore
@@ -35,7 +36,7 @@ TOPIC_PATTERNS: tuple[tuple[str, str], ...] = (
     ("findings", r"\b(findings?|results?|issues?|bugs?|vulns?|vulnerabilities?)\b"),
     ("coverage", r"\b(coverage|obligations?|gaps?|covered|closed|na)\b"),
     ("campaign", r"\b(campaign|phase|tasks?|next|orchestrat\w*|plan)\b"),
-    ("surface", r"\b(surface|hosts?|endpoints?|parameters?|assets?|recon)\b"),
+    ("surface", r"\b(surface|hosts?|subdomains?|endpoints?|parameters?|assets?|urls?|targets?|recon)\b"),
     ("report", r"\b(report|writeup|write-up)\b"),
     ("activity", r"\b(activity|doing|working|progress|tool calls?|tools?|last tool|busy|tested|tests?)\b"),
     ("run", r"\b(runs?|stopped|stop|why stop|last run|elapsed|cycles?)\b"),
@@ -158,6 +159,12 @@ def classify(text: str) -> Intent:
         return Intent("question", topic=detect_topic(normalized), reason="single status noun")
 
     topics = detect_topics(normalized)
+    if (
+        re.search(r"\b(test|tested|tests|request|requested|hit|visited|scanned)\b", normalized)
+        and re.search(r"\b[a-z0-9.-]+\.(?:com|net|org|io|dev|app|co|ai|gov|edu)\b", normalized)
+    ):
+        if "surface" not in topics:
+            topics.insert(0, "surface")
     topic = topics[0] if topics else "general"
     starts_question = any(
         normalized.startswith(start + " ") or normalized == start for start in QUESTION_STARTS
@@ -260,20 +267,167 @@ def _coverage_block(engagement_dir: Path) -> list[str]:
     ]
 
 
-def _surface_block(engagement_dir: Path) -> list[str]:
+def surface_focus(text: str) -> str:
+    lowered = str(text or "").lower()
+    if "subdomain" in lowered:
+        return "subdomains"
+    if "host" in lowered:
+        return "hosts"
+    if "endpoint" in lowered or "url" in lowered:
+        return "endpoints"
+    if "parameter" in lowered:
+        return "parameters"
+    return "assets"
+
+
+def _assets_block(session: Session, focus: str = "assets") -> list[str]:
+    engagement_dir = Path(session.engagement_dir)
+    tested: dict[tuple[str, str], dict[str, Any]] = {}
+    host_stats: dict[str, dict[str, Any]] = defaultdict(
+        lambda: {"requests": 0, "statuses": Counter()}
+    )
+    discovered_hosts: list[str] = []
+    parameters: list[dict[str, Any]] = []
     graph_path = engagement_dir / "graph.db"
-    if not graph_path.exists():
-        return []
-    try:
-        graph = GraphStore(graph_path)
-        hosts = graph.list_nodes(schema.HOST, limit=10000)
-        endpoints = graph.list_nodes(schema.ENDPOINT, limit=10000)
-        parameters = graph.list_nodes(schema.PARAMETER, limit=10000)
-    except Exception:
-        return []
-    return [
-        f"**Surface:** {len(hosts)} hosts, {len(endpoints)} endpoints, {len(parameters)} parameters."
+    if graph_path.exists():
+        try:
+            graph = GraphStore(graph_path)
+            for node in graph.list_nodes(schema.HOST, limit=10000):
+                key = str(node.get("key") or "")
+                host = key.split(":", 1)[1] if key.startswith("host:") else key
+                if host:
+                    discovered_hosts.append(host)
+            for node in graph.list_nodes(schema.PARAMETER, limit=10000):
+                props = node.get("props") or {}
+                parameters.append(
+                    {
+                        "name": props.get("name"),
+                        "location": props.get("location"),
+                        "endpoint": props.get("endpoint"),
+                    }
+                )
+            for observation in graph.list_nodes(schema.OBSERVATION, limit=10000):
+                props = observation.get("props") or {}
+                if str(props.get("kind") or "") != "http":
+                    continue
+                url = str(props.get("url") or "")
+                if not url:
+                    continue
+                method = str(props.get("method") or "GET").upper()
+                status = props.get("status")
+                host = urlsplit(url).hostname or ""
+                if not host:
+                    continue
+                tested[(method, url)] = {
+                    "method": method,
+                    "url": url,
+                    "status": status,
+                    "host": host,
+                }
+                host_stats[host]["requests"] += 1
+                host_stats[host]["statuses"][status] += 1
+        except Exception:
+            pass
+    if not tested:
+        try:
+            from .evidence import EvidenceStore
+
+            for evidence in EvidenceStore(engagement_dir).list(limit=1000):
+                metadata = evidence.get("metadata") or {}
+                url = str(metadata.get("url") or "")
+                if not url:
+                    continue
+                method = str(metadata.get("method") or "GET").upper()
+                status = metadata.get("status")
+                host = urlsplit(url).hostname or ""
+                if not host:
+                    continue
+                tested[(method, url)] = {
+                    "method": method,
+                    "url": url,
+                    "status": status,
+                    "host": host,
+                }
+                host_stats[host]["requests"] += 1
+                host_stats[host]["statuses"][status] += 1
+        except Exception:
+            pass
+    if not tested:
+        return ["**Assets tested:** none recorded yet."]
+
+    roots: list[str] = []
+    for target in (session.meta.get("scope") or {}).get("targets") or []:
+        if str(target.get("kind") or "") == "domain":
+            root = str(target.get("value") or "").lower().rstrip(".")
+            if root:
+                roots.append(root)
+    subdomains = sorted(
+        host for host in host_stats if any(host.endswith("." + root) for root in roots)
+    )
+    grouped: dict[tuple[str, str], dict[str, Any]] = {}
+    for info in tested.values():
+        parts = urlsplit(info["url"])
+        base = f"{parts.scheme}://{parts.netloc}{parts.path or '/'}"
+        key = (info["method"], base)
+        entry = grouped.setdefault(
+            key,
+            {
+                "method": info["method"],
+                "url": base,
+                "host": info["host"],
+                "count": 0,
+                "statuses": Counter(),
+            },
+        )
+        entry["count"] += 1
+        entry["statuses"][info["status"]] += 1
+    request_count = sum(stats["requests"] for stats in host_stats.values())
+    lines = [
+        f"**Assets tested:** {len(host_stats)} hosts, {len(grouped)} endpoint families, "
+        f"{request_count} requests."
     ]
+    if focus in {"assets", "subdomains"} and roots:
+        subdomain_text = ", ".join(f"`{host}`" for host in subdomains[:40]) if subdomains else "none."
+        lines.append(f"**Subdomains tested:** {subdomain_text}")
+        untested = sorted(
+            host
+            for host in discovered_hosts
+            if host not in host_stats
+            and any(host.endswith("." + root) for root in roots)
+        )
+        if untested:
+            lines.append(
+                "**Subdomains discovered (not yet tested):** "
+                + ", ".join(f"`{host}`" for host in untested[:40])
+            )
+    if focus in {"assets", "hosts"}:
+        lines.append("**Hosts:**")
+        for host in sorted(host_stats, key=lambda item: -host_stats[item]["requests"])[:20]:
+            stats = host_stats[host]
+            statuses = ", ".join(
+                f"{key}×{count}" for key, count in stats["statuses"].most_common(5)
+            )
+            lines.append(f"- `{host}` — {stats['requests']} request(s); {statuses}")
+    if focus in {"assets", "endpoints"}:
+        lines.append("**Endpoints tested (sample):**")
+        for info in sorted(grouped.values(), key=lambda item: (item["host"], item["url"]))[:40]:
+            statuses = ", ".join(
+                f"{key}×{count}" for key, count in info["statuses"].most_common(5)
+            )
+            lines.append(
+                f"- `{info['method']} {info['url']}` — {info['count']} request(s); {statuses}"
+            )
+        if len(grouped) > 40:
+            lines.append(f"- … {len(grouped) - 40} more")
+    if focus == "parameters":
+        lines.append("**Parameters observed (sample):**")
+        for param in parameters[:40]:
+            lines.append(
+                f"- `{param.get('name')}` ({param.get('location')}) on `{param.get('endpoint')}`"
+            )
+        if not parameters:
+            lines.append("- none")
+    return lines
 
 
 def _campaign_block(engagement_dir: Path) -> list[str]:
@@ -353,7 +507,7 @@ def _activity_block(session: Session) -> list[str]:
             calls.append(data)
         elif event.get("type") == "tool/result":
             results[str(data.get("call_id"))] = data
-    recent = calls[-3:]
+    recent = calls[-6:]
     if not recent:
         return ["**Recent activity:** none yet."]
     lines = ["**Recent activity:**"]
@@ -365,7 +519,18 @@ def _activity_block(session: Session) -> list[str]:
             state = "error"
         else:
             state = "ok"
-        lines.append(f"- `{call.get('name')}` — {state}")
+        args = call.get("arguments") or {}
+        detail = (
+            args.get("url")
+            or args.get("domain")
+            or args.get("host")
+            or args.get("command")
+            or ""
+        )
+        if not detail and isinstance(args.get("payload"), dict):
+            detail = args["payload"].get("url") or args["payload"].get("domain") or ""
+        suffix = f" · `{str(detail)[:180]}`" if detail else ""
+        lines.append(f"- `{call.get('name')}` — {state}{suffix}")
     return lines
 
 
@@ -375,6 +540,7 @@ def answer_state(
     active: bool | None = None,
     question: str = "",
     topic: str = "all",
+    focus: str = "assets",
 ) -> str:
     """Answer a findings/coverage/campaign/status question from local state."""
     session = load_session(home, session_id)
@@ -387,7 +553,7 @@ def answer_state(
     blocks: dict[str, Any] = {
         "findings": lambda: _findings_block(engagement_dir),
         "coverage": lambda: _coverage_block(engagement_dir),
-        "surface": lambda: _surface_block(engagement_dir),
+        "surface": lambda: _assets_block(session, focus=focus),
         "campaign": lambda: _campaign_block(engagement_dir),
         "report": lambda: _report_block(engagement_dir),
         "run": lambda: _run_block(session),
@@ -395,10 +561,13 @@ def answer_state(
     }
     if isinstance(topic, (list, tuple)):
         selected = [name for name in topic if name in blocks]
+        if "surface" in selected and "activity" in selected:
+            # A concrete asset/subdomain question is not an activity question.
+            selected = [name for name in selected if name != "activity"]
         if not selected:
             selected = ["status"]
     elif topic == "all":
-        selected = ["run", "findings", "coverage", "surface", "campaign", "report"]
+        selected = ["run", "findings", "coverage", "surface", "campaign", "report", "activity"]
     elif topic == "status":
         selected = ["run", "findings", "coverage", "campaign"]
     elif topic == "activity":

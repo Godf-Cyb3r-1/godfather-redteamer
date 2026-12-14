@@ -20,7 +20,7 @@ from .evidence import EvidenceStore, build_evidence_tools
 from .exec.continuous import ContinuousRunner
 from .exec.scheduler import HealthMonitor, Scheduler
 from .findings import FindingStore, build_finding_tools
-from .intent import answer_state, classify
+from .intent import answer_state, classify, surface_focus
 from .integrations.browser import build_browser_tools
 from .integrations.knowledge import KnowledgeIngestor
 from .integrations.mcp_tools import build_mcp_integration_tools
@@ -332,6 +332,7 @@ def cmd_ask(args: argparse.Namespace) -> int:
                 active=False,
                 question=question,
                 topic=intent.topics or intent.topic,
+                focus=surface_focus(question),
             )
         )
         return 0
@@ -359,6 +360,7 @@ def cmd_run(args: argparse.Namespace) -> int:
                     active=False,
                     question=task_probe,
                     topic=probe_intent.topics or probe_intent.topic,
+                    focus=surface_focus(task_probe),
                 )
             )
         elif probe_intent.kind == "greeting":

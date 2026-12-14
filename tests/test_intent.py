@@ -12,6 +12,8 @@ from redloop.intent import answer_state, classify, classify_intent
 from redloop.scope import Scope
 from redloop.session import Session
 from redloop.webui import RunManager
+from redloop.world import schema
+from redloop.world.graph import GraphStore
 
 
 def make_session(home: Path) -> Session:
@@ -107,6 +109,45 @@ class IntentTests(unittest.TestCase):
             self.assertIn("**Campaign:** phase recon", campaign)
             report = answer_state(home, session.id, topic="report")
             self.assertIn("**Report:**", report)
+
+    def test_assets_answer_reads_graph_and_distinguishes_tested(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            session = make_session(home)
+            engagement = Path(session.engagement_dir)
+            graph = GraphStore(engagement / "graph.db")
+            graph.upsert_node(
+                "host:bughunters.example.com",
+                schema.HOST,
+                "bughunters.example.com",
+                props={"source": "subdomain_enum"},
+            )
+            graph.upsert_node(
+                "host:admin.example.com",
+                schema.HOST,
+                "admin.example.com",
+                props={"source": "subdomain_enum"},
+            )
+            graph.upsert_node(
+                "observation:1",
+                schema.OBSERVATION,
+                "GET https://bughunters.example.com/ -> 200",
+                props={
+                    "kind": "http",
+                    "url": "https://bughunters.example.com/",
+                    "method": "GET",
+                    "status": 200,
+                },
+            )
+            answer = answer_state(home, session.id, topic="surface")
+            self.assertIn("**Assets tested:** 1 hosts", answer)
+            self.assertIn("**Subdomains tested:** `bughunters.example.com`", answer)
+            self.assertIn("**Subdomains discovered (not yet tested):** `admin.example.com`", answer)
+            self.assertIn("`GET https://bughunters.example.com/`", answer)
+            sub_only = answer_state(home, session.id, topic="surface", focus="subdomains")
+            self.assertIn("**Subdomains tested:**", sub_only)
+            self.assertNotIn("**Hosts:**", sub_only)
+            self.assertNotIn("**Endpoints tested", sub_only)
 
     def test_answer_state_reports_findings_coverage_campaign(self):
         with tempfile.TemporaryDirectory() as tmp:
