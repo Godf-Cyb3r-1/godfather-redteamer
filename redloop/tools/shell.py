@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from .base import ToolContext, ToolResult, ToolSpec
+from ..certs import runtime_bundle_for_config, sanitize_runtime
 from ..util import json_dumps, truncate
 
 
@@ -36,6 +37,11 @@ def build_shell_tool() -> ToolSpec:
         for key in list(env):
             if key.startswith(("REDLOOP_", "OPENAI_", "ANTHROPIC_", "DEEPSEEK_")):
                 env.pop(key, None)
+        cert_runtime = runtime_bundle_for_config(ctx.config)
+        if cert_runtime.get("active"):
+            for key, value in (cert_runtime.get("local_env") or {}).items():
+                if value:
+                    env[str(key)] = str(value)
 
         if os.name == "nt":
             shell_argv = [os.environ.get("COMSPEC", "cmd.exe"), "/c", command]
@@ -62,6 +68,8 @@ def build_shell_tool() -> ToolSpec:
                 "stdout": stdout,
                 "stderr": stderr,
             }
+            if cert_runtime.get("active"):
+                payload["cert_auth"] = sanitize_runtime(cert_runtime)
             return ToolResult(json_dumps(payload), is_error=proc.returncode != 0, meta={"exit_code": proc.returncode})
         except subprocess.TimeoutExpired as exc:
             elapsed = int((time.monotonic() - started) * 1000)

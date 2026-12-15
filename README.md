@@ -223,6 +223,7 @@ python3 -m redloop sessions list
 python3 -m redloop sessions replay <id>
 python3 -m redloop sessions export <id> --out session.json
 python3 -m redloop models list|add|remove|map|test
+python3 -m redloop certs list|add|show|remove
 python3 -m redloop evolve "<prompt>" [--recover] [--profile ...]
 python3 -m redloop mcp list
 python3 -m redloop mcp tools <server>
@@ -239,6 +240,8 @@ Useful `run` flags:
 | `--read-only` | Disable shell and active testing |
 | `--allow-active` | Permit POST/PUT/PATCH/DELETE within an `exploit` scope |
 | `--allow-shell-network` | Allow shell commands that mention in-scope targets (prefer MCP/sandboxed tools for target traffic) |
+| `--client-cert` / `--client-key` / `--client-ca` | PEM client-certificate auth paths (or upload via UI) |
+| `--cert-bundle <name>` | Use a bundle provisioned with `redloop certs add` |
 | `--allow-mcp` | Enable configured MCP tools |
 | `--no-auto-knowledge` | Disable automatic graphicle ingestion |
 | `--until-coverage` | Repeat autonomous turns until no actionable coverage gaps remain |
@@ -325,7 +328,23 @@ Applications that authenticate primarily with a client certificate are supported
 "client_key_password": ""
 ```
 
-Or pass `--client-cert`, `--client-key`, `--client-key-password` to `redloop run`, or fill the **TLS / Cert Auth** tab in the Web UI. Because the built-in `http_request` wrapper was removed, pass the certificate paths to the chosen MCP browser/traffic tool or mount them into the Docker container for CLI tools; `verify_tls` still controls server-certificate verification in tools that use it.
+Or pass `--client-cert`, `--client-key`, `--client-ca`, `--client-key-password` to `redloop run`, or fill the **TLS / Cert Auth** tab in the Web UI.
+
+**PEM provisioning (upload + anywhere-use):**
+
+- **Web UI:** TLS / Cert Auth tab → **Certificate PEM Provisioning** → choose client cert, private key, optional CA bundle, optional passphrase → **Upload & provision PEMs**. The bundle is stored under `<REDLOOP_HOME>/certs/<name>/` with 0600 permissions and the certificate paths are set automatically in the form. You can select/apply or remove provisioned bundles from the same panel.
+- **CLI:**
+  ```bash
+  python3 -m redloop certs add default --cert client.pem --key client.key [--ca ca.pem] [--key-password ...]
+  python3 -m redloop certs list
+  python3 -m redloop certs show default
+  python3 -m redloop certs remove default
+  python3 -m redloop run --scope scopes/target.scope.json --cert-bundle default --task "..."
+  ```
+- **Runtime exposure everywhere:** for every run with certificate auth configured, RedLoop materializes a content-addressed runtime directory and injects these paths/env vars into the **local shell**, **all MCP server processes**, and **Docker `sandboxed_shell`** runs (mounting the cert dir read-only at `/redloop-certs`):
+  - `REDLOOP_CLIENT_CERT`, `REDLOOP_CLIENT_KEY`, `REDLOOP_CLIENT_CA` (when provided), `REDLOOP_CERT_DIR`
+  - `REDLOOP_CLIENT_KEY_PASSWORD_FILE` and `REDLOOP_CLIENT_KEY_PASSWORD` (when a passphrase is provided; value is never shown in prompts/evidence)
+- The agent system prompt includes a **CERTIFICATE AUTH PROVISIONING** block listing the local and container paths, so any tool/MCP server/CLI command can use the provisioned cert anywhere target mTLS/client-certificate auth is needed (e.g. `curl --cert "$REDLOOP_CLIENT_CERT" --key "$REDLOOP_CLIENT_KEY" ...`, Playwright/Chrome DevTools/MITM Studio configs, tool-enforcer CLI tools). `verify_tls` still controls server-certificate verification in tools that use it.
 
 ## Tools
 
@@ -850,7 +869,9 @@ Depth is limited by `max_subagent_depth` (default 1).
 
 **Self-Evolve** lets a model recover or upgrade any part of RedLoop from an operator prompt. It runs a **separate unrestricted evolver agent** (`redloop/evolve.py::SelfEvolveAgent`, role `evolver`) with its own session (`kind="self-evolve"`), scope, prompt, and tool registry (no engagement tools): source code, prompts, roles, tools, UI, MCP configuration, model profiles/mappings, skills, docs, tests, configuration, dependencies, scripts, or host setup. It is intentionally not limited to safe/cosmetic edits — the operator's prompt is the specification.
 
-**Preloaded setup skill:** every Self-Evolve run automatically injects `skills/self-evolve/SKILL.md` into the evolver prompt. It is a clear map of the current harness — repository layout and file responsibilities, CLI/UI surfaces, MCP/model configuration, storage paths, Self-Evolve contract, verification commands, and change recipes — so the agent does not need to read every file. It reads only the targeted files relevant to your prompt, and is instructed to update the skill whenever it changes the architecture.
+**Preloaded setup skill:** every Self-Evolve run automatically injects `skills/self-evolve/SKILL.md` into the evolver prompt. It is a clear map of the current harness — repository layout and file responsibilities, CLI/UI surfaces, MCP/model configuration, certificate provisioning, storage paths, Self-Evolve contract, verification commands, and change recipes — so the agent does not need to read every file. It reads only the targeted files relevant to your prompt, and is instructed to update the skill whenever it changes the architecture.
+
+**Execution discipline:** Self-Evolve enforces a short inspection budget (targeted reads, no repeated reads/scans), uses a large recent-context window so earlier reads are not forgotten, retries grep-style alternation queries as regex in `evolve_search`, and requires concrete file changes plus a `finish` call. If the step budget is exhausted without a successful `finish`, the result is marked `incomplete` (not `completed`), and verification failures are fed back for repair rounds.
 
 It supports both **self-upgrade** (change/extend/redesign the harness) and **self-recovery** (collect diagnostics, including compile checks and the unit suite, then repair the harness). Every run takes a pre-run snapshot so changes can be rolled back; verification runs compile/tests and can feed failures back to the agent for repair rounds.
 
@@ -1124,6 +1145,7 @@ redloop/
     exec/             # health-aware scheduler, sandbox
     evolve.py         # Self-Evolve: snapshots, diagnostics, verification, unrestricted agent
     models.py         # named model profiles, mappings, key-file storage, provider test
+    certs.py          # PEM cert bundle provisioning, runtime paths/env, Docker mount contract
     integrations/     # automatic graphicle knowledge ingestion
     intake/           # OpenAPI/GraphQL schema helper libraries
     mcp_bundle/       # bundled MCP servers, launchers, fallbacks

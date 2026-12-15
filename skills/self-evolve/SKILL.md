@@ -49,7 +49,20 @@ Current core design decisions:
 - **Self-Evolve is a separate agent:** role `evolver`, dedicated session
   (`kind="self-evolve"`), dedicated tool registry (unrestricted `evolve_*` tools
   + `skill`/`list_skills` + `finish`), dedicated scope (`self-evolve`), and this
-  preloaded skill. It is not part of engagement role tool sets.
+  preloaded skill. It is not part of engagement role tool sets. It runs with a
+  large recent context window (`context_mode="recent"`, 80 messages, 90k tokens,
+  12k tool output cap) so it does not lose earlier reads and re-read files.
+- **Certificate auth provisioning:** `redloop/certs.py` provisions PEM bundles
+  under `<REDLOOP_HOME>/certs/<name>/` (`client-cert.pem`, `client-key.pem`,
+  optional `ca.pem`/`key.pass`, mode 0600) via the Web UI TLS / Cert Auth upload
+  panel, `redloop certs add|list|show|remove`, or config fields `client_cert` /
+  `client_key` / `client_ca` / `client_key_password`. `runtime_bundle_for_config()`
+  materializes a content-addressed runtime dir and injects `REDLOOP_CLIENT_CERT`,
+  `REDLOOP_CLIENT_KEY`, `REDLOOP_CLIENT_CA`, `REDLOOP_CERT_DIR`,
+  `REDLOOP_CLIENT_KEY_PASSWORD[_FILE]` into local shell, MCP server processes, and
+  Docker `sandboxed_shell` (read-only mount at `/redloop-certs`); prompts include a
+  `CERTIFICATE AUTH PROVISIONING` block. Never expose password values or key
+  contents in prompts/evidence/reports.
 
 ## 2. Repository map (where to look)
 
@@ -78,6 +91,9 @@ redloop/
   models.py           Model profile registry in REDLOOP_HOME/models.json,
                       purpose mappings (evolve), protected key files, resolve_evolve_config(),
                       build_provider(), test_profile()
+  certs.py            Client-certificate PEM provisioning store, bundle validation,
+                      runtime paths/env materialization, Docker mount contract,
+                      CERTIFICATE AUTH PROVISIONING prompt block
   evolve.py           Self-Evolve engine: SelfEvolveAgent (separate agent),
                       snapshots/rollback, diagnostics, verification/repair loops,
                       EvolveRecorder, run_evolve(), prompt builder + skill preload
@@ -149,6 +165,9 @@ python3 -m redloop.cli models list
 python3 -m redloop.cli models add NAME --model MODEL --base-url URL --api-key-file PATH --map
 python3 -m redloop.cli models test NAME
 python3 -m redloop.cli models map configured
+python3 -m redloop.cli certs add default --cert client.pem --key client.key [--ca ca.pem]
+python3 -m redloop.cli certs list|show|remove
+python3 -m redloop.cli run --scope <file> --cert-bundle default --task "..."
 python3 -m redloop.cli ui --host 0.0.0.0 --port 8788
 python3 -m redloop.cli mcp list|tools|call|doctor|smoke
 ```
@@ -157,6 +176,8 @@ Web UI endpoints in `webui.py`:
 
 - `GET /` → `UI_HTML` from `ui_assets.py`
 - `GET /api/defaults`, `/api/status`, `/api/chat`, `/api/sessions`, `/api/sessions/<id>/events`
+- Cert provisioning: `GET /api/certs`, `POST /api/certs/provision`, `POST /api/certs/delete`
+  (UI TLS / Cert Auth tab has PEM upload/provision/select/apply/remove controls)
 - `POST /api/run`, `/api/stop`, `/api/provider/test`, `/api/ask`, `/api/ask/stream`, `/api/btw`
 - Self-Evolve: `GET /api/models`, `POST /api/models`, `GET /api/evolve`,
   `POST /api/evolve/start`, `POST /api/evolve/stop`, `POST /api/evolve/rollback`
@@ -184,6 +205,13 @@ override for one run; `models test` checks connectivity.
   and `evolve_run_command` host shell are allowed by design;
 - each run takes a pre-run snapshot (unless `--no-snapshot`); tool edits back up
   originals; snapshot diff reports created/modified/deleted files;
+- **Execution discipline (critical):** this skill is preloaded, so do NOT scan or
+  re-read the whole repo or repeat reads/searches. Keep inspection to roughly 6–8
+  targeted calls, then edit files immediately; `evolve_search` retries grep-style
+  alternation (`a|b`) as regex when a literal search finds nothing. A run that
+  only reads files fails. Call `finish` when done; if the loop exhausts steps
+  without a successful `finish`, `run_evolve()` reports status `incomplete`
+  instead of `completed`;
 - `--recover` runs diagnostics (git state, compile check, full unittest suite);
 - verification defaults to `python3 -m compileall -q redloop` and
   `python3 -m unittest discover -s tests`; failures feed back to the agent for

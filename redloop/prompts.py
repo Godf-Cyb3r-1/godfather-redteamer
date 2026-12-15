@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from .certs import cert_prompt_block
 from .config import Config
 from .jax_prompt import JAX_PREAMBLE
 from .nature import target_nature_guide
@@ -122,7 +123,7 @@ TOOL NOTES
 - `workflow_plan` / `record_lesson` / `list_lessons`: optional plan and lessons.
 - `sandboxed_shell`: run CLI tools inside Docker/Docker-compatible sandbox; `sandbox_backends` lists available backends; `instabox_shell` uses configured remote InstaBox; `shell` is local analysis only.
 - `mcp_list_tools` / `mcp_call`: generic bridge to all configured MCP servers.
-- If the application requires a client certificate for primary authentication, configure `client_cert` / `client_key` / `client_key_password` in config/UI/CLI. For CLI/browser workflows, pass the certificate path to the chosen tool or container; browser MCP servers may need a certificate configured in their browser profile/config.
+- If the application requires a client certificate for primary authentication, configure/provision `client_cert` / `client_key` / `client_ca` / `client_key_password` via the Web UI TLS / Cert Auth upload panel, `redloop certs add`, or config/CLI. Provisioned PEMs are exposed at stable paths and env vars (`REDLOOP_CLIENT_CERT`, `REDLOOP_CLIENT_KEY`, `REDLOOP_CLIENT_CA`, `REDLOOP_CERT_DIR`); Docker `sandboxed_shell` automatically mounts them read-only at `/redloop-certs` and MCP servers receive the env vars. Use these paths/env vars anywhere target auth requires the certificate; never paste key contents or passphrases into evidence or reports.
 - `finish` ends the run with a summary. Call it when the objective is met or blocked.
 
 STYLE
@@ -282,6 +283,7 @@ def build_system_prompt(
         if coverage_summary
         else ""
     )
+    cert_block = cert_prompt_block(config)
     delegation_block = (
         "\n\n" + DELEGATION_CONTRACT if role != "lead" else ""
     )
@@ -310,6 +312,7 @@ def build_system_prompt(
         + "\n\n"
         + BASE.replace("{scope}", scope_block)
         + nature_block
+        + cert_block
         + "\n\n"
         + role_block
         + delegation_block

@@ -565,6 +565,20 @@ def run_verification(
     }
 
 
+def _finished_after(session: Session, events_before: int) -> bool:
+    events = list(session.events())[events_before:]
+    for event in events:
+        if event.get("type") != "tool/result":
+            continue
+        data = event.get("data") or {}
+        if data.get("name") != "finish" or data.get("is_error"):
+            continue
+        meta = data.get("meta") if isinstance(data.get("meta"), dict) else {}
+        if meta.get("finished") is not False:
+            return True
+    return False
+
+
 def _verification_text(verification: dict[str, Any]) -> str:
     lines = []
     for step in verification.get("steps") or []:
@@ -623,6 +637,21 @@ NARRATE BEFORE ACTING (mandatory)
 Before every tool call, write one or two short sentences saying what you are about
 to do and why, then call the tool. Keep narration concrete and brief (1–2 lines);
 do not describe hypothetical work you are not about to perform.
+
+EXECUTION DISCIPLINE (critical — do not just explore)
+- The preloaded setup skill below already maps the harness. Do NOT scan or re-read
+  the whole repository, and do NOT repeat a file read/search command you already ran.
+- Inspection budget: keep total read/search/shell inspection calls small (roughly
+  6–8 calls). Batch related reads into one `evolve_run_command` or use targeted
+  `evolve_read_file` ranges. After that, start editing immediately.
+- If `evolve_search` returns no matches, adjust the query once (it retries grep-style
+  alternation as regex automatically). Never loop on empty searches.
+- Your primary deliverable is concrete file changes that implement the request.
+  A run that only reads files or leaves `files_changed` empty fails the operator.
+- Budget your steps: work efficiently, edit the necessary files, update tests/docs,
+  verify, and call `finish` with a summary that includes changed files and snapshot id.
+  If you reach step 20 without an edit, stop inspecting and implement the best complete
+  change now. If verification fails, repair it and call `finish` again.
 
 TOOLS (Self-Evolve)
 {", ".join(tool_names)}
@@ -799,7 +828,7 @@ def run_evolve(
     profile: str | None = None,
     overrides: dict[str, Any] | None = None,
     root: Path | str | None = None,
-    max_turns: int = 30,
+    max_turns: int = 45,
     verify: bool = True,
     verify_commands: list[Any] | None = None,
     verify_rounds: int = 2,
@@ -842,6 +871,12 @@ def run_evolve(
             "allow_mcp": True,
             "allow_install": True,
             "max_turns": int(max_turns),
+            # Keep the agent's detailed working history instead of a tiny recent
+            # window; this prevents repeated reads/re-exploration loops.
+            "context_mode": "recent",
+            "context_recent_messages": 80,
+            "context_budget_tokens": 90000,
+            "tool_output_limit": 12000,
         },
         home=home,
     )
@@ -881,32 +916,55 @@ def run_evolve(
     session = agent.session
 
     summary = ""
+    finished = False
     try:
+        events_before = len(list(session.events()))
         summary = agent.run(prompt, max_turns=max_turns)
+        finished = _finished_after(session, events_before)
         verification: dict[str, Any] = {}
         if verify:
             rounds = 0
             while True:
                 verification = run_verification(harness_root, verify_commands)
-                if verification.get("ok") or rounds >= max(0, int(verify_rounds)):
+                if verification.get("ok") and finished:
+                    break
+                if rounds >= max(0, int(verify_rounds)):
                     break
                 rounds += 1
-                failure = _verification_text(verification)
-                feedback = (
-                    f"SELF-EVOLVE VERIFICATION FAILED (repair round {rounds}/{verify_rounds}).\n"
-                    f"The harness currently does not pass verification:\n\n{failure}\n\n"
-                    "Repair the harness so verification passes. Use your tools to inspect and fix the root cause, "
-                    "then run verification again and call finish with the updated summary."
-                )
-                summary = agent.run(feedback, max_turns=max(4, min(int(max_turns), 15)))
-            status = "completed" if verification.get("ok") else "verification_failed"
+                if not finished:
+                    feedback = (
+                        "SELF-EVOLVE INCOMPLETE: you stopped without calling `finish` (step budget exhausted). "
+                        "Do not keep inspecting files. Make the concrete changes needed for the operator's request, "
+                        "run verification, and call `finish` with your summary and changed files."
+                    )
+                else:
+                    failure = _verification_text(verification)
+                    feedback = (
+                        f"SELF-EVOLVE VERIFICATION FAILED (repair round {rounds}/{verify_rounds}).\n"
+                        f"The harness currently does not pass verification:\n\n{failure}\n\n"
+                        "Repair the harness so verification passes. Use your tools to inspect and fix the root cause, "
+                        "then run verification again and call `finish` with the updated summary."
+                    )
+                events_before = len(list(session.events()))
+                summary = agent.run(feedback, max_turns=max(6, min(int(max_turns), 20)))
+                finished = finished or _finished_after(session, events_before)
+            if not finished:
+                status = "incomplete"
+            elif verification.get("ok"):
+                status = "completed"
+            else:
+                status = "verification_failed"
         else:
             verification = {"ok": None, "skipped": True, "steps": [], "note": "verification disabled"}
-            status = "completed"
+            status = "completed" if finished else "incomplete"
     except Exception as exc:  # noqa: BLE001 - record failure and keep snapshot for recovery
         summary = f"Self-Evolve failed: {type(exc).__name__}: {exc}"
         verification = {"ok": False, "steps": [], "error": str(exc)[:1000]}
         status = "error"
+    if not finished and status == "completed":
+        status = "incomplete"
+        if "without finishing" not in summary:
+            summary = (summary + "\n(Agent did not call finish; status marked incomplete.)").strip()
     if snapshot:
         files_changed = snapshot_diff(harness_root, snapshot_dir)
     else:

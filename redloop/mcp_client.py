@@ -333,9 +333,19 @@ class MCPClient:
 
 
 class MCPManager:
-    def __init__(self, servers: dict[str, Any], log_dir: Path | None = None):
+    def __init__(
+        self,
+        servers: dict[str, Any],
+        log_dir: Path | None = None,
+        extra_env: dict[str, Any] | None = None,
+    ):
         self.servers = servers
         self.log_dir = log_dir
+        self.extra_env = {
+            str(key): str(value)
+            for key, value in (extra_env or {}).items()
+            if value not in (None, "")
+        }
         self._clients: dict[str, MCPClient] = {}
         self._lock = threading.Lock()
 
@@ -350,7 +360,12 @@ class MCPManager:
             raise MCPError(f"MCP server {name!r} is disabled")
         with self._lock:
             if name not in self._clients:
-                self._clients[name] = MCPClient(name, cfg, log_dir=self.log_dir)
+                client_cfg = dict(cfg)
+                if self.extra_env:
+                    merged_env = dict(client_cfg.get("env") or {})
+                    merged_env = {**self.extra_env, **merged_env}
+                    client_cfg["env"] = merged_env
+                self._clients[name] = MCPClient(name, client_cfg, log_dir=self.log_dir)
             return self._clients[name]
 
     def list_tools(self, name: str) -> list[dict[str, Any]]:

@@ -19,6 +19,7 @@ DEFAULTS: dict[str, Any] = {
     "target_nature": "real",
     "client_cert": "",
     "client_key": "",
+    "client_ca": "",
     "client_key_password": "",
     "api_key_env": "REDLOOP_API_KEY",
     "api_key_file": "",
@@ -86,6 +87,7 @@ class Config:
     target_nature: str
     client_cert: str
     client_key: str
+    client_ca: str
     client_key_password: str
     api_key_env: str
     api_key_file: str
@@ -162,6 +164,7 @@ class Config:
             target_nature=normalize_target_nature(merged.get("target_nature"), default="real"),
             client_cert=str(merged.get("client_cert") or ""),
             client_key=str(merged.get("client_key") or ""),
+            client_ca=str(merged.get("client_ca") or ""),
             client_key_password=str(merged.get("client_key_password") or ""),
             api_key_env=str(merged["api_key_env"]),
             api_key_file=str(merged.get("api_key_file") or ""),
@@ -297,6 +300,7 @@ def load_config(path: str | Path | None = None) -> Config:
         "REDLOOP_TARGET_NATURE": "target_nature",
         "REDLOOP_CLIENT_CERT": "client_cert",
         "REDLOOP_CLIENT_KEY": "client_key",
+        "REDLOOP_CLIENT_CA": "client_ca",
         "REDLOOP_CLIENT_KEY_PASSWORD": "client_key_password",
         "REDLOOP_MAX_TURNS": "max_turns",
         "REDLOOP_SHELL_MODE": "shell_mode",

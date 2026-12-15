@@ -375,7 +375,7 @@ const S = {
   settings: {
     engagement: 'web-ui-engagement', target_nature: 'real', targets: '', authorized_by: '', expires: '',
     include_subdomains: true, allow_private_networks: false, identities: '',
-    client_cert: '', client_key: '', client_key_password: '',
+    client_cert: '', client_key: '', client_ca: '', client_key_password: '',
     model: '', base_url: '', api_key: '', api_key_file: '', preset: 'Custom', temperature: 0.2,
     max_tokens: 8192, max_turns: 25, mode: 'auto', autonomy: 'hybrid', role: 'lead',
     parallel_workers: 3, max_parallel_workers: 8, planner_batch: 8, max_subagent_depth: 1, max_cycles: 8,
@@ -403,6 +403,7 @@ const GROUPS = [
   {id:'tls', label:'TLS / Cert Auth', fields:[
     {key:'client_cert', label:'Client certificate (PEM path)', type:'text', hint:'For applications using certificate-based (mTLS) primary authentication'},
     {key:'client_key', label:'Client private key (PEM path)', type:'text'},
+    {key:'client_ca', label:'CA bundle (PEM path, optional)', type:'text'},
     {key:'client_key_password', label:'Client key password (write-only)', type:'password'}
   ]},
   {id:'model', label:'Model', fields:[
@@ -525,9 +526,30 @@ function renderTabs() {
   $('settingsTabs').innerHTML = GROUPS.map(g => `<button type="button" data-tab="${g.id}" class="${g.id===S.tab?'active':''}">${g.label}</button>`).join('');
   $('settingsTabs').querySelectorAll('button').forEach(b => b.onclick = () => { S.tab = b.dataset.tab; renderTabs(); renderSettings(); });
 }
+function certProvisionPanelHTML() {
+  return `<div class="card" style="margin-top:12px">
+    <h3>Certificate PEM Provisioning</h3>
+    <div class="tip" style="margin-bottom:8px">Upload client certificate/key PEMs. They are stored under <b>REDLOOP_HOME/certs</b> with private permissions and automatically exposed to the agent via stable paths + env vars (<b>REDLOOP_CLIENT_CERT</b>, <b>REDLOOP_CLIENT_KEY</b>, <b>REDLOOP_CLIENT_CA</b>); Docker CLI runs mount them read-only at <b>/redloop-certs</b>.</div>
+    <div class="grid3">
+      <div class="field"><label>Client certificate PEM</label><input type="file" id="certUploadCert" accept=".pem,.crt,.cer,.txt"></div>
+      <div class="field"><label>Private key PEM</label><input type="file" id="certUploadKey" accept=".pem,.key,.txt"></div>
+      <div class="field"><label>CA bundle PEM (optional)</label><input type="file" id="certUploadCa" accept=".pem,.crt,.cer,.txt"></div>
+      <div class="field"><label>Bundle name</label><input id="certUploadName" value="default" placeholder="default"></div>
+      <div class="field"><label>Key passphrase (optional)</label><input id="certUploadPassword" type="password" placeholder="stored in protected key file"></div>
+    </div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px">
+      <button class="ghost" id="certProvisionBtn" type="button">Upload &amp; provision PEMs</button>
+      <button class="ghost" id="certRefreshBtn" type="button">Refresh bundles</button>
+      <button class="ghost" id="certApplyBtn" type="button">Use selected bundle</button>
+      <button class="ghost danger" id="certDeleteBtn" type="button">Remove selected bundle</button>
+    </div>
+    <div class="field" style="margin-top:8px"><label>Provisioned bundles</label><select id="certBundleSelect"></select></div>
+    <div class="tip" id="certProvisionStatus"></div>
+  </div>`;
+}
 function renderSettings() {
   const g = currentGroup();
-  $('settingsBody').innerHTML = g.fields.map(f => {
+  const fieldsHtml = g.fields.map(f => {
     const v = S.settings[f.key];
     const id = 'set_' + f.key;
     if (f.type === 'check') return `<label class="check"><input type="checkbox" id="${id}" data-key="${f.key}" ${v?'checked':''}><span>${f.label}</span></label>`;
@@ -535,6 +557,7 @@ function renderSettings() {
     if (f.type === 'textarea') return `<div class="field"><label>${f.label}</label><textarea id="${id}" data-key="${f.key}">${esc(v)}</textarea>${f.hint?`<div class="small">${esc(f.hint)}</div>`:''}</div>`;
     return `<div class="field"><label>${f.label}</label><input id="${id}" data-key="${f.key}" type="${f.type||'text'}" ${f.step?`step="${f.step}"`:''} value="${esc(v)}">${f.hint?`<div class="small">${esc(f.hint)}</div>`:''}</div>`;
   }).join('');
+  $('settingsBody').innerHTML = fieldsHtml + (g.id === 'tls' ? certProvisionPanelHTML() : '');
   $('settingsBody').querySelectorAll('[data-key]').forEach(el => {
     el.oninput = el.onchange = () => {
       S.settings[el.dataset.key] = el.type === 'checkbox' ? el.checked : (el.type === 'number' ? Number(el.value) : el.value);
@@ -555,6 +578,118 @@ function renderSettings() {
     }
     renderSettings(); syncScope();
   };
+  if (g.id === 'tls') wireCertProvisioning();
+}
+function readCertFile(inputId) {
+  const input = $(inputId);
+  const file = input && input.files && input.files[0];
+  if (!file) return Promise.resolve('');
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(reader.error || new Error('could not read file'));
+    reader.readAsText(file);
+  });
+}
+function setCertFieldValue(key, value) {
+  S.settings[key] = value || '';
+  const el = $('set_' + key);
+  if (el) el.value = value || '';
+}
+async function refreshCertBundles() {
+  try {
+    const r = await fetch('/api/certs'); const d = await r.json();
+    if (!r.ok) throw new Error(d.error || ('HTTP ' + r.status));
+    S.certBundles = d.bundles || [];
+    const sel = $('certBundleSelect');
+    if (sel) {
+      sel.innerHTML = S.certBundles.length
+        ? S.certBundles.map(b => `<option value="${esc(b.name)}">${esc(b.name)} — ${b.has_ca ? 'cert+key+CA' : 'cert+key'}${b.has_password ? ' · pass' : ''}</option>`).join('')
+        : '<option value="">No provisioned bundles</option>';
+    }
+    const status = $('certProvisionStatus');
+    if (status && !status.dataset.keep) {
+      const active = d.active || {};
+      status.textContent = active.active
+        ? ('Active cert auth: ' + active.local.cert + ' · Docker: ' + active.container.cert)
+        : 'No active certificate auth configured. Upload PEMs or select a provisioned bundle.';
+    }
+  } catch (e) {
+    const status = $('certProvisionStatus');
+    if (status) status.textContent = 'Could not load certificate bundles: ' + e;
+  }
+}
+async function provisionCertUpload() {
+  const status = $('certProvisionStatus');
+  const btn = $('certProvisionBtn');
+  if (status) { status.dataset.keep = '1'; status.textContent = 'Reading PEM files…'; }
+  if (btn) btn.disabled = true;
+  try {
+    const [cert_pem, key_pem, ca_pem] = await Promise.all([
+      readCertFile('certUploadCert'), readCertFile('certUploadKey'), readCertFile('certUploadCa')
+    ]);
+    if (!cert_pem || !key_pem) throw new Error('Select both a client certificate PEM and a private key PEM');
+    const pass = $('certUploadPassword') ? $('certUploadPassword').value : '';
+    const r = await fetch('/api/certs/provision', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({
+      name: ($('certUploadName') && $('certUploadName').value.trim()) || 'default',
+      cert_pem, key_pem, ca_pem,
+      key_password: pass
+    })});
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.error || ('HTTP ' + r.status));
+    const b = d.bundle || {};
+    setCertFieldValue('client_cert', b.cert || '');
+    setCertFieldValue('client_key', b.key || '');
+    setCertFieldValue('client_ca', b.ca || '');
+    if (pass) S.settings.client_key_password = pass;
+    if (status) status.textContent = 'Provisioned bundle "' + b.name + '" → ' + b.cert;
+    toast('Certificate bundle provisioned');
+    if (status) delete status.dataset.keep;
+    await refreshCertBundles();
+    const sel = $('certBundleSelect'); if (sel && b.name) sel.value = b.name;
+    if (status) { status.dataset.keep = '1'; status.textContent = 'Provisioned bundle "' + b.name + '" → ' + b.cert + ' · key: ' + b.key; }
+  } catch (e) {
+    if (status) status.textContent = 'Provision failed: ' + e;
+    toast('Certificate provisioning failed: ' + e);
+  } finally { if (btn) btn.disabled = false; }
+}
+function applySelectedCertBundle() {
+  const sel = $('certBundleSelect');
+  const name = sel ? sel.value : '';
+  const bundle = (S.certBundles || []).find(b => b.name === name);
+  if (!bundle) { toast('Select a provisioned bundle first'); return; }
+  setCertFieldValue('client_cert', bundle.cert || '');
+  setCertFieldValue('client_key', bundle.key || '');
+  setCertFieldValue('client_ca', bundle.ca || '');
+  const status = $('certProvisionStatus');
+  if (status) { status.dataset.keep = '1'; status.textContent = 'Using bundle "' + bundle.name + '" → ' + bundle.cert; }
+  toast('Using certificate bundle ' + bundle.name);
+}
+async function deleteCertBundle() {
+  const sel = $('certBundleSelect');
+  const name = sel ? sel.value : '';
+  if (!name) { toast('Select a bundle to remove'); return; }
+  if (!confirm('Remove provisioned certificate bundle "' + name + '"?')) return;
+  try {
+    const r = await fetch('/api/certs/delete', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({name})});
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.error || ('HTTP ' + r.status));
+    toast('Removed bundle ' + name);
+    const status = $('certProvisionStatus');
+    if (status) delete status.dataset.keep;
+    await refreshCertBundles();
+  } catch (e) { toast('Remove failed: ' + e); }
+}
+function wireCertProvisioning() {
+  const provisionBtn = $('certProvisionBtn');
+  if (provisionBtn) provisionBtn.onclick = provisionCertUpload;
+  const refreshBtn = $('certRefreshBtn');
+  if (refreshBtn) refreshBtn.onclick = () => { if ($('certProvisionStatus')) delete $('certProvisionStatus').dataset.keep; refreshCertBundles(); };
+  const applyBtn = $('certApplyBtn');
+  if (applyBtn) applyBtn.onclick = applySelectedCertBundle;
+  const deleteBtn = $('certDeleteBtn');
+  if (deleteBtn) deleteBtn.onclick = deleteCertBundle;
+  refreshCertBundles();
 }
 async function testProvider() {
   const btn = $('testProvider'); const out = $('testResult');
@@ -722,7 +857,7 @@ async function startEvolve() {
       profile: $('evolveProfile').value || 'configured',
       verify: $('evolveVerify').checked,
       remember_profile: $('evolveRemember').checked,
-      max_turns: 30
+      max_turns: 45
     })});
     const d = await r.json();
     if (!r.ok) throw new Error(d.error || ('HTTP ' + r.status));
@@ -763,6 +898,7 @@ async function loadDefaults() {
     if ('target_nature' in d && d.target_nature) S.settings.target_nature = d.target_nature;
     if ('client_cert' in d) S.settings.client_cert = d.client_cert || '';
     if ('client_key' in d) S.settings.client_key = d.client_key || '';
+    if ('client_ca' in d) S.settings.client_ca = d.client_ca || '';
     if (d.planner_batch) S.settings.planner_batch = d.planner_batch;
   } catch (e) {}
   syncScope();

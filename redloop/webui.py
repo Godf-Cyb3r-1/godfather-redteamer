@@ -26,6 +26,13 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlsplit
 
+from .certs import (
+    delete_bundle,
+    list_bundles,
+    provision_bundle,
+    runtime_bundle_for_config,
+    sanitize_runtime,
+)
 from .config import Config, load_config
 from .coverage.obligations import ObligationStore
 from .findings import FindingStore
@@ -141,6 +148,7 @@ def _build_config(payload: dict[str, Any], base: Config, run_dir: Path) -> dict[
         "target_nature": target_nature,
         "client_cert": str(payload.get("client_cert") or base.client_cert or "").strip(),
         "client_key": str(payload.get("client_key") or base.client_key or "").strip(),
+        "client_ca": str(payload.get("client_ca") or base.client_ca or "").strip(),
         "client_key_password": str(
             payload.get("client_key_password") or base.client_key_password or ""
         ),
@@ -908,7 +916,7 @@ class EvolveManager:
                 "--root",
                 str(self.root),
                 "--max-turns",
-                str(int(payload.get("max_turns") or 30)),
+                str(int(payload.get("max_turns") or 45)),
             ])
             if mode == "recover":
                 cmd.append("--recover")
@@ -1095,6 +1103,7 @@ def make_handler(home: Path, base_config: Config):
                             "target_nature": base_config.target_nature,
                             "client_cert": base_config.client_cert,
                             "client_key": base_config.client_key,
+                            "client_ca": base_config.client_ca,
                             "api_key_file": key_file,
                             "max_tokens": base_config.max_tokens,
                             "max_turns": base_config.max_turns,
@@ -1121,6 +1130,16 @@ def make_handler(home: Path, base_config: Config):
                     return
                 if path == "/api/evolve":
                     self._json(200, evolve_manager.status())
+                    return
+                if path == "/api/certs":
+                    runtime = runtime_bundle_for_config(base_config)
+                    self._json(
+                        200,
+                        {
+                            "bundles": list_bundles(home),
+                            "active": sanitize_runtime(runtime),
+                        },
+                    )
                     return
                 if path == "/api/chat":
                     query = urlsplit(self.path).query
@@ -1237,10 +1256,12 @@ def make_handler(home: Path, base_config: Config):
                 "/api/evolve/start",
                 "/api/evolve/stop",
                 "/api/evolve/rollback",
+                "/api/certs/provision",
+                "/api/certs/delete",
             }:
                 try:
                     length = int(self.headers.get("Content-Length") or 0)
-                    if length > 1_000_000:
+                    if length > 5_000_000:
                         raise ValueError("body too large")
                     raw_body = self.rfile.read(length).decode("utf-8") if length else "{}"
                     payload = json.loads(raw_body or "{}")
@@ -1252,8 +1273,34 @@ def make_handler(home: Path, base_config: Config):
                         result = evolve_manager.start(payload)
                     elif path == "/api/evolve/stop":
                         result = evolve_manager.stop()
-                    else:
+                    elif path == "/api/evolve/rollback":
                         result = evolve_manager.rollback(str(payload.get("snapshot_id") or "last"))
+                    elif path == "/api/certs/provision":
+                        cert_pem = str(payload.get("cert_pem") or "")
+                        key_pem = str(payload.get("key_pem") or "")
+                        ca_pem = str(payload.get("ca_pem") or "")
+                        if not cert_pem and payload.get("cert_path"):
+                            cert_pem = Path(str(payload["cert_path"])).expanduser().read_text(encoding="utf-8", errors="replace")
+                        if not key_pem and payload.get("key_path"):
+                            key_pem = Path(str(payload["key_path"])).expanduser().read_text(encoding="utf-8", errors="replace")
+                        if not ca_pem and payload.get("ca_path"):
+                            ca_pem = Path(str(payload["ca_path"])).expanduser().read_text(encoding="utf-8", errors="replace")
+                        info = provision_bundle(
+                            home,
+                            str(payload.get("name") or "default"),
+                            cert_pem=cert_pem,
+                            key_pem=key_pem,
+                            ca_pem=ca_pem,
+                            key_password=str(payload.get("key_password") or ""),
+                            source="web-ui",
+                        )
+                        result = {"ok": True, "bundle": info, "bundles": list_bundles(home)}
+                    else:
+                        name = str(payload.get("name") or "").strip()
+                        if not name:
+                            raise ValueError("bundle name is required")
+                        removed = delete_bundle(home, name)
+                        result = {"ok": True, "removed": name, "existed": removed, "bundles": list_bundles(home)}
                     self._json(200, result)
                 except OSError:
                     self.close_connection = True

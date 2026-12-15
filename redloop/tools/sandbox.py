@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from .base import ToolContext, ToolResult, ToolSpec
+from ..certs import runtime_bundle_for_config
 from ..exec.instabox import run_instabox
 from ..exec.sandbox import detect, run_sandboxed
 from ..util import json_dumps
@@ -54,12 +55,14 @@ def build_sandbox_tools() -> list[ToolSpec]:
                 "no local sandbox backend available; install docker (preferred), bubblewrap, or firejail, or configure instabox_shell",
                 is_error=True,
             )
+        cert_runtime = runtime_bundle_for_config(ctx.config)
         result = run_sandboxed(
             command,
             ctx.config.workspace,
             timeout=min(max(float(args.get("timeout") or 60), 1), 600),
             backend=args.get("backend"),
             image=str(args.get("image") or "python:3.12-slim"),
+            cert_runtime=cert_runtime,
         )
         return ToolResult(json_dumps(result), is_error=not result.get("ok", False))
 

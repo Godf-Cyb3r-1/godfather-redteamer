@@ -107,34 +107,67 @@ def build_evolve_tools(root: Path, recorder: Any = None) -> list[ToolSpec]:
             return ToolResult(f"path not found: {base}", is_error=True)
         glob = str(args.get("glob") or "*")
         ignore_case = bool(args.get("ignore_case"))
-        use_regex = bool(args.get("regex"))
+        explicit_regex = bool(args.get("regex"))
         limit = min(max(int(args.get("limit") or 100), 1), 1000)
         max_files = min(max(int(args.get("max_files") or 4000), 1), 20000)
-        try:
-            regex = re.compile(pattern if use_regex else re.escape(pattern), re.I if ignore_case else 0)
-        except re.error as exc:
-            return ToolResult(f"invalid regex: {exc}", is_error=True)
-        matches: list[dict[str, Any]] = []
-        scanned = 0
-        for file_path in _iter_files(base, root):
-            scanned += 1
-            if scanned > max_files:
-                break
-            rel = str(file_path.relative_to(base)) if base.is_dir() else file_path.name
-            if not (fnmatch.fnmatch(rel, glob) or fnmatch.fnmatch(file_path.name, glob)):
-                continue
-            try:
-                if file_path.stat().st_size > 2_000_000:
+        flags = re.I if ignore_case else 0
+
+        def run_search(regex_obj: re.Pattern[str]) -> tuple[list[dict[str, Any]], bool]:
+            matches: list[dict[str, Any]] = []
+            scanned = 0
+            for file_path in _iter_files(base, root):
+                scanned += 1
+                if scanned > max_files:
+                    break
+                rel = str(file_path.relative_to(base)) if base.is_dir() else file_path.name
+                if not (fnmatch.fnmatch(rel, glob) or fnmatch.fnmatch(file_path.name, glob)):
                     continue
-                text = file_path.read_text(encoding="utf-8", errors="replace")
-            except OSError:
-                continue
-            for lineno, line in enumerate(text.splitlines(), 1):
-                if regex.search(line):
-                    matches.append({"path": str(file_path), "line": lineno, "text": line[:500]})
-                    if len(matches) >= limit:
-                        return ToolResult(json_dumps({"count": len(matches), "matches": matches, "truncated": True}))
-        return ToolResult(json_dumps({"count": len(matches), "matches": matches, "truncated": False}))
+                try:
+                    if file_path.stat().st_size > 2_000_000:
+                        continue
+                    text = file_path.read_text(encoding="utf-8", errors="replace")
+                except OSError:
+                    continue
+                for lineno, line in enumerate(text.splitlines(), 1):
+                    if regex_obj.search(line):
+                        matches.append({"path": str(file_path), "line": lineno, "text": line[:500]})
+                        if len(matches) >= limit:
+                            return matches, True
+            return matches, False
+
+        mode = "regex" if explicit_regex else "literal"
+        if explicit_regex:
+            try:
+                regex = re.compile(pattern, flags)
+            except re.error as exc:
+                return ToolResult(f"invalid regex: {exc}", is_error=True)
+            matches, truncated = run_search(regex)
+        else:
+            literal = re.compile(re.escape(pattern), flags)
+            matches, truncated = run_search(literal)
+            # Grep-style queries with | / brackets are common; if a literal search
+            # finds nothing, retry as a regex automatically when pattern has meta.
+            meta = set(".^$*+?{}[]\\|()")
+            if not matches and any(ch in meta for ch in pattern):
+                try:
+                    regex = re.compile(pattern, flags)
+                except re.error:
+                    regex = None
+                if regex is not None:
+                    regex_matches, regex_truncated = run_search(regex)
+                    if regex_matches:
+                        matches, truncated = regex_matches, regex_truncated
+                        mode = "regex-fallback"
+        return ToolResult(
+            json_dumps(
+                {
+                    "count": len(matches),
+                    "mode": mode,
+                    "matches": matches,
+                    "truncated": truncated,
+                }
+            )
+        )
 
     def read_file(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
         try:

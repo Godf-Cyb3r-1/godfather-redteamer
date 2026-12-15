@@ -163,8 +163,16 @@ class EvolveToolTests(unittest.TestCase):
 
             search = tools["evolve_search"].handler(None, {"pattern": "print", "path": "sub"})
             self.assertFalse(search.is_error)
-            matches = json.loads(search.content)["matches"]
+            payload_search = json.loads(search.content)
+            matches = payload_search["matches"]
             self.assertTrue(any(item["path"].endswith("new.py") for item in matches))
+            self.assertEqual(payload_search["mode"], "literal")
+            # grep-style alternation retries as regex automatically.
+            fallback = tools["evolve_search"].handler(None, {"pattern": "alpha|BETA", "path": "a.txt"})
+            self.assertFalse(fallback.is_error)
+            fb = json.loads(fallback.content)
+            self.assertEqual(fb["mode"], "regex-fallback")
+            self.assertGreaterEqual(fb["count"], 2)
 
             listed = tools["evolve_list_files"].handler(None, {"path": ".", "pattern": "*.py"})
             self.assertIn("sub/new.py", json.loads(listed.content)["files"][0]["path"])
@@ -444,6 +452,26 @@ class EvolveRunTests(unittest.TestCase):
             self.assertEqual(result.status, "completed")
             self.assertTrue(result.verification.get("ok"))
             self.assertTrue((root / "redloop" / "ready.txt").is_file())
+
+    def test_incomplete_when_finish_not_called(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / "home"
+            root = Path(tmp) / "harness"
+            (root / "redloop").mkdir(parents=True)
+            cfg = self._config(home, root)
+            provider = MockProvider([{"content": "I only described a plan and never edited or called finish."}])
+            result = run_evolve(
+                cfg,
+                "Make the change",
+                root=root,
+                verify=False,
+                provider=provider,
+                snapshot=False,
+                home=home,
+                max_turns=1,
+            )
+            self.assertEqual(result.status, "incomplete")
+            self.assertIn("finish", result.summary.lower())
 
     def test_recover_mode_collects_diagnostics(self):
         with tempfile.TemporaryDirectory() as tmp:

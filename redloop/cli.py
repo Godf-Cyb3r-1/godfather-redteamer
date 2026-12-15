@@ -12,6 +12,13 @@ from typing import Any
 
 from . import __version__
 from .campaign import CampaignOrchestrator, build_campaign_tools
+from .certs import (
+    delete_bundle,
+    get_bundle,
+    list_bundles,
+    provision_bundle,
+    runtime_bundle_for_config,
+)
 from .config import Config, load_config
 from .context.store import ContextStore
 from .cookies import CookieJar
@@ -103,8 +110,15 @@ def _apply_overrides(cfg: Config, args: argparse.Namespace) -> Config:
         raw["client_cert"] = args.client_cert
     if getattr(args, "client_key", None):
         raw["client_key"] = args.client_key
+    if getattr(args, "client_ca", None):
+        raw["client_ca"] = args.client_ca
     if getattr(args, "client_key_password", None):
         raw["client_key_password"] = args.client_key_password
+    if getattr(args, "cert_bundle", None):
+        bundle = get_bundle(cfg.home, str(args.cert_bundle))
+        raw["client_cert"] = bundle["cert"]
+        raw["client_key"] = bundle["key"]
+        raw["client_ca"] = bundle.get("ca") or ""
     if getattr(args, "provider", None):
         raw["provider"] = args.provider
     if getattr(args, "max_turns", None):
@@ -206,7 +220,9 @@ def _registry(config: Config, eng_dir: Path, with_mcp: bool = True) -> tuple[Too
     specs: list[ToolSpec] = []
     manager = None
     if with_mcp and config.mcp_servers:
-        manager = MCPManager(config.mcp_servers, log_dir=config.home / "logs")
+        cert_runtime = runtime_bundle_for_config(config)
+        extra_env = cert_runtime.get("local_env") if cert_runtime.get("active") else None
+        manager = MCPManager(config.mcp_servers, log_dir=config.home / "logs", extra_env=extra_env)
     specs.extend(build_misc_tools())
     specs.append(build_shell_tool())
     specs.extend(build_sandbox_tools())
@@ -342,7 +358,7 @@ def cmd_evolve(args: argparse.Namespace) -> int:
         profile=getattr(args, "profile", None),
         overrides=overrides,
         root=root_path,
-        max_turns=int(getattr(args, "max_turns", None) or 30),
+        max_turns=int(getattr(args, "max_turns", None) or 45),
         verify=verify,
         verify_commands=getattr(args, "verify_command", None) or None,
         verify_rounds=int(getattr(args, "verify_rounds", None) if getattr(args, "verify_rounds", None) is not None else 2),
@@ -354,6 +370,56 @@ def cmd_evolve(args: argparse.Namespace) -> int:
     print("\n[self-evolve result]")
     print(json.dumps(result.as_dict(), indent=2, default=str))
     return 0 if result.status == "completed" else 1
+
+
+def _read_text_option(path: str | None, label: str) -> str:
+    if not path:
+        return ""
+    file_path = Path(str(path)).expanduser()
+    if not file_path.is_file():
+        raise SystemExit(f"{label} file not found: {file_path}")
+    return file_path.read_text(encoding="utf-8", errors="replace")
+
+
+def cmd_certs(args: argparse.Namespace) -> int:
+    cfg = load_config(getattr(args, "config", None))
+    home = cfg.home
+    action = str(args.action or "list").lower()
+    name = str(args.name or "").strip()
+    if action == "list":
+        print(json.dumps({"certs": list_bundles(home)}, indent=2))
+        return 0
+    if action == "add":
+        bundle_name = name or "default"
+        cert_pem = _read_text_option(args.cert, "certificate")
+        key_pem = _read_text_option(args.key, "private key")
+        ca_pem = _read_text_option(args.ca, "CA bundle")
+        password = str(args.key_password or "")
+        if getattr(args, "key_password_file", None):
+            password = Path(str(args.key_password_file)).expanduser().read_text(encoding="utf-8").strip()
+        info = provision_bundle(
+            home,
+            bundle_name,
+            cert_pem=cert_pem,
+            key_pem=key_pem,
+            ca_pem=ca_pem,
+            key_password=password,
+            source="cli",
+        )
+        print(json.dumps({"provisioned": info}, indent=2))
+        return 0
+    if action == "show":
+        if not name:
+            raise SystemExit("certs show requires a bundle name")
+        print(json.dumps(get_bundle(home, name), indent=2))
+        return 0
+    if action == "remove":
+        if not name:
+            raise SystemExit("certs remove requires a bundle name")
+        removed = delete_bundle(home, name)
+        print(json.dumps({"removed": name, "existed": removed}, indent=2))
+        return 0
+    raise SystemExit(f"unknown certs action: {action}")
 
 
 def cmd_init(args: argparse.Namespace) -> int:
@@ -886,7 +952,9 @@ def cmd_mcp(args: argparse.Namespace) -> int:
                 client.close()
         print(json.dumps({"ok": not failed, "servers": results}, indent=2))
         return 1 if failed else 0
-    manager = MCPManager(cfg.mcp_servers, log_dir=cfg.home / "logs")
+    cert_runtime = runtime_bundle_for_config(cfg)
+    extra_env = cert_runtime.get("local_env") if cert_runtime.get("active") else None
+    manager = MCPManager(cfg.mcp_servers, log_dir=cfg.home / "logs", extra_env=extra_env)
     try:
         if args.action == "tools":
             tools = manager.list_tools(args.server)
@@ -1240,7 +1308,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     run.add_argument("--client-cert", help="PEM client certificate path for mTLS primary authentication")
     run.add_argument("--client-key", help="PEM client private key path for mTLS primary authentication")
+    run.add_argument("--client-ca", help="optional PEM CA bundle path for certificate auth")
     run.add_argument("--client-key-password", help="passphrase for the client private key")
+    run.add_argument("--cert-bundle", help="use a provisioned certificate bundle name from `redloop certs add`")
     run.add_argument("--script", help="mock response script")
     run.add_argument("--max-turns", type=int)
     run.add_argument("--yes", action="store_true", help="auto-approve every ask")
@@ -1388,6 +1458,16 @@ def build_parser() -> argparse.ArgumentParser:
     sessions.add_argument("--limit", type=int, default=30)
     sessions.set_defaults(func=cmd_sessions)
 
+    certs = sub.add_parser("certs", help="provision/list/remove client-certificate PEM bundles for target mTLS auth")
+    certs.add_argument("action", choices=["list", "add", "show", "remove"])
+    certs.add_argument("name", nargs="?", help="bundle name (default: default)")
+    certs.add_argument("--cert", help="path to client certificate PEM file")
+    certs.add_argument("--key", help="path to client private key PEM file")
+    certs.add_argument("--ca", help="optional path to CA bundle PEM file")
+    certs.add_argument("--key-password", help="passphrase for an encrypted client private key")
+    certs.add_argument("--key-password-file", help="file containing the private-key passphrase")
+    certs.set_defaults(func=cmd_certs)
+
     models = sub.add_parser("models", help="manage named model profiles and purpose mappings (including Self-Evolve)")
     models.add_argument("action", choices=["list", "add", "remove", "map", "use", "test"])
     models.add_argument("name", nargs="?", help="profile name (or 'configured' for map)")
@@ -1420,7 +1500,7 @@ def build_parser() -> argparse.ArgumentParser:
     evolve.add_argument("--api-key-env", help="override API key environment variable")
     evolve.add_argument("--api-key-file", help="override API key file")
     evolve.add_argument("--root", help="harness root directory (default: repository root)")
-    evolve.add_argument("--max-turns", type=int, default=30, help="step budget per agent turn (default: 30)")
+    evolve.add_argument("--max-turns", type=int, default=45, help="step budget per agent turn (default: 45)")
     evolve.add_argument("--no-snapshot", action="store_true", help="skip the pre-run recovery snapshot")
     evolve.add_argument("--verify", action=argparse.BooleanOptionalAction, default=None, help="verify compile/tests after edits and let the agent repair failures (default: on)")
     evolve.add_argument("--verify-command", action="append", help="custom verification command (repeatable; replaces defaults)")
