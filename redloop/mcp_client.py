@@ -11,6 +11,7 @@ from concurrent.futures import Future, TimeoutError as FutureTimeout
 from pathlib import Path
 from typing import Any
 
+from .mcp_bundle import expand_server_config
 from .util import ensure_dir, json_dumps
 
 PROTOCOL_VERSION = "2025-06-18"
@@ -55,6 +56,7 @@ def ensure_mcp_servers(
     for name, config in (servers or {}).items():
         if not isinstance(config, dict):
             continue
+        config = expand_server_config(config)
         ensure = config.get("ensure")
         if not isinstance(ensure, dict):
             continue
@@ -103,6 +105,7 @@ def ensure_mcp_servers(
 class MCPClient:
     def __init__(self, name: str, config: dict[str, Any], log_dir: Path | None = None):
         self.name = name
+        config = expand_server_config(config if isinstance(config, dict) else {})
         if config.get("type") not in {None, "local", "stdio"}:
             raise MCPError(f"{name}: only local/stdio MCP servers are supported")
         raw_command = config.get("command")

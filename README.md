@@ -801,7 +801,7 @@ browser_open {"url": "...", "engine": "chrome-devtools", "mode": "headed"}
 
 `proxy_control` is the preferred HTTP/traffic engine: `send`/`replay`/`fuzz` are scope-checked, saved as evidence, and update coverage. `http_request` remains a fallback. `api_discover` is no longer offered to the model; use MITM Studio `api_patterns`/`openapi` or the browser network capture instead.
 
-`mcp.local.json` ships headless/headed profiles for Playwright and Chrome DevTools (`playwright-headless`, `playwright-headed`, `chrome-devtools-headless`, `chrome-devtools-headed`). On a laptop, enable the headed profile; on Termux, keep headless. RedLoop loads `mcp.local.json` by default (only `enabled: true` servers) when no other MCP config is supplied.
+`mcp.local.json` ships headless/headed profiles for Playwright and Chrome DevTools (`playwright-headless`, `playwright-headed`, `chrome-devtools-headless`, `chrome-devtools-headed`). On a laptop, enable the headed profile; on Termux, keep headless. RedLoop loads `mcp.local.json` by default (only `enabled: true` servers) when no other MCP config is supplied. Every configured server is launched from the in-repo `redloop/mcp_bundle` using portable `{python}`/`{bundle}`/`{redloop_home}` tokens; bundled pure-Python servers need no virtualenv, bundled JS runtimes extract once into `$REDLOOP_HOME/mcp-runtime`, and built-in Python fallbacks cover missing Node/Chromium/graphicle/MITM/SurrealDB runtimes so tools do not fail with missing-binary startup errors.
 
 Sandboxed command execution:
 
@@ -941,15 +941,20 @@ python3 -m redloop mcp tools payloads
 python3 -m redloop run --scope ... --allow-mcp --task "Search for an XSS payload for an attribute context"
 ```
 
-This repo also ships `mcp.local.json`, generated from the local OpenCode MCP configuration. It enables read-only servers (`aegis-scope`, `payload-gen-helper`, `skills-picker`, `tool-enforcer`, `graphicle`), the traffic engine (`mitm-studio`), and headless browsers (`playwright-headless`, `chrome-devtools-headless`). Expensive or headed profiles (`instabox-pool`, `surrealdb`, headed browsers, report writer) stay disabled unless you enable them. RedLoop loads this file by default when no `redloop.json` MCP block exists:
+This repo also ships `mcp.local.json` and the self-contained `redloop/mcp_bundle/` directory. It enables read-only servers (`aegis-scope`, `payload-gen-helper`, `skills-picker`, `tool-enforcer`, `graphicle`), the traffic engine (`mitm-studio`), and headless browsers (`playwright-headless`, `chrome-devtools-headless`). Expensive or headed profiles (`instabox-pool`, `surrealdb`, headed browsers, report writer) stay disabled unless you enable them. All server sources, data indexes, Python dependencies, npm runtime archives, and fallback implementations live in the repo; config entries use portable tokens (`{bundle}`, `{python}`, `{redloop_home}`, `{home}`, `{cwd}`) resolved at load time. RedLoop loads this file by default when no `redloop.json` MCP block exists:
 
 ```bash
 python3 -m redloop mcp list --mcp-config mcp.local.json
+python3 -m redloop mcp doctor
+python3 -m redloop mcp smoke --mcp-config mcp.local.json
+python3 -m redloop mcp smoke --mcp-config mcp.local.json --all
 python3 -m redloop mcp tools payload-gen-helper --mcp-config mcp.local.json
 python3 -m redloop run --scope scopes/example.scope.json \
   --allow-mcp --mcp-config mcp.local.json \
   --task "Use payload-gen-helper to suggest payloads for a JSON API injection test"
 ```
+
+`doctor` reports detected runtimes and which servers use bundled runtimes versus built-in Python fallbacks. The fallbacks keep every tool callable without hard missing-binary failures: graphicle serves its 16 tools from a local source index, MITM Studio falls back to a built-in HTTP traffic engine, SurrealDB falls back to a JSON store, aegis-scope/aegis-report have Python implementations, and the Playwright/Chrome DevTools catalogs fall back to HTTP navigation/snapshot support. See `redloop/mcp_bundle/README.md` for details and environment overrides.
 
 A server not in `mcp_allowed` triggers an approval; a tool not in the list is denied. `proxy_control`, `browser_open`, `browser_action`, and raw `mcp_call` target URLs are scope-checked before dispatch. MCP servers are still separate processes with their own permissions; a server can do more than its advertised tool, so treat each one as a trust boundary. `aegis-scope` is useful as a second, independent scope gate when its engagement file matches yours. Servers with an `ensure` block (MITM Studio) are started automatically before the run when their control URL is not answering.
 
@@ -1015,7 +1020,7 @@ RedLoop runs on Linux, macOS, Windows, and Termux. It uses only the Python stand
 - **Linux / macOS / Termux:** `python3 -m redloop ...`
 - **Windows:** `python -m redloop ...` from PowerShell or `cmd.exe`
 - The `shell` tool uses `/bin/sh -c` on POSIX and `%COMSPEC% /c` on Windows. For PowerShell explicitly, pass `powershell -NoProfile -Command "..."` as the command.
-- `mcp.local.json` is a Termux-specific example; on another machine use `python -m redloop init`, which creates a portable `mcp.example.json`, or point `--mcp-config` at your own server file.
+- `mcp.local.json` is portable across machines through the bundled servers and config tokens (`{python}`, `{bundle}`, `{redloop_home}`, `{home}`, `{cwd}`). Optional external runtimes (Node, Chromium, native graphicle, MITM Studio, SurrealDB) are auto-detected and fall back to bundled Python implementations; `python -m redloop mcp doctor` shows the chosen mode for each server. Point `--mcp-config` at your own server file to use custom MCP servers.
 - `make` targets are optional convenience; the `python -m redloop` commands work everywhere.
 
 

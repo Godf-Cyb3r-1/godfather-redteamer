@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from .mcp_bundle import expand_servers
 from .session import default_home
 from .util import read_json
 
@@ -142,6 +143,7 @@ class Config:
     def from_dict(cls, raw: dict[str, Any], home: Path | None = None) -> "Config":
         merged = dict(DEFAULTS)
         merged.update(raw or {})
+        resolved_home = home or default_home()
         return cls(
             provider=str(merged["provider"]),
             model=str(merged["model"]),
@@ -197,21 +199,21 @@ class Config:
             continuous_sleep_seconds=float(merged["continuous_sleep_seconds"]),
             skills_dirs=[str(p) for p in (merged.get("skills_dirs") or [])],
             env_allow=list(merged["env_allow"]),
-            mcp_servers=dict(merged.get("mcp_servers") or {}),
+            mcp_servers=expand_servers(merged.get("mcp_servers") or {}, resolved_home),
             mcp_allowed=dict(merged.get("mcp_allowed") or {}),
             instabox=dict(merged.get("instabox") or {}),
             role_tools=dict(merged.get("role_tools") or {}),
-            home=home or default_home(),
+            home=resolved_home,
             raw=merged,
         )
 
 
-def load_mcp_config(path: str | Path) -> dict[str, Any]:
+def load_mcp_config(path: str | Path, home: Path | None = None) -> dict[str, Any]:
     """Load a RedLoop MCP config file and keep only enabled servers."""
     data = read_json(Path(path))
     servers = data.get("servers") or (data.get("mcp") or {}).get("servers") or {}
     enabled = {
-        str(name): dict(server)
+        str(name): expand_servers({str(name): dict(server)}, home)[str(name)]
         for name, server in servers.items()
         if isinstance(server, dict) and server.get("enabled", True)
     }

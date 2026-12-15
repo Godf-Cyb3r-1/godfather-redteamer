@@ -1,0 +1,14 @@
+{
+  "name": "aegis-scope-broker",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Fail-closed scope enforcement MCP server for authorized security testing.",
+  "main": "server.mjs",
+  "scripts": {
+    "start": "node server.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.30.0"
+  }
+}

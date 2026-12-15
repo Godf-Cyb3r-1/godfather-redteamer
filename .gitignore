@@ -4,5 +4,5 @@ __pycache__/
 .playwright-mcp/
 .redloop/
 *.egg-info/
-dist/
-build/
+/dist/
+/build/

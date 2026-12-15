@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "instabox-pool-mcp"
+version = "0.1.0"
+description = "MCP server that pools multiple InstaBox API keys and controls sandboxes in parallel"
+readme = "README.md"
+requires-python = ">=3.9"
+license = { text = "MIT" }
+authors = [{ name = "instabox-pool-mcp contributors" }]
+keywords = ["mcp", "instabox", "sandbox", "agents", "model-context-protocol"]
+dependencies = [
+  "instabox-sdk>=0.5.16",
+]
+
+[project.scripts]
+instabox-pool-mcp = "instabox_pool_mcp.__main__:main"
+
+[tool.setuptools.packages.find]
+include = ["instabox_pool_mcp*"]

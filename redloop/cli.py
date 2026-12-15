@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -30,7 +31,8 @@ from .integrations.knowledge import KnowledgeIngestor
 from .integrations.mcp_tools import build_mcp_integration_tools
 from .llm import MockProvider, OpenAICompatProvider
 from .loop import AgentLoop
-from .mcp_client import MCPManager, ensure_mcp_servers
+from .mcp_bundle import availability_report
+from .mcp_client import MCPClient, MCPManager, ensure_mcp_servers
 from .plan.controller import AutonomousController
 from .plan.voi import AttemptLedger
 from .policy import AutoApprover, DenyApprover, InteractiveApprover, Policy
@@ -704,8 +706,56 @@ def cmd_mcp(args: argparse.Namespace) -> int:
     if args.action == "list":
         for name, server in (cfg.mcp_servers or {}).items():
             enabled = server.get("enabled", True)
-            print(f"{name}  enabled={enabled}  {server.get('command', '?')} {' '.join(server.get('args') or [])}")
+            command = server.get("command", "?")
+            if isinstance(command, list):
+                command_text = " ".join(str(part) for part in command)
+            else:
+                command_text = str(command)
+            print(f"{name}  enabled={enabled}  {command_text} {' '.join(server.get('args') or [])}")
         return 0
+    if args.action == "doctor":
+        report = availability_report(cfg.home)
+        report["configured"] = {
+            name: {
+                "enabled": bool(server.get("enabled", True)),
+                "command": server.get("command"),
+                "mode": (report.get("servers") or {}).get(name, {}).get("mode", "custom"),
+            }
+            for name, server in (cfg.mcp_servers or {}).items()
+            if isinstance(server, dict)
+        }
+        print(json.dumps(report, indent=2, default=str))
+        return 0
+    if args.action == "smoke":
+        results: dict[str, Any] = {}
+        failed = False
+        for name, server in (cfg.mcp_servers or {}).items():
+            if not isinstance(server, dict):
+                continue
+            if not server.get("enabled", True) and not getattr(args, "all", False):
+                continue
+            client = MCPClient(name, server, log_dir=cfg.home / "logs")
+            started = time.monotonic()
+            try:
+                client.start()
+                tools = client.list_tools()
+                results[name] = {
+                    "ok": True,
+                    "tools": len(tools),
+                    "tool_names": [str(tool.get("name")) for tool in tools],
+                    "seconds": round(time.monotonic() - started, 2),
+                }
+            except Exception as exc:  # noqa: BLE001
+                failed = True
+                results[name] = {
+                    "ok": False,
+                    "error": f"{type(exc).__name__}: {exc}",
+                    "seconds": round(time.monotonic() - started, 2),
+                }
+            finally:
+                client.close()
+        print(json.dumps({"ok": not failed, "servers": results}, indent=2))
+        return 1 if failed else 0
     manager = MCPManager(cfg.mcp_servers, log_dir=cfg.home / "logs")
     try:
         if args.action == "tools":
@@ -1200,12 +1250,13 @@ def build_parser() -> argparse.ArgumentParser:
     sessions.add_argument("--limit", type=int, default=30)
     sessions.set_defaults(func=cmd_sessions)
 
-    mcp = sub.add_parser("mcp", help="inspect or call MCP servers")
-    mcp.add_argument("action", choices=["list", "tools", "call"])
+    mcp = sub.add_parser("mcp", help="inspect, smoke-test, or call bundled MCP servers")
+    mcp.add_argument("action", choices=["list", "tools", "call", "doctor", "smoke"])
     mcp.add_argument("server", nargs="?")
     mcp.add_argument("tool", nargs="?")
     mcp.add_argument("--args", help="JSON arguments")
     mcp.add_argument("--mcp-config")
+    mcp.add_argument("--all", action="store_true", help="for smoke: include disabled servers from --mcp-config")
     mcp.set_defaults(func=cmd_mcp)
 
     return parser
