@@ -11,6 +11,7 @@ from concurrent.futures import Future, TimeoutError as FutureTimeout
 from pathlib import Path
 from typing import Any
 
+from .mcp_bundle import expand_server_config
 from .util import ensure_dir, json_dumps
 
 PROTOCOL_VERSION = "2025-06-18"
@@ -55,6 +56,7 @@ def ensure_mcp_servers(
     for name, config in (servers or {}).items():
         if not isinstance(config, dict):
             continue
+        config = expand_server_config(config)
         ensure = config.get("ensure")
         if not isinstance(ensure, dict):
             continue
@@ -103,6 +105,7 @@ def ensure_mcp_servers(
 class MCPClient:
     def __init__(self, name: str, config: dict[str, Any], log_dir: Path | None = None):
         self.name = name
+        config = expand_server_config(config if isinstance(config, dict) else {})
         if config.get("type") not in {None, "local", "stdio"}:
             raise MCPError(f"{name}: only local/stdio MCP servers are supported")
         raw_command = config.get("command")
@@ -117,6 +120,8 @@ class MCPClient:
         self.cwd = config.get("cwd")
         self.log_dir = ensure_dir(log_dir or Path.home() / ".redloop" / "logs")
         self.proc: subprocess.Popen[str] | None = None
+        self._stdout_thread: threading.Thread | None = None
+        self._stderr_thread: threading.Thread | None = None
         self._lock = threading.Lock()
         self._write_lock = threading.Lock()
         self._start_lock = threading.Lock()
@@ -143,6 +148,7 @@ class MCPClient:
         if not self.command:
             raise MCPError(f"MCP server {self.name!r} has no command")
         env = os.environ.copy()
+        env.setdefault("PYTHONIOENCODING", "utf-8")
         env.update(self.env_extra)
         try:
             self.proc = subprocess.Popen(
@@ -157,8 +163,10 @@ class MCPClient:
             )
         except OSError as exc:
             raise MCPError(f"failed to start {self.name}: {exc}") from exc
-        threading.Thread(target=self._read_stdout, daemon=True).start()
-        threading.Thread(target=self._read_stderr, daemon=True).start()
+        self._stdout_thread = threading.Thread(target=self._read_stdout, daemon=True)
+        self._stderr_thread = threading.Thread(target=self._read_stderr, daemon=True)
+        self._stdout_thread.start()
+        self._stderr_thread.start()
         try:
             self.request(
                 "initialize",
@@ -184,35 +192,41 @@ class MCPClient:
 
     def _read_stdout(self) -> None:
         assert self.proc and self.proc.stdout
-        for line in self.proc.stdout:
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                message = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            msg_id = message.get("id")
-            if msg_id is None:
-                continue
-            with self._lock:
-                future = self._pending.pop(int(msg_id), None)
-            if future is None:
-                continue
-            if "error" in message:
-                future.set_exception(MCPError(json_dumps(message["error"])))
-            else:
-                future.set_result(message.get("result"))
+        try:
+            for line in self.proc.stdout:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    message = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                msg_id = message.get("id")
+                if msg_id is None:
+                    continue
+                with self._lock:
+                    future = self._pending.pop(int(msg_id), None)
+                if future is None:
+                    continue
+                if "error" in message:
+                    future.set_exception(MCPError(json_dumps(message["error"])))
+                else:
+                    future.set_result(message.get("result"))
+        except (ValueError, OSError):
+            pass
 
     def _read_stderr(self) -> None:
         assert self.proc and self.proc.stderr
         log_path = self.log_dir / f"mcp-{self.name}.log"
         with open(log_path, "a", encoding="utf-8") as log:
-            for line in self.proc.stderr:
-                self._stderr_lines.append(line.rstrip())
-                self._stderr_lines = self._stderr_lines[-200:]
-                log.write(line)
-                log.flush()
+            try:
+                for line in self.proc.stderr:
+                    self._stderr_lines.append(line.rstrip())
+                    self._stderr_lines = self._stderr_lines[-200:]
+                    log.write(line)
+                    log.flush()
+            except (ValueError, OSError):
+                pass
 
     def _send(self, payload: dict[str, Any]) -> None:
         if not self.proc or not self.proc.stdin or self.proc.poll() is not None:
@@ -301,8 +315,15 @@ class MCPClient:
             except Exception:
                 try:
                     self.proc.kill()
+                    self.proc.wait(timeout=2)
                 except Exception:
                     pass
+            for thread in (self._stdout_thread, self._stderr_thread):
+                if thread is not None:
+                    try:
+                        thread.join(timeout=2)
+                    except Exception:
+                        pass
             for stream in (self.proc.stdin, self.proc.stdout, self.proc.stderr):
                 try:
                     if stream:

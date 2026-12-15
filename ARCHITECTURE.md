@@ -27,8 +27,8 @@ Non-goals: OS-level sandboxing, a GUI, multi-tenant SaaS, and autonomous exploit
 │ Prompt        │ Tool registry        │ Policy / approvals   │
 │ role + scope  │ JSON Schema + handler│ allow / ask / deny   │
 ├───────────────┼──────────────────────┼──────────────────────┤
-│ Session log   │ Findings store       │ Evidence store       │
-│ JSONL events  │ SQLite               │ JSON + SHA-256       │
+│ Run store     │ Findings store       │ Evidence store       │
+│ SQLite events │ SQLite               │ JSON + SHA-256       │
 ├───────────────┴──────────────────────┴──────────────────────┤
 │ Scope matcher + rate limiter                                │
 │ domain · ip · cidr · url · ports · expiry · metadata guard  │
@@ -243,7 +243,7 @@ MCP sessions are shared: `MCPManager` keeps one lock-protected `MCPClient` per s
 
 ## 7.2.1.3 Local trace cleanup
 
-`trace_cleanup.py` implements opt-in cleanup of RedLoop's own local traces (`config.cleanup_traces`, Settings → Permissions toggle, `--cleanup-traces` / `--no-cleanup-traces`; default off). After a run finishes, `cmd_run` calls `maybe_cleanup_traces(cfg, session, run_dir)`; it fires only when `FindingStore.list(status="confirmed")` contains at least one non-info finding. `cleanup_session_traces` removes allowlisted files only: session `events.jsonl`, `chat.jsonl`, `inbox*.jsonl`, files in the session `artifacts/` directory, and the current UI run's `run.log`. Session-dir containment under `REDLOOP_HOME/sessions` and run-dir containment under `REDLOOP_HOME/ui-runs` are checked via resolved paths before deletion. `session.json`, findings, evidence, reports, and target-side logs are preserved.
+`trace_cleanup.py` implements opt-in cleanup of RedLoop's own local traces (`config.cleanup_traces`, Settings → Permissions toggle, `--cleanup-traces` / `--no-cleanup-traces`; default off). After a run finishes, `cmd_run` calls `maybe_cleanup_traces(cfg, session, run_dir, run_id=...)`; it fires only when `FindingStore.list(status="confirmed")` contains at least one non-info finding. `cleanup_session_traces` deletes the selected session's event/chat/inbox/artifact rows from the local SQLite run store (`REDLOOP_HOME/redloop.db`) and clears the current UI run's stored log. The session metadata row, findings, evidence, reports, and target-side logs are preserved; any legacy `run.log` cleanup is confined to `REDLOOP_HOME/ui-runs`.
 
 ## 7.2.1.4 Target trace and log cleanup
 
@@ -408,15 +408,15 @@ The system prompt includes a mandatory tool-routing table and a six-step workflo
 
 ## 7.17 Web control panel
 
-`redloop/ui` (implemented in `webui.py` + `ui_assets.py`) is a loopback-only chat workspace. Settings render dynamically from a schema in the gear sheet (engagement, model, execution, permissions). It builds a scope and config from that state, writes them under `REDLOOP_HOME/ui-runs/<run-id>/`, and launches the normal CLI as a managed child process. `/api/chat` projects the active session's events into the chat: user messages, assistant reasoning/plans, tool call/results, continuous cycles, campaign state, findings, and errors. `/api/sessions` lists sessions; selecting one loads its history plus its stored scope, and starting with `resume_session` launches `redloop run --resume <id>`. The UI hydrates targets/authorization from that scope, so a stopped session can continue without re-entering the target.
+`redloop/ui` (implemented in `webui.py` + `ui_assets.py`) is a loopback-only chat workspace. Settings render dynamically from a schema in the gear sheet (engagement, model, execution, permissions). It builds a scope and config from that state, stores the run metadata (scope/config/status/log) in `REDLOOP_HOME/redloop.db` (`ui_runs` table), writes only short-lived launch files under `REDLOOP_HOME/runtime/ui-runs/<run-id>/`, and launches the normal CLI as a managed child process whose output is pumped into the SQLite run log. `/api/chat` projects the active session's events into the chat: user messages, assistant reasoning/plans, tool call/results, continuous cycles, campaign state, findings, and errors. `/api/sessions` lists sessions; selecting one loads its history plus its stored scope, and starting with `resume_session` launches `redloop run --resume <id>`. The UI hydrates targets/authorization from that scope, so a stopped session can continue without re-entering the target.
 
 `intent.py` no longer classifies or routes natural language. It only builds the engagement dossier (`state_context`) assembled from the finding store, coverage store, open obligations, graph assets, campaign tasks, report paths, recent tool calls, evidence records, recent agent messages, and lessons. `_assets_block` reads graph `Observation`/`Endpoint`/`Host`/`Parameter` nodes and evidence metadata, groups requests by host and canonical path, and separates **tested** subdomains from **discovered but not tested**. `chat.answer_question` passes the dossier and the raw user message to the configured model as a read-only call with no tool schemas and no target traffic; a missing session adds "Session: (none selected)" to the dossier and still lets the model answer — there is no canned no-session reply. `/api/ask/stream` streams content deltas over SSE; `/api/ask` is the non-streaming form; `/api/chat` returns `chat_log`.
 
 The UI does not pre-classify messages: `RunManager.start` is invoked for every message and the lead agent receives the raw text. The only direct commands are explicit slash prefixes handled in `RunManager.ask`: `/btw`, `/learn`, `/stop`. `redloop run --task "..."` always runs the agent (`--force-run` is a deprecated compatibility no-op), and `redloop ask "..."` always calls the read-only agent. Run output still streams through `assistant/delta` events and `OpenAICompatProvider.stream`.
 
-`/btw <note>` (and `/api/btw`) is answered immediately by a parallel read-only model call using the active or selected session's dossier; it is never queued in `inbox.jsonl`. `RunManager.ask`/`ask_stream` strip the explicit `/btw` prefix and pass the note to `chat.answer_question`, appending the answer to `chat.jsonl` with intent `btw`. Messages the user sends while a run is active use the same parallel path through `/api/ask/stream`, so the UI shows the streamed answer while the agent keeps working. `/api/provider/test` runs a small completion against the configured model/key, and `/api/run` preflights the provider before spawning the child. The Model tab has OpenCode Go/DeepSeek presets and uses the local provider key file when available. It never bypasses the scope gate.
+`/btw <note>` (and `/api/btw`) is answered immediately by a parallel read-only model call using the active or selected session's dossier; it is never queued in the session inbox. `RunManager.ask`/`ask_stream` strip the explicit `/btw` prefix and pass the note to `chat.answer_question`, appending the answer to the session's `run_chat` rows in `redloop.db` with intent `btw`. Messages the user sends while a run is active use the same parallel path through `/api/ask/stream`, so the UI shows the streamed answer while the agent keeps working. `/api/provider/test` runs a small completion against the configured model/key, and `/api/run` preflights the provider before spawning the child. The Model tab has OpenCode Go/DeepSeek presets and uses the local provider key file when available. It never bypasses the scope gate.
 
-`RunManager._session()` resolves a new run to its **root** session (no parent, preferring role `lead`), never to the newest child worker, so the UI's auto-selected session stays on the lead for the whole run. `RunManager._merged_events(session)` builds the live UI event stream by taking the selected session plus every descendant worker session (parent chain), annotating each event with `session_id`, `session_role`, `session_task`, `session_parent`, and `is_child`, and merging them chronologically. Child sessions are hidden from the UI session list because they are visible live inside the lead run. `Session.list` already stores the parent link from `Session.create(parent=...)`, so delegated workers are discovered without changing their logging. The UI keys tool calls, streaming deltas, and finalization by `session_id` + `stream_id`/`call_id`, labels child assistant and tool bubbles with the worker role and session suffix, and suppresses duplicate child `user/message` campaign prompts. Pending legacy inbox files are still drained by `AgentLoop._drain_inbox`, but nothing new is queued there.
+`RunManager._session()` resolves a new run to its **root** session (no parent, preferring role `lead`), never to the newest child worker, so the UI's auto-selected session stays on the lead for the whole run. `RunManager._merged_events(session)` builds the live UI event stream by taking the selected session plus every descendant worker session (parent chain), annotating each event with `session_id`, `session_role`, `session_task`, `session_parent`, and `is_child`, and merging them chronologically. Child sessions are hidden from the UI session list because they are visible live inside the lead run. `Session.list` already stores the parent link from `Session.create(parent=...)`, so delegated workers are discovered without changing their logging. The UI keys tool calls, streaming deltas, and finalization by `session_id` + `stream_id`/`call_id`, labels child assistant and tool bubbles with the worker role and session suffix, and suppresses duplicate child `user/message` campaign prompts. Pending inbox rows are drained from `run_inbox` by `AgentLoop._drain_inbox`, but nothing new is queued there.
 
 ## 7.18 Scope and approvals remain mandatory
 
@@ -511,18 +511,23 @@ Skills are guidance, not authorization. The scope gate, policy, and approvals st
 
 ```text
 ~/.redloop/
-  sessions/<id>/session.json
-  sessions/<id>/events.jsonl
-  sessions/<id>/artifacts/
-  engagements/<slug>-<hash8>/<session-id>/scope.json
-  engagements/<slug>-<hash8>/<session-id>/findings.db
-  engagements/<slug>-<hash8>/<session-id>/graph.db
-  engagements/<slug>-<hash8>/<session-id>/coverage.db
-  engagements/<slug>-<hash8>/<session-id>/context.db
-  engagements/<slug>-<hash8>/<session-id>/plan.db
-  engagements/<slug>-<hash8>/<session-id>/evidence/
+  redloop.db              # local SQLite run store: sessions, run_events,
+                          # run_chat, run_inbox, run_artifacts, ui_runs
+  lessons.db
+  engagements/<slug>-<hash8>/<session-id>/
+    findings.db
+    graph.db
+    coverage.db
+    campaign.db
+    context.db
+    plan.db
+    evidence/
+  runtime/ui-runs/<id>/   # transient launch files, removed after run exit
+  mcp-runtime/            # local extracted bundled MCP runtimes
   logs/
 ```
+
+Run details are local-only in `REDLOOP_HOME/redloop.db`; the repository contains code, examples, and bundled MCP server sources only. Legacy `sessions/<id>/` files are imported into SQLite on startup when present locally.
 
 The engagement directory is derived from `slug(engagement)` and the first 8 hex chars of the scope hash. Changing the scope creates a new engagement directory and a new finding store. This is intentional: a scope change is a new authorization.
 

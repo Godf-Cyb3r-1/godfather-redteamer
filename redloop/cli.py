@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -30,7 +32,8 @@ from .integrations.knowledge import KnowledgeIngestor
 from .integrations.mcp_tools import build_mcp_integration_tools
 from .llm import MockProvider, OpenAICompatProvider
 from .loop import AgentLoop
-from .mcp_client import MCPManager, ensure_mcp_servers
+from .mcp_bundle import availability_report
+from .mcp_client import MCPClient, MCPManager, ensure_mcp_servers
 from .plan.controller import AutonomousController
 from .plan.voi import AttemptLedger
 from .policy import AutoApprover, DenyApprover, InteractiveApprover, Policy
@@ -381,13 +384,10 @@ def cmd_run(args: argparse.Namespace) -> int:
         system_prompt = session.meta.get("system_prompt") or ""
         if role != stored_role:
             system_prompt = ""
-            session.meta["role"] = role
             try:
-                (session.dir / "session.json").write_text(
-                    json.dumps(session.meta, indent=2), encoding="utf-8"
-                )
-            except OSError:
-                pass
+                session.update_meta(role=role)
+            except Exception:
+                session.meta["role"] = role
         task = (args.task_text or " ".join(args.task)).strip() or "Continue the engagement from where you left off."
     else:
         role = args.role or "lead"
@@ -572,9 +572,10 @@ def cmd_run(args: argparse.Namespace) -> int:
             from .trace_cleanup import maybe_cleanup_traces
 
             run_dir = Path(args.config).resolve().parent if getattr(args, "config", None) else None
-            cleaned = maybe_cleanup_traces(cfg, session, run_dir)
+            run_id = os.environ.get("REDLOOP_RUN_ID") or None
+            cleaned = maybe_cleanup_traces(cfg, session, run_dir, run_id=run_id)
             if cleaned:
-                print(f"[trace-cleanup] removed {cleaned['count']} local trace file(s)")
+                print(f"[trace-cleanup] removed {cleaned['count']} local trace record(s)")
         except Exception as exc:  # noqa: BLE001 - cleanup must not hide the run result
             print(f"[trace-cleanup] skipped: {type(exc).__name__}: {exc}", file=sys.stderr)
     return 0
@@ -708,8 +709,56 @@ def cmd_mcp(args: argparse.Namespace) -> int:
     if args.action == "list":
         for name, server in (cfg.mcp_servers or {}).items():
             enabled = server.get("enabled", True)
-            print(f"{name}  enabled={enabled}  {server.get('command', '?')} {' '.join(server.get('args') or [])}")
+            command = server.get("command", "?")
+            if isinstance(command, list):
+                command_text = " ".join(str(part) for part in command)
+            else:
+                command_text = str(command)
+            print(f"{name}  enabled={enabled}  {command_text} {' '.join(server.get('args') or [])}")
         return 0
+    if args.action == "doctor":
+        report = availability_report(cfg.home)
+        report["configured"] = {
+            name: {
+                "enabled": bool(server.get("enabled", True)),
+                "command": server.get("command"),
+                "mode": (report.get("servers") or {}).get(name, {}).get("mode", "custom"),
+            }
+            for name, server in (cfg.mcp_servers or {}).items()
+            if isinstance(server, dict)
+        }
+        print(json.dumps(report, indent=2, default=str))
+        return 0
+    if args.action == "smoke":
+        results: dict[str, Any] = {}
+        failed = False
+        for name, server in (cfg.mcp_servers or {}).items():
+            if not isinstance(server, dict):
+                continue
+            if not server.get("enabled", True) and not getattr(args, "all", False):
+                continue
+            client = MCPClient(name, server, log_dir=cfg.home / "logs")
+            started = time.monotonic()
+            try:
+                client.start()
+                tools = client.list_tools()
+                results[name] = {
+                    "ok": True,
+                    "tools": len(tools),
+                    "tool_names": [str(tool.get("name")) for tool in tools],
+                    "seconds": round(time.monotonic() - started, 2),
+                }
+            except Exception as exc:  # noqa: BLE001
+                failed = True
+                results[name] = {
+                    "ok": False,
+                    "error": f"{type(exc).__name__}: {exc}",
+                    "seconds": round(time.monotonic() - started, 2),
+                }
+            finally:
+                client.close()
+        print(json.dumps({"ok": not failed, "servers": results}, indent=2))
+        return 1 if failed else 0
     manager = MCPManager(cfg.mcp_servers, log_dir=cfg.home / "logs")
     try:
         if args.action == "tools":
@@ -739,21 +788,15 @@ def cmd_graph(args: argparse.Namespace) -> int:
             graph.reset()
         projector = GraphProjector(graph, scope)
         count = 0
-        root = sessions_root(cfg.home)
-        if root.exists():
-            for path in sorted(root.iterdir()):
-                meta_path = path / "session.json"
-                if not meta_path.exists():
-                    continue
-                try:
-                    meta = read_json(meta_path)
-                except Exception:
-                    continue
-                if str(meta.get("engagement_dir")) != str(eng_dir):
-                    continue
-                session = Session.load(cfg.home, meta["id"])
-                projector.project_session_events(session)
-                count += 1
+        for row in Session.list(cfg.home, limit=100000):
+            try:
+                session = Session.load(cfg.home, str(row.get("id") or ""))
+            except Exception:
+                continue
+            if str(session.engagement_dir) != str(eng_dir):
+                continue
+            projector.project_session_events(session)
+            count += 1
         print(json_dumps({"sessions": count, **graph.stats()}, indent=2))
         return 0
 
@@ -1210,12 +1253,13 @@ def build_parser() -> argparse.ArgumentParser:
     sessions.add_argument("--limit", type=int, default=30)
     sessions.set_defaults(func=cmd_sessions)
 
-    mcp = sub.add_parser("mcp", help="inspect or call MCP servers")
-    mcp.add_argument("action", choices=["list", "tools", "call"])
+    mcp = sub.add_parser("mcp", help="inspect, smoke-test, or call bundled MCP servers")
+    mcp.add_argument("action", choices=["list", "tools", "call", "doctor", "smoke"])
     mcp.add_argument("server", nargs="?")
     mcp.add_argument("tool", nargs="?")
     mcp.add_argument("--args", help="JSON arguments")
     mcp.add_argument("--mcp-config")
+    mcp.add_argument("--all", action="store_true", help="for smoke: include disabled servers from --mcp-config")
     mcp.set_defaults(func=cmd_mcp)
 
     return parser

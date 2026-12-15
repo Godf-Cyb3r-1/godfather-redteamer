@@ -4,5 +4,17 @@ __pycache__/
 .playwright-mcp/
 .redloop/
 *.egg-info/
-dist/
-build/
+/dist/
+/build/
+# Local RedLoop run data (normally under ~/.redloop/redloop.db; never commit)
+/redloop.db
+/redloop.db-*
+/sessions/
+/engagements/
+/ui-runs/
+/runtime/
+/mcp-runtime/
+/mcp-output/
+/scope-audit.jsonl
+*.sqlite
+*.sqlite3

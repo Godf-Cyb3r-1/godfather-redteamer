@@ -1,17 +1,17 @@
-"""Sessions, engagement paths, and message projection."""
+"""Sessions, engagement paths, and message projection (local SQLite run store)."""
 
 from __future__ import annotations
 
 import json
 import secrets
 import time
-from datetime import datetime
 from pathlib import Path
 from typing import Any, Iterable
 
 from .events import EventLog
+from .localstore import LocalStore
 from .scope import Scope
-from .util import ensure_dir, iso_ts, read_json, slugify, write_json
+from .util import ensure_dir, iso_ts, slugify
 
 
 def default_home() -> Path:
@@ -44,44 +44,27 @@ def latest_engagement_dir(home: Path, scope: Scope) -> Path:
     Used by scope-based CLI views (report/graph/coverage listings) now
     that state lives per session. Falls back to the legacy scope root.
     """
-    root = sessions_root(Path(home))
-    best: tuple[float, str, Path] | None = None
-    if root.exists():
-        for path in root.iterdir():
-            meta_path = path / "session.json"
-            if not meta_path.exists():
-                continue
-            try:
-                meta = read_json(meta_path)
-            except Exception:  # noqa: BLE001
-                continue
-            if meta.get("scope_hash") != scope.hash or not meta.get("engagement_dir"):
-                continue
-            stamp = 0.0
-            try:
-                stamp = datetime.fromisoformat(str(meta.get("created_at") or "")).timestamp()
-            except (ValueError, TypeError):
-                try:
-                    stamp = meta_path.stat().st_mtime
-                except OSError:
-                    stamp = 0.0
-            candidate = (stamp, path.name, Path(meta["engagement_dir"]))
-            if best is None or candidate[:2] > best[:2]:
-                best = candidate
-    if best is not None:
-        return best[2]
+    try:
+        stored = LocalStore(Path(home)).latest_engagement_dir(scope.hash)
+    except Exception:  # noqa: BLE001
+        stored = None
+    if stored:
+        return Path(stored)
     return engagement_dir(home, scope)
 
 
 def sessions_root(home: Path) -> Path:
-    return home / "sessions"
+    """Legacy path helper kept for compatibility; new sessions live in SQLite."""
+    return Path(home) / "sessions"
 
 
 class Session:
-    def __init__(self, session_dir: Path, meta: dict[str, Any], log: EventLog):
-        self.dir = session_dir
+    def __init__(self, home: Path, meta: dict[str, Any], store: LocalStore, log: EventLog):
+        self.home = Path(home)
+        self.store = store
+        self.dir = sessions_root(self.home) / str(meta["id"])
         self.meta = meta
-        self.id = meta["id"]
+        self.id = str(meta["id"])
         self.log = log
         self.engagement_dir = Path(meta["engagement_dir"])
 
@@ -100,19 +83,19 @@ class Session:
         session_id: str | None = None,
         engagement_dir_override: str | Path | None = None,
     ) -> "Session":
+        home = Path(home)
+        store = LocalStore(home)
         session_id = session_id or new_session_id()
-        session_dir = ensure_dir(sessions_root(home) / session_id)
-        ensure_dir(session_dir / "artifacts")
         if engagement_dir_override is not None:
             # Subagents share their parent scan's state directory explicitly.
             eng_dir = ensure_dir(Path(engagement_dir_override))
         else:
             eng_dir = ensure_dir(engagement_dir(home, scope, session_id=session_id))
         ensure_dir(eng_dir / "evidence")
-        write_json(eng_dir / "scope.json", scope.raw)
+        created_at = iso_ts()
         meta = {
             "id": session_id,
-            "created_at": iso_ts(),
+            "created_at": created_at,
             "task": task,
             "role": role,
             "provider": provider_name,
@@ -125,51 +108,59 @@ class Session:
             "parent": parent,
             "system_prompt": system_prompt,
         }
-        write_json(session_dir / "session.json", meta)
-        log = EventLog(session_dir / "events.jsonl")
-        session = cls(session_dir, meta, log)
+        store.create_session(meta)
+        log = EventLog(store, session_id)
+        session = cls(home, meta, store, log)
         session.append("session/start", meta)
         return session
 
     @classmethod
     def load(cls, home: Path, session_id: str) -> "Session":
-        session_dir = sessions_root(home) / session_id
-        meta = read_json(session_dir / "session.json")
-        return cls(session_dir, meta, EventLog(session_dir / "events.jsonl"))
+        home = Path(home)
+        store = LocalStore(home)
+        meta = store.get_session(session_id)
+        if not meta:
+            raise FileNotFoundError(f"session not found: {session_id}")
+        return cls(home, meta, store, EventLog(store, str(meta["id"])))
 
     @classmethod
     def list(cls, home: Path, limit: int = 30) -> list[dict[str, Any]]:
-        root = sessions_root(home)
-        if not root.exists():
-            return []
-        rows = []
-        for p in sorted(root.iterdir(), reverse=True):
-            meta_path = p / "session.json"
-            if not meta_path.exists():
-                continue
-            try:
-                meta = read_json(meta_path)
-            except Exception:
-                continue
-            rows.append(
-                {
-                    "id": meta.get("id"),
-                    "created_at": meta.get("created_at"),
-                    "role": meta.get("role"),
-                    "model": meta.get("model"),
-                    "task": (meta.get("task") or "")[:100],
-                    "parent": meta.get("parent"),
-                }
-            )
-            if len(rows) >= limit:
-                break
-        return rows
+        return LocalStore(Path(home)).list_sessions(limit=limit)
+
+    def save(self) -> None:
+        self.store.update_session(self.meta)
+
+    def update_meta(self, **updates: Any) -> None:
+        self.meta.update(updates)
+        self.save()
 
     def append(self, event_type: str, data: dict[str, Any]) -> dict[str, Any]:
         return self.log.append(event_type, data)
 
     def events(self) -> Iterable[dict[str, Any]]:
         return self.log.read()
+
+    def chat_log(self, limit: int = 200) -> list[dict[str, Any]]:
+        return self.store.list_chat(self.id, limit=limit)
+
+    def append_chat(
+        self,
+        question: str,
+        answer: str,
+        kind: str = "answer",
+        intent: str = "",
+        topic: str = "",
+    ) -> dict[str, Any]:
+        return self.store.append_chat(self.id, question, answer, kind=kind, intent=intent, topic=topic)
+
+    def enqueue_inbox(self, text: str, data: dict[str, Any] | None = None) -> dict[str, Any]:
+        return self.store.add_inbox(self.id, text, data)
+
+    def inbox_items(self) -> list[dict[str, Any]]:
+        return self.store.list_inbox(self.id)
+
+    def drain_inbox(self) -> list[dict[str, Any]]:
+        return self.store.drain_inbox(self.id)
 
     def messages(self) -> list[dict[str, Any]]:
         """Project the durable log into OpenAI-compatible messages.
@@ -243,11 +234,11 @@ class Session:
                     text = str(data["content"])
         return text
 
-    def artifact(self, kind: str, content: str, ext: str = ".txt") -> Path:
-        name = f"{int(time.time())}-{slugify(kind, 24)}-{secrets.token_hex(2)}{ext}"
-        path = ensure_dir(self.dir / "artifacts") / name
-        path.write_text(content, encoding="utf-8", errors="replace")
-        return path
+    def artifact(self, kind: str, content: str, ext: str = ".txt") -> str:
+        return self.store.save_artifact(self.id, kind, content, ext=ext)
+
+    def artifacts(self) -> list[dict[str, Any]]:
+        return self.store.list_artifacts(self.id)
 
     def status(self) -> dict[str, Any]:
         return {
@@ -258,6 +249,7 @@ class Session:
             "parent": self.meta.get("parent"),
             "events": self.log.seq,
             "dir": str(self.dir),
+            "db": str(self.store.path),
             "engagement_dir": str(self.engagement_dir),
             "scope": {
                 "engagement": (self.meta.get("scope") or {}).get("engagement"),

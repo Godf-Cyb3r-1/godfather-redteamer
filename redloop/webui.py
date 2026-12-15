@@ -1,9 +1,11 @@
 """Local web control panel for launching and watching RedLoop.
 
 The UI is intentionally small: one task box, one target box, model settings,
-permission toggles, and a live run log. It writes an internal scope/config pair
-under the RedLoop home and launches the normal `redloop run` process, so the
-scope gate and evidence pipeline are unchanged.
+permission toggles, and a live run log. Run metadata, scope/config, and logs are
+stored in the local SQLite run store under the RedLoop home; only short-lived
+launch files are written under ``REDLOOP_HOME/runtime`` and cleaned up after the
+normal `redloop run` process exits. The scope gate and evidence pipeline are
+unchanged.
 """
 
 from __future__ import annotations
@@ -13,6 +15,7 @@ import json
 import os
 import queue
 import secrets
+import shutil
 import subprocess
 import sys
 import threading
@@ -29,6 +32,7 @@ from .findings import FindingStore
 from .chat import answer_question
 from .lessons import LessonStore
 from .llm import OpenAICompatProvider
+from .localstore import LocalStore
 from .scope import Scope
 from .session import Session
 from .ui_assets import UI_HTML
@@ -157,6 +161,7 @@ class RunManager:
         self.home = home
         self.base_config = base_config
         self.chat_config = base_config
+        self.store = LocalStore(home)
         self.lock = threading.Lock()
         self.process: subprocess.Popen[str] | None = None
         self.run_dir: Path | None = None
@@ -165,7 +170,9 @@ class RunManager:
         self.session_id = ""
 
     def _run_dirs(self) -> Path:
-        return ensure_dir(self.home / "ui-runs")
+        # Local-only, short-lived launch files (config/scope/key); the durable
+        # run record and log live in REDLOOP_HOME/redloop.db.
+        return ensure_dir(self.home / "runtime" / "ui-runs")
 
     def test_provider(self, payload: dict[str, Any]) -> dict[str, Any]:
         run_dir = ensure_dir(self._run_dirs() / "provider-test")
@@ -286,23 +293,39 @@ class RunManager:
             env = dict(os.environ)
             env["REDLOOP_HOME"] = str(self.home)
             env["PYTHONUNBUFFERED"] = "1"
-            log_path = run_dir / "run.log"
-            log = open(log_path, "w", encoding="utf-8")
-            process = subprocess.Popen(
-                cmd,
-                cwd=str(self.base_config.workspace),
-                env=env,
-                stdout=log,
-                stderr=subprocess.STDOUT,
-                text=True,
-                start_new_session=True,
+            env["REDLOOP_RUN_ID"] = run_id
+            self.store.create_run(
+                run_id,
+                scope=scope_raw,
+                config=config_raw,
+                session_id=resume_session or "",
             )
-            log.close()
+            try:
+                process = subprocess.Popen(
+                    cmd,
+                    cwd=str(self.base_config.workspace),
+                    env=env,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                    bufsize=1,
+                    start_new_session=True,
+                )
+            except Exception:
+                self.store.update_run(run_id, status="failed")
+                shutil.rmtree(run_dir, ignore_errors=True)
+                raise
             self.process = process
             self.run_dir = run_dir
             self.run_id = run_id
             self.started_at = iso_ts()
             self.session_id = resume_session
+            if getattr(process, "stdout", None) is not None:
+                threading.Thread(
+                    target=self._pump_run_output,
+                    args=(run_id, process, run_dir),
+                    daemon=True,
+                ).start()
             return {
                 "run_id": run_id,
                 "pid": process.pid,
@@ -310,16 +333,48 @@ class RunManager:
                 "scope": scope_raw,
             }
 
-    def _scope(self) -> Scope | None:
-        if self.run_dir is None:
-            return None
-        scope_path = self.run_dir / "scope.json"
-        if not scope_path.exists():
-            return None
+    def _pump_run_output(self, run_id: str, process: Any, runtime_dir: Path) -> None:
         try:
-            return Scope(json.loads(scope_path.read_text(encoding="utf-8")))
-        except Exception:
+            stream = getattr(process, "stdout", None)
+            if stream is not None:
+                for line in stream:
+                    self.store.append_run_log(run_id, line)
+        except Exception:  # noqa: BLE001 - log pump must not crash the UI
+            pass
+        finally:
+            try:
+                returncode = process.poll()
+                if returncode is None:
+                    try:
+                        returncode = process.wait(timeout=5)
+                    except Exception:
+                        returncode = process.poll()
+                self.store.update_run(run_id, status="finished", returncode=returncode)
+            except Exception:
+                pass
+            try:
+                shutil.rmtree(runtime_dir, ignore_errors=True)
+            except Exception:
+                pass
+
+    def _scope(self) -> Scope | None:
+        if not self.run_id:
             return None
+        scope_raw = self.store.get_run_scope(self.run_id)
+        if scope_raw is not None:
+            try:
+                return Scope(scope_raw)
+            except Exception:
+                return None
+        # Legacy fallback for pre-SQLite run directories.
+        if self.run_dir is not None:
+            scope_path = self.run_dir / "scope.json"
+            if scope_path.exists():
+                try:
+                    return Scope(json.loads(scope_path.read_text(encoding="utf-8")))
+                except Exception:
+                    return None
+        return None
 
     def _session(self) -> Session | None:
         """Session of the run this manager started (active or last), else None.
@@ -378,11 +433,11 @@ class RunManager:
 
     def status(self) -> dict[str, Any]:
         active = self.active()
-        log = ""
-        if self.run_dir is not None:
-            log_path = self.run_dir / "run.log"
-            if log_path.exists():
-                log = log_path.read_text(encoding="utf-8", errors="replace")[-30000:]
+        log = self.store.get_run_log(self.run_id) if self.run_id else ""
+        if not log and self.run_dir is not None:
+            legacy_log = self.run_dir / "run.log"
+            if legacy_log.exists():
+                log = legacy_log.read_text(encoding="utf-8", errors="replace")[-30000:]
         sessions = Session.list(self.home, limit=100)
         session = self._session()
         return {
@@ -505,22 +560,10 @@ class RunManager:
     def _chat_log(self, session: Session | None) -> list[dict[str, Any]]:
         if session is None:
             return []
-        path = session.dir / "chat.jsonl"
-        if not path.exists():
-            return []
-        rows: list[dict[str, Any]] = []
         try:
-            lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
-        except OSError:
+            return session.chat_log(limit=200)
+        except Exception:
             return []
-        for line in lines:
-            try:
-                item = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if isinstance(item, dict):
-                rows.append(item)
-        return rows[-200:]
 
     def _append_chat(
         self,
@@ -533,25 +576,9 @@ class RunManager:
     ) -> None:
         if session is None:
             return
-        path = session.dir / "chat.jsonl"
         try:
-            with open(path, "a", encoding="utf-8") as handle:
-                handle.write(
-                    json.dumps(
-                        {
-                            "time": iso_ts(),
-                            "kind": kind,
-                            "intent": intent,
-                            "topic": topic,
-                            "question": question,
-                            "answer": answer,
-                        },
-                        ensure_ascii=False,
-                    )
-                    + "\n"
-                )
-                handle.flush()
-        except OSError:
+            session.append_chat(question, answer, kind=kind, intent=intent, topic=topic)
+        except Exception:
             pass
 
     def btw(self, text: str, session_id: str | None = None) -> dict[str, Any]:
@@ -733,6 +760,15 @@ class RunManager:
             except Exception:
                 try:
                     self.process.kill()
+                except Exception:
+                    pass
+            if self.run_id:
+                try:
+                    self.store.update_run(
+                        self.run_id,
+                        status="stopped",
+                        returncode=self.process.returncode,
+                    )
                 except Exception:
                     pass
             return {"stopped": True, "returncode": self.process.returncode}

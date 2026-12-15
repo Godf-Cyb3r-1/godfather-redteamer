@@ -165,13 +165,15 @@ class IntentTests(unittest.TestCase):
             self.assertEqual(btw["answer"], "panel answer")
             self.assertFalse(btw["queued"])
             self.assertFalse((session.dir / "inbox.jsonl").exists())
+            self.assertEqual(session.inbox_items(), [])
             self.assertEqual(agent.call_count, 1)
 
             with patch.object(RunManager, "_agent_answer", return_value="**Findings:** 1 total"):
                 answer = manager.ask("how many findings", session.id)
             self.assertTrue(answer["handled"])
             self.assertIn("**Findings:** 1 total", answer["answer"])
-            self.assertTrue((session.dir / "chat.jsonl").exists())
+            self.assertTrue(session.chat_log())
+            self.assertFalse((session.dir / "chat.jsonl").exists())
 
             with patch.object(RunManager, "_agent_answer", return_value="note reply"):
                 btw = manager.ask("/btw another note", session.id)
@@ -179,6 +181,7 @@ class IntentTests(unittest.TestCase):
             self.assertEqual(btw["intent"], "btw")
             self.assertEqual(btw["answer"], "note reply")
             self.assertFalse((session.dir / "inbox.jsonl").exists())
+            self.assertEqual(session.inbox_items(), [])
 
             with patch.object(RunManager, "_agent_answer", return_value="agent reply"):
                 run = manager.ask("continue", session.id)

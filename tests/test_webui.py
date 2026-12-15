@@ -117,6 +117,7 @@ class WebUITests(unittest.TestCase):
                 self.assertEqual(answered["answer"], "parallel note answer")
                 self.assertFalse(answered["queued"])
                 self.assertFalse((session.dir / "inbox.jsonl").exists())
+                self.assertEqual(session.inbox_items(), [])
                 chat = manager.chat(session.id)
                 self.assertEqual(chat["session_scope"]["targets"][0]["value"], "app.example.com")
 
@@ -323,6 +324,7 @@ class WebUITests(unittest.TestCase):
                 self.assertEqual(btw_data["answer"], "parallel session answer")
                 self.assertFalse(btw_data["queued"])
                 self.assertFalse((session.dir / "inbox.jsonl").exists())
+                self.assertEqual(session.inbox_items(), [])
 
                 with patch.object(
                     RunManager, "_agent_answer", return_value="**Findings:** 1 total"
@@ -337,7 +339,8 @@ class WebUITests(unittest.TestCase):
                         ask_data = json.loads(response.read().decode("utf-8"))
                     self.assertTrue(ask_data["handled"])
                     self.assertIn("Findings", ask_data["answer"])
-                    self.assertTrue((session.dir / "chat.jsonl").exists())
+                    self.assertTrue(session.chat_log())
+                    self.assertFalse((session.dir / "chat.jsonl").exists())
 
                     with patch.object(
                         RunManager,

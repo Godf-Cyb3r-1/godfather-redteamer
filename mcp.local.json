@@ -1,84 +1,110 @@
 {
-  "_comment": "Local, read-only MCP servers used by this Termux workspace. Paths are machine-specific; edit before reuse.",
+  "_comment": "Bundled MCP servers shipped inside the RedLoop repo. Tokens {bundle}, {python}, {redloop_home}, {home} and {cwd} are resolved at config load; every server falls back to a built-in Python implementation when optional external runtimes are missing.",
   "servers": {
     "aegis-scope": {
       "type": "local",
-      "command": ["node", "/data/data/com.termux/files/home/projects/default/aegis-integration/mcp/scope-broker/server.mjs"],
-      "enabled": true
+      "command": ["{python}", "{bundle}/launcher.py", "aegis-scope"],
+      "enabled": true,
+      "env": {
+        "SCOPE_AUDIT_LOG": "{redloop_home}/logs/scope-audit.jsonl"
+      }
     },
     "payload-gen-helper": {
       "type": "local",
-      "command": ["/data/data/com.termux/files/home/projects/default/payload-gen-helper/.venv/bin/python", "-m", "payload_gen_helper.mcp_server"],
+      "command": ["{python}", "{bundle}/launcher.py", "payload-gen-helper"],
       "enabled": true
     },
     "skills-picker": {
       "type": "local",
-      "command": ["/data/data/com.termux/files/home/projects/default/skills-picker/bin/skills-picker-mcp"],
-      "enabled": true
+      "command": ["{python}", "{bundle}/launcher.py", "skills-picker"],
+      "enabled": true,
+      "env": {
+        "SKILLS_PICKER_INDEX": "{bundle}/servers/python/skills_picker/data/skills_index.json"
+      }
     },
     "tool-enforcer": {
       "type": "local",
-      "command": ["/data/data/com.termux/files/home/projects/default/tool-enforcer-mcp/.venv/bin/python", "-m", "tool_enforcer_mcp"],
+      "command": ["{python}", "{bundle}/launcher.py", "tool-enforcer"],
       "enabled": true
     },
     "graphicle": {
       "type": "local",
-      "command": ["/data/data/com.termux/files/home/.local/bin/graphicle", "mcp", "--data-dir", "/data/data/com.termux/files/home/.local/share/graphicle", "--project", ".", "--or-workspace"],
+      "command": [
+        "{python}",
+        "{bundle}/launcher.py",
+        "graphicle",
+        "mcp",
+        "--data-dir",
+        "{home}/.local/share/graphicle",
+        "--project",
+        ".",
+        "--or-workspace"
+      ],
       "enabled": true
     },
     "aegis-report": {
       "type": "local",
-      "command": ["node", "/data/data/com.termux/files/home/projects/default/aegis-integration/mcp/bugbounty-report-mcp/dist/server.js"],
+      "command": ["{python}", "{bundle}/launcher.py", "aegis-report"],
       "enabled": false
     },
     "mitm-studio": {
       "type": "local",
-      "command": ["/data/data/com.termux/files/home/bin/mitm-studio-mcp"],
+      "command": ["{python}", "{bundle}/launcher.py", "mitm-studio"],
       "enabled": true,
       "ensure": {
         "url": "http://127.0.0.1:8082/api/status",
-        "command": ["proot-distro", "login", "ubuntu", "--", "/opt/mitm/bin/python3", "/opt/mitm-web/server.py", "--port", "8082", "--listen", "8080", "--start"],
+        "command": ["{python}", "{bundle}/launcher.py", "mitm-ensure", "--port", "8082", "--listen", "8080", "--start"],
         "timeout": 15
       }
     },
     "instabox-pool": {
       "type": "local",
-      "command": ["/data/data/com.termux/files/home/projects/default/instabox-pool-mcp/.venv/bin/python", "-m", "instabox_pool_mcp"],
+      "command": ["{python}", "{bundle}/launcher.py", "instabox-pool"],
       "enabled": false
     },
     "surrealdb": {
       "type": "local",
-      "command": ["/data/data/com.termux/files/home/.local/bin/surreal", "mcp", "--ns", "main", "--db", "main", "surrealkv:///data/data/com.termux/files/home/.local/share/surrealdb/data/mcp.db"],
+      "command": [
+        "{python}",
+        "{bundle}/launcher.py",
+        "surrealdb",
+        "mcp",
+        "--ns",
+        "main",
+        "--db",
+        "main",
+        "surrealkv://{redloop_home}/surrealdb/data/mcp.db"
+      ],
       "enabled": false
     },
     "playwright": {
       "type": "local",
-      "command": ["/data/data/com.termux/files/home/mcp-browsers/bin/playwright-mcp"],
+      "command": ["{python}", "{bundle}/launcher.py", "playwright"],
       "enabled": false
     },
     "chrome-devtools": {
       "type": "local",
-      "command": ["/data/data/com.termux/files/home/mcp-browsers/bin/chrome-devtools-mcp"],
+      "command": ["{python}", "{bundle}/launcher.py", "chrome-devtools"],
       "enabled": false
     },
     "playwright-headless": {
       "type": "local",
-      "command": ["/data/data/com.termux/files/home/mcp-browsers/bin/playwright-mcp", "--headless"],
+      "command": ["{python}", "{bundle}/launcher.py", "playwright", "--headless"],
       "enabled": true
     },
     "playwright-headed": {
       "type": "local",
-      "command": ["/data/data/com.termux/files/home/mcp-browsers/bin/playwright-mcp"],
+      "command": ["{python}", "{bundle}/launcher.py", "playwright", "--redloop-headed"],
       "enabled": false
     },
     "chrome-devtools-headless": {
       "type": "local",
-      "command": ["/data/data/com.termux/files/home/mcp-browsers/bin/chrome-devtools-mcp", "--headless", "--isolated"],
+      "command": ["{python}", "{bundle}/launcher.py", "chrome-devtools", "--headless", "--isolated"],
       "enabled": true
     },
     "chrome-devtools-headed": {
       "type": "local",
-      "command": ["/data/data/com.termux/files/home/mcp-browsers/bin/chrome-devtools-mcp", "--isolated"],
+      "command": ["{python}", "{bundle}/launcher.py", "chrome-devtools", "--redloop-headed", "--isolated"],
       "enabled": false
     }
   },
@@ -88,7 +114,12 @@
     "skills-picker": ["*"],
     "tool-enforcer": ["*"],
     "graphicle": ["*"],
+    "aegis-report": ["*"],
     "mitm-studio": ["*"],
+    "instabox-pool": ["*"],
+    "surrealdb": ["*"],
+    "playwright": ["*"],
+    "chrome-devtools": ["*"],
     "playwright-headless": ["*"],
     "playwright-headed": ["*"],
     "chrome-devtools-headless": ["*"],

@@ -3,6 +3,9 @@ include ARCHITECTURE.md
 include SECURITY.md
 include LICENSE
 include pyproject.toml
+include mcp.local.json
 recursive-include skills *.md
 recursive-include demo *.json
 recursive-include scopes *.json
+recursive-include redloop/mcp_bundle *
+global-exclude __pycache__ *.py[cod]

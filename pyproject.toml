@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "redloop-harness"
-version = "0.33.0b3"
+version = "0.35.0"
 description = "A scope-gated agent harness for authorized red-team work"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -28,5 +28,20 @@ Homepage = "https://github.com/Godf-Cyb3r-1/redloop"
 Repository = "https://github.com/Godf-Cyb3r-1/redloop"
 Issues = "https://github.com/Godf-Cyb3r-1/redloop/issues"
 
+[tool.setuptools]
+include-package-data = true
+
 [tool.setuptools.packages.find]
 include = ["redloop*"]
+
+[tool.setuptools.package-data]
+redloop = [
+    "mcp.local.json",
+    "mcp_bundle/archives/*",
+    "mcp_bundle/servers/js/scope-broker/*",
+    "mcp_bundle/servers/js/aegis-report/*",
+    "mcp_bundle/servers/js/aegis-report/dist/*",
+    "mcp_bundle/servers/js/aegis-report/dist/**/*",
+    "mcp_bundle/servers/browsers/*",
+    "mcp_bundle/servers/python/**/*",
+]
