@@ -248,10 +248,18 @@ class AgentLoop:
                 self.session.append("turn/end", {"turn": turn, "reason": "provider_error", "steps": step})
                 return f"Provider error: {exc}"
 
+            narration = str(response.content or "").strip()
+            if response.tool_calls and not narration:
+                # Keep every action visibly narrated even if the model forgot to
+                # include a short line before its tool call.
+                names = ", ".join(c.name for c in response.tool_calls[:3])
+                if len(response.tool_calls) > 3:
+                    names += f" +{len(response.tool_calls) - 3} more"
+                narration = f"Next action: {names}."
             self.session.append(
                 "assistant/message",
                 {
-                    "content": response.content,
+                    "content": narration,
                     "stream_id": stream_id,
                     "tool_calls": [
                         {"id": c.id, "name": c.name, "arguments": c.arguments} for c in response.tool_calls
@@ -268,6 +276,8 @@ class AgentLoop:
                 self.session.log.sync()
                 return response.content
 
+            if narration:
+                self._say(narration)
             for call in response.tool_calls:
                 self._say(f"\n[tool] {call.name} {json_dumps(redact_args(call.arguments))[:1200]}")
                 self.session.append(

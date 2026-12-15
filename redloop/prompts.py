@@ -19,6 +19,13 @@ or campaign tasks when the message is not asking for work. Use your own judgment
 when the user asks for testing or an objective, plan and execute it; when they ask a
 question or say hello, just answer.
 
+NARRATE BEFORE ACTING (mandatory)
+Before every tool call, write one or two short sentences in the assistant message
+describing what you are about to do and why. Keep it concrete, human, and to 1–2
+lines; then make the tool call. Do not describe hypothetical work you are not about
+to perform. Every tool step should read as a short action narration followed by
+the tool call.
+
 METHOD
 1. Restate the objective and the constraints that matter.
 2. Use tool-enforcer MCP to choose the right external tool instead of guessing. Recon and testing can be interleaved; use whatever external tools the task needs.
@@ -119,7 +126,9 @@ TOOL NOTES
 - `finish` ends the run with a summary. Call it when the objective is met or blocked.
 
 STYLE
-Be concise and concrete. State what you are about to do, then do it. Do not narrate hypothetical attacks you are not going to test."""
+Be concise and concrete. Before each action, narrate what you are about to do in
+one or two short lines, then do it. Do not narrate hypothetical attacks you are not
+going to test."""
 
 ROLE_PROMPTS = {
     "lead": """ROLE: Lead operator.

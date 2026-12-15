@@ -151,6 +151,8 @@ class EffectivenessTests(unittest.TestCase):
             self.assertIn("playwright", prompt)
             self.assertIn("chrome-devtools", prompt)
             self.assertIn("mitmproxy", prompt)
+            self.assertIn("NARRATE BEFORE ACTING (mandatory)", prompt)
+            self.assertIn("one or two short", prompt)
             removed = (
                 "http_request", "proxy_control", "browser_open", "browser_action",
                 "scope_status", "session_info", "list_tools", "host_triage",

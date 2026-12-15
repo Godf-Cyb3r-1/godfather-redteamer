@@ -114,15 +114,28 @@ UI_HTML = r"""<!doctype html>
   .reasoning summary { cursor:pointer; color:var(--muted); font-size:10px; letter-spacing:.8px; text-transform:uppercase; }
   .sys { align-self:center; color:var(--muted); font-size:11px; padding:4px 10px; border:1px solid var(--line); border-radius:999px; background:rgba(10,16,22,.65); animation:rise .25s ease both; }
   .sys b { color:#c6d4e1; font-weight:600; }
-  .tool { border:1px solid var(--line); border-left:3px solid #3c5b73; border-radius:9px; background:#0b1219; padding:9px 11px; margin-left:38px; animation:rise .25s ease both; }
-  .tool:hover { border-color:#35526a; }
+  .narration { display:flex; gap:10px; align-items:flex-start; margin-left:38px; padding:10px 12px; border:1px solid #22364a; border-left:3px solid var(--teal); border-radius:10px; background:linear-gradient(90deg,rgba(94,234,212,.075),rgba(16,26,37,.94) 55%); box-shadow:0 8px 24px rgba(0,0,0,.14); animation:rise .25s ease both; }
+  .narration .narr-icon { width:24px; height:24px; border-radius:8px; background:linear-gradient(135deg,var(--teal),var(--blue)); color:#061018; display:grid; place-items:center; font-size:12px; font-weight:900; flex:0 0 auto; margin-top:1px; }
+  .narration .narr-body { min-width:0; flex:1; }
+  .narration .narr-text { color:#dceaf6; font-size:13px; line-height:1.55; }
+  .narration .narr-text p { margin:0; }
+  .narration .narr-text .muted { color:var(--muted); font-style:italic; }
+  .narration .narr-tools { display:flex; gap:6px; flex-wrap:wrap; margin-top:7px; }
+  .narration .meta { margin-top:6px; }
+  .tool-chip { font:10px/1.45 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; color:#9ad0ff; border:1px solid #29455d; background:rgba(121,192,255,.08); padding:2px 8px; border-radius:999px; white-space:nowrap; }
+  .tool { border:1px solid var(--line); border-left:3px solid #3c5b73; border-radius:10px; background:linear-gradient(180deg,#0c151e,#0a1118); padding:9px 11px; margin-left:38px; animation:rise .25s ease both; transition:border-color .18s, box-shadow .18s; }
+  .tool:hover { border-color:#35526a; box-shadow:0 6px 20px rgba(0,0,0,.16); }
+  .tool[open] { border-color:#2d485e; box-shadow:0 8px 26px rgba(0,0,0,.2); }
   .tool summary { cursor:pointer; list-style:none; display:flex; align-items:center; gap:8px; min-width:0; }
   .tool summary::-webkit-details-marker { display:none; }
+  .tool .tool-dot { width:7px; height:7px; border-radius:50%; background:var(--teal); box-shadow:0 0 0 3px rgba(94,234,212,.12); flex:0 0 auto; }
+  .tool.error .tool-dot { background:var(--bad); box-shadow:0 0 0 3px rgba(255,123,114,.12); }
   .tool .name { font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; font-size:12px; color:#a5d6ff; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .tool .dur { margin-left:auto; color:#74889c; font-size:10px; font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; white-space:nowrap; }
   .tool .badge { font-size:9px; letter-spacing:.8px; text-transform:uppercase; border-radius:999px; padding:2px 6px; border:1px solid #2b4a3a; color:#9be9a8; background:rgba(63,185,80,.06); }
   .tool.error { border-left-color:#7a3732; }
   .tool.error .badge { color:#ffb4ab; border-color:#5c2f2a; background:rgba(255,123,114,.06); }
-  .tool .args { color:var(--muted); font-size:11px; margin-top:5px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .tool .args { color:var(--muted); font-size:11px; margin-top:5px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; }
   .tool pre { margin:8px 0 0; background:#060b10; border:1px solid #1a2733; border-radius:7px; padding:9px; max-height:270px; overflow:auto; font-size:11px; white-space:pre-wrap; word-break:break-word; }
   .finding { border:1px solid #5b3a1f; border-radius:11px; background:linear-gradient(180deg,#1e140d,#140f0b); padding:12px 14px; margin-left:38px; animation:rise .3s ease both; }
   .finding h4 { margin:0 0 5px; color:#ffd8a8; font-size:13px; }
@@ -907,7 +920,12 @@ function renderEvents(data) {
       else html.push(`<div class="sys"><b>${esc(d.source || 'system')}</b> · ${fmt(String(d.content||'').slice(0,500))}</div>`);
     } else if (ev.type === 'assistant/message') {
       const planner = d.model === 'planner';
-      if (d.content || d.reasoning) {
+      const hasCalls = Array.isArray(d.tool_calls) && d.tool_calls.length > 0;
+      if (hasCalls && !planner) {
+        const chips = d.tool_calls.map(c => `<span class="tool-chip">${esc(c.name || 'tool')}</span>`).join('');
+        const text = d.content ? md(d.content) : '<span class="muted">Working on the next action…</span>';
+        html.push(`<div class="narration"><div class="narr-icon">✦</div><div class="narr-body">${workerTag(ev)}<div class="narr-text">${text}</div><div class="narr-tools">${chips}</div>${d.reasoning?`<details class="reasoning"><summary>Reasoning</summary>${md(d.reasoning)}</details>`:''}<div class="meta">narration · ${esc(d.model||'agent')}</div></div></div>`);
+      } else if (d.content || d.reasoning) {
         html.push(`<div class="msg assistant"><div class="avatar">${planner?'PLAN':'AI'}</div><div class="bubble">${workerTag(ev)}${d.content?`<div class="content">${md(d.content)}</div>`:''}${d.reasoning?`<details class="reasoning"><summary>Reasoning</summary>${md(d.reasoning)}</details>`:''}<div class="meta">${planner?'planner':esc(d.model||'agent')}${d.finish_reason?' · '+esc(d.finish_reason):''}</div></div></div>`);
       }
     } else if (ev.type === 'chat/qa') {
@@ -918,7 +936,8 @@ function renderEvents(data) {
       const argText = Object.keys(args).length ? JSON.stringify(args).slice(0,220) : '';
       const content = String(d.content || '');
       const workerBadge = ev.is_child ? `<span class="badge worker">${esc(ev.session_role || 'worker')}</span>` : '';
-      html.push(`<details class="tool ${d.is_error?'error':''}"><summary><span class="name">${esc(d.name||call.name||'tool')}</span>${workerBadge}<span class="badge">${d.is_error?'error':'ok'}</span></summary><div class="args">${esc(argText)}</div><pre>${esc(content.slice(0,12000))}${content.length>12000?'\\n…':''}</pre></details>`);
+      const duration = d.duration_ms != null ? `<span class="dur">${esc(d.duration_ms)} ms</span>` : '';
+      html.push(`<details class="tool ${d.is_error?'error':''}"><summary><span class="tool-dot"></span><span class="name">${esc(d.name||call.name||'tool')}</span>${workerBadge}${duration}<span class="badge">${d.is_error?'error':'ok'}</span></summary><div class="args">${esc(argText)}</div><pre>${esc(content.slice(0,12000))}${content.length>12000?'\\n…':''}</pre></details>`);
     } else if (ev.type === 'finding/auto' || ev.type === 'finding/confirmed') {
       const f = d.finding || {};
       if (String(f.severity || '').toLowerCase() !== 'info') {

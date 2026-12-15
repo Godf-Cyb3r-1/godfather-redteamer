@@ -656,7 +656,9 @@ In a lead campaign, each cycle prompts with `campaign.continuation_prompt()` (ph
 
 ### Tool routing and workflow
 
-The prompt now enforces external tool sourcing instead of leaving tool choice to chance:
+The prompt requires the agent to **narrate each action in one or two short lines before making a tool call**; the Web UI renders that narration as a compact action card with tool chips, followed by polished collapsible tool-result cards showing status and duration. If a model omits narration before a tool call, the loop adds a short fallback action line so the feed is never silent.
+
+The prompt also enforces external tool sourcing instead of leaving tool choice to chance:
 
 - **Browser/SPA flows** -> `playwright` / `chrome-devtools` MCP servers (real Chrome) via `mcp_call`
 - **HTTP capture/replay/fuzz/API discovery** -> `mitmproxy` MCP (`mitm_studio`) via `mcp_call`

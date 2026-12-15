@@ -218,6 +218,116 @@ class LoopTests(unittest.TestCase):
             final = [event for event in events if event["type"] == "assistant/message"][-1]
             self.assertTrue(final["data"].get("stream_id"))
 
+    def test_narration_printed_before_tool_call(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            config = make_config(home)
+            scope = make_scope()
+            session = Session.create(
+                home=home,
+                task="narration",
+                role="lead",
+                provider_name="mock",
+                model="mock",
+                scope=scope,
+                system_prompt="test",
+                cwd=home,
+            )
+            registry = ToolRegistry(
+                build_misc_tools()
+                + [
+                    ToolSpec(
+                        "ping",
+                        "ping tool",
+                        {"type": "object", "properties": {}},
+                        lambda ctx, args: ToolResult("pong"),
+                        action="local",
+                    )
+                ]
+            )
+            provider = MockProvider(
+                [
+                    {
+                        "content": "I will ping the harness next to verify the action feed.",
+                        "tool_calls": [{"name": "ping", "arguments": {}}],
+                    },
+                    {"content": "done", "tool_calls": [{"name": "finish", "arguments": {"summary": "ok"}}]},
+                ]
+            )
+            lines = []
+            loop = AgentLoop(
+                session=session,
+                provider=provider,
+                registry=registry,
+                scope=scope,
+                config=config,
+                role="lead",
+                policy=Policy(config, scope, AutoApprover(True)),
+                system_prompt="test",
+            )
+            loop.printer = lines.append
+            result = loop.run("ping", max_turns=4)
+            self.assertEqual(result, "ok")
+            narr_idx = next(i for i, line in enumerate(lines) if "I will ping the harness" in line)
+            tool_idx = next(i for i, line in enumerate(lines) if "[tool] ping" in line)
+            self.assertLess(narr_idx, tool_idx)
+            assistant = [e for e in session.events() if e["type"] == "assistant/message"]
+            self.assertEqual(
+                assistant[0]["data"]["content"],
+                "I will ping the harness next to verify the action feed.",
+            )
+            self.assertTrue(assistant[0]["data"]["tool_calls"])
+
+    def test_missing_narration_gets_a_short_fallback(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            config = make_config(home)
+            scope = make_scope()
+            session = Session.create(
+                home=home,
+                task="narration fallback",
+                role="lead",
+                provider_name="mock",
+                model="mock",
+                scope=scope,
+                system_prompt="test",
+                cwd=home,
+            )
+            registry = ToolRegistry(
+                build_misc_tools()
+                + [
+                    ToolSpec(
+                        "ping",
+                        "ping tool",
+                        {"type": "object", "properties": {}},
+                        lambda ctx, args: ToolResult("pong"),
+                        action="local",
+                    )
+                ]
+            )
+            provider = MockProvider(
+                [
+                    {"content": "", "tool_calls": [{"name": "ping", "arguments": {}}]},
+                    {"content": "done", "tool_calls": [{"name": "finish", "arguments": {"summary": "ok"}}]},
+                ]
+            )
+            lines = []
+            loop = AgentLoop(
+                session=session,
+                provider=provider,
+                registry=registry,
+                scope=scope,
+                config=config,
+                role="lead",
+                policy=Policy(config, scope, AutoApprover(True)),
+                system_prompt="test",
+            )
+            loop.printer = lines.append
+            self.assertEqual(loop.run("ping", max_turns=4), "ok")
+            assistant = [e for e in session.events() if e["type"] == "assistant/message"]
+            self.assertEqual(assistant[0]["data"]["content"], "Next action: ping.")
+            self.assertTrue(any("Next action: ping." in line for line in lines))
+
     def test_unknown_tool(self):
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)

@@ -295,6 +295,7 @@ class EvolveRunTests(unittest.TestCase):
             session = Session.load(home, result.session_id)
             self.assertEqual(session.meta.get("role"), "evolver")
             self.assertEqual(session.meta.get("kind"), "self-evolve")
+            self.assertIn("NARRATE BEFORE ACTING (mandatory)", session.meta.get("system_prompt") or "")
 
             # Rollback restores the harness to the pre-run snapshot.
             rolled = rollback_snapshot(home, result.snapshot_id)

@@ -315,6 +315,8 @@ Six role presets: `lead`, `recon`, `analyst`, `exploit`, `validator`, `reporter`
 
 `spawn_subagent` runs one child synchronously. `spawn_workers` runs up to `parallel_workers` children concurrently, each with its own session, prompt, tool subset, and policy. The provider is shared; the graph, coverage, findings, and attempt ledger are engagement-scoped.
 
+Every agent prompt requires **action narration**: before each tool call the model writes one or two concise lines describing what it is about to do and why. `AgentLoop` stores that narration in the `assistant/message` event (or injects a short `Next action: <tool>.` fallback if a model returns an empty message with tool calls), prints it before executing tools, and the Web UI renders it as a compact narration card with tool chips above the corresponding collapsible tool-result cards (status + duration).
+
 Planner batches use `exec/scheduler.py`, not free-form model tool calls. A batch is one synthetic assistant message with multiple tool calls, executed with per-host limits and a circuit breaker, then written back serially so projections stay consistent.
 
 ## 7.9 Chain engine

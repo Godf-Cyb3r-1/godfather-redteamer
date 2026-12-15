@@ -543,6 +543,22 @@ class UiRenderingTests(unittest.TestCase):
         self.assertIn("<ul>", UI_HTML)
         self.assertIn("<blockquote>", UI_HTML)
 
+    def test_narration_and_tool_cards_render(self):
+        from redloop.ui_assets import UI_HTML
+
+        for marker in (
+            'class="narration"',
+            "narr-icon",
+            "narr-text",
+            "narr-tools",
+            "tool-chip",
+            "Working on the next action…",
+            "const hasCalls = Array.isArray(d.tool_calls)",
+            '<span class="tool-dot"></span>',
+            "const duration = d.duration_ms != null",
+        ):
+            self.assertIn(marker, UI_HTML)
+
     def test_ui_sends_messages_directly_to_the_run_agent(self):
         from redloop.ui_assets import UI_HTML
 
