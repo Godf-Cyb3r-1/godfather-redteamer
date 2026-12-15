@@ -4,7 +4,10 @@
     "aegis-scope": {
       "type": "local",
       "command": ["{python}", "{bundle}/launcher.py", "aegis-scope"],
-      "enabled": true
+      "enabled": true,
+      "env": {
+        "SCOPE_AUDIT_LOG": "{redloop_home}/logs/scope-audit.jsonl"
+      }
     },
     "payload-gen-helper": {
       "type": "local",

@@ -19,7 +19,11 @@ def _scope_dir() -> Path:
 
 
 def _audit_log() -> Path:
-    return Path(os.environ.get("SCOPE_AUDIT_LOG") or (Path.cwd() / "scope-audit.jsonl")).expanduser().resolve()
+    explicit = os.environ.get("SCOPE_AUDIT_LOG")
+    if explicit:
+        return Path(explicit).expanduser().resolve()
+    home = Path(os.environ.get("REDLOOP_HOME") or (Path.home() / ".redloop")).expanduser()
+    return (home / "logs" / "scope-audit.jsonl").resolve()
 
 
 def _allow_mutating() -> bool:

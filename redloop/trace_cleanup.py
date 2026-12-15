@@ -1,8 +1,10 @@
-"""Opt-in cleanup of RedLoop's own local trace files.
+"""Opt-in cleanup of RedLoop's own local run traces.
 
-Only files under ``REDLOOP_HOME`` are eligible: a session's event/chat/inbox
-logs, its artifact directory, and the UI run log for the current run. Findings,
-evidence, reports, and any target-side logs are deliberately kept.
+All run details live in the local SQLite store under ``REDLOOP_HOME``
+(``redloop.db``).  Cleanup removes only the selected session's event, chat,
+inbox, and artifact rows plus the log for the current UI run.  The session
+metadata row, findings, evidence, reports, and any target-side logs are
+deliberately kept.
 """
 
 from __future__ import annotations
@@ -11,13 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from .findings import FindingStore
-
-SESSION_TRACE_FILES = (
-    "events.jsonl",
-    "chat.jsonl",
-    "inbox.jsonl",
-    "inbox.processing.jsonl",
-)
+from .localstore import LocalStore
 
 
 def confirmed_exploit_findings(engagement_dir: str | Path) -> list[dict[str, Any]]:
@@ -47,36 +43,51 @@ def cleanup_session_traces(
     home: str | Path,
     session: Any,
     run_dir: str | Path | None = None,
+    run_id: str | None = None,
 ) -> dict[str, Any]:
-    """Delete allowlisted local trace files for one session/run."""
+    """Delete local run-detail rows for one session and current UI run log."""
     home_path = Path(home).resolve()
-    sessions_root = (home_path / "sessions").resolve()
-    session_dir = Path(session.dir).resolve()
-    if session_dir.parent != sessions_root:
-        raise ValueError("session directory is outside REDLOOP_HOME/sessions")
+    expected_db = (home_path / "redloop.db").resolve()
+    store = getattr(session, "store", None)
+    if store is None:
+        store = LocalStore(home_path)
+    elif Path(store.path).resolve() != expected_db:
+        raise ValueError("session store is outside REDLOOP_HOME")
+    session_id = str(getattr(session, "id", "") or "")
+    if not session_id:
+        raise ValueError("session id is required")
+    counts = store.cleanup_session_traces(session_id)
     removed: list[str] = []
-    for name in SESSION_TRACE_FILES:
-        path = session_dir / name
-        if path.is_file():
-            path.unlink()
-            removed.append(str(path.relative_to(home_path)))
-    artifacts = session_dir / "artifacts"
-    if artifacts.is_dir() and _within(artifacts, session_dir):
-        for child in artifacts.iterdir():
-            if child.is_file():
-                child.unlink()
-                removed.append(str(child.relative_to(home_path)))
+    if counts.get("events"):
+        removed.append(f"events:{counts['events']}")
+    if counts.get("chat"):
+        removed.append(f"chat:{counts['chat']}")
+    if counts.get("inbox"):
+        removed.append(f"inbox:{counts['inbox']}")
+    if counts.get("artifacts"):
+        removed.append(f"artifacts:{counts['artifacts']}")
+
+    cleared_log = False
+    if run_id and store.clear_run_log(str(run_id)):
+        removed.append(f"ui_run_log:{run_id}")
+        cleared_log = True
+
+    # Also remove a legacy UI run.log file if one still exists inside the
+    # allowed local ui-runs directory.
     if run_dir:
         candidate = Path(run_dir).resolve()
         if _within(candidate, (home_path / "ui-runs").resolve()):
-            run_log = candidate / "run.log"
-            if run_log.is_file():
-                run_log.unlink()
-                removed.append(str(run_log.relative_to(home_path)))
+            legacy_log = candidate / "run.log"
+            if legacy_log.is_file():
+                legacy_log.unlink()
+                removed.append(str(legacy_log.relative_to(home_path)))
+
     return {
         "removed": sorted(removed),
         "count": len(removed),
-        "kept": ["session.json", "findings", "evidence", "reports"],
+        "details": counts,
+        "run_log_cleared": cleared_log,
+        "kept": ["session metadata", "findings", "evidence", "reports"],
     }
 
 
@@ -84,6 +95,7 @@ def maybe_cleanup_traces(
     config: Any,
     session: Any,
     run_dir: str | Path | None = None,
+    run_id: str | None = None,
 ) -> dict[str, Any] | None:
     """Run local trace cleanup only when enabled and exploitation is confirmed."""
     if not bool(getattr(config, "cleanup_traces", False)):
@@ -91,10 +103,11 @@ def maybe_cleanup_traces(
     findings = confirmed_exploit_findings(getattr(session, "engagement_dir", ""))
     if not findings:
         return None
-    result = cleanup_session_traces(
-        getattr(config, "home", None) or Path(session.dir).parents[1],
-        session,
-        run_dir,
+    home = (
+        getattr(config, "home", None)
+        or getattr(session, "home", None)
+        or Path(getattr(session, "dir", "")).parents[1]
     )
+    result = cleanup_session_traces(home, session, run_dir, run_id=run_id)
     result["trigger_findings"] = [str(f.get("id") or "") for f in findings]
     return result

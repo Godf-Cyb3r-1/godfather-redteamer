@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -379,13 +380,10 @@ def cmd_run(args: argparse.Namespace) -> int:
         system_prompt = session.meta.get("system_prompt") or ""
         if role != stored_role:
             system_prompt = ""
-            session.meta["role"] = role
             try:
-                (session.dir / "session.json").write_text(
-                    json.dumps(session.meta, indent=2), encoding="utf-8"
-                )
-            except OSError:
-                pass
+                session.update_meta(role=role)
+            except Exception:
+                session.meta["role"] = role
         task = (args.task_text or " ".join(args.task)).strip() or "Continue the engagement from where you left off."
     else:
         role = args.role or "lead"
@@ -570,9 +568,10 @@ def cmd_run(args: argparse.Namespace) -> int:
             from .trace_cleanup import maybe_cleanup_traces
 
             run_dir = Path(args.config).resolve().parent if getattr(args, "config", None) else None
-            cleaned = maybe_cleanup_traces(cfg, session, run_dir)
+            run_id = os.environ.get("REDLOOP_RUN_ID") or None
+            cleaned = maybe_cleanup_traces(cfg, session, run_dir, run_id=run_id)
             if cleaned:
-                print(f"[trace-cleanup] removed {cleaned['count']} local trace file(s)")
+                print(f"[trace-cleanup] removed {cleaned['count']} local trace record(s)")
         except Exception as exc:  # noqa: BLE001 - cleanup must not hide the run result
             print(f"[trace-cleanup] skipped: {type(exc).__name__}: {exc}", file=sys.stderr)
     return 0
@@ -785,21 +784,15 @@ def cmd_graph(args: argparse.Namespace) -> int:
             graph.reset()
         projector = GraphProjector(graph, scope)
         count = 0
-        root = sessions_root(cfg.home)
-        if root.exists():
-            for path in sorted(root.iterdir()):
-                meta_path = path / "session.json"
-                if not meta_path.exists():
-                    continue
-                try:
-                    meta = read_json(meta_path)
-                except Exception:
-                    continue
-                if str(meta.get("engagement_dir")) != str(eng_dir):
-                    continue
-                session = Session.load(cfg.home, meta["id"])
-                projector.project_session_events(session)
-                count += 1
+        for row in Session.list(cfg.home, limit=100000):
+            try:
+                session = Session.load(cfg.home, str(row.get("id") or ""))
+            except Exception:
+                continue
+            if str(session.engagement_dir) != str(eng_dir):
+                continue
+            projector.project_session_events(session)
+            count += 1
         print(json_dumps({"sessions": count, **graph.stats()}, indent=2))
         return 0
 

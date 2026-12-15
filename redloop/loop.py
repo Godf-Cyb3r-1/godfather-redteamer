@@ -444,25 +444,12 @@ class AgentLoop:
         return f"Stopped after {budget} steps without finishing."
 
     def _drain_inbox(self) -> None:
-        inbox = self.session.dir / "inbox.jsonl"
-        if not inbox.exists():
-            return
-        processing = self.session.dir / "inbox.processing.jsonl"
         try:
-            inbox.replace(processing)
-        except OSError:
+            items = self.session.drain_inbox()
+        except Exception:  # noqa: BLE001 - inbox drain must not break a turn
             return
-        try:
-            lines = processing.read_text(encoding="utf-8", errors="replace").splitlines()
-        finally:
-            try:
-                processing.unlink()
-            except OSError:
-                pass
-        for line in lines:
-            try:
-                item = json.loads(line)
-            except json.JSONDecodeError:
+        for item in items:
+            if not isinstance(item, dict):
                 continue
             text = str(item.get("text") or "").strip()
             if not text:

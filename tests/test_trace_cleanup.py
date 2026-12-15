@@ -4,6 +4,7 @@ from pathlib import Path
 
 from redloop.config import Config
 from redloop.findings import FindingStore
+from redloop.localstore import LocalStore
 from redloop.scope import Scope
 from redloop.session import Session
 from redloop.trace_cleanup import cleanup_session_traces, maybe_cleanup_traces
@@ -30,15 +31,30 @@ def make_session(home: Path) -> Session:
     )
 
 
-def seed_traces(session: Session, run_dir: Path) -> list[Path]:
+def seed_traces(session: Session, run_id: str = "r1") -> dict:
     session.append("user/message", {"content": "test", "source": "user"})
-    (session.dir / "chat.jsonl").write_text("{\"question\":\"x\"}\n", encoding="utf-8")
-    (session.dir / "inbox.jsonl").write_text("{\"text\":\"x\"}\n", encoding="utf-8")
-    artifact = session.artifact("trace", "tool output")
-    run_dir.mkdir(parents=True, exist_ok=True)
-    run_log = run_dir / "run.log"
-    run_log.write_text("run log\n", encoding="utf-8")
-    return [session.dir / "events.jsonl", session.dir / "chat.jsonl", session.dir / "inbox.jsonl", artifact, run_log]
+    session.append_chat("x", "y", kind="answer", intent="btw")
+    session.enqueue_inbox("queued note")
+    artifact_ref = session.artifact("trace", "tool output")
+    store = session.store
+    store.create_run(run_id, scope={"engagement": "cleanup-test"}, config={"model": "mock"})
+    store.append_run_log(run_id, "run log\n")
+    return {
+        "session_id": session.id,
+        "run_id": run_id,
+        "artifact_ref": artifact_ref,
+        "store": store,
+    }
+
+
+def trace_counts(store: LocalStore, session_id: str, run_id: str) -> dict:
+    return {
+        "events": len(list(store.read_events(session_id))),
+        "chat": len(store.list_chat(session_id)),
+        "inbox": len(store.list_inbox(session_id)),
+        "artifacts": len(store.list_artifacts(session_id)),
+        "log": len(store.get_run_log(run_id)),
+    }
 
 
 class TraceCleanupTests(unittest.TestCase):
@@ -48,23 +64,23 @@ class TraceCleanupTests(unittest.TestCase):
             home.mkdir()
             session = make_session(home)
             run_dir = home / "ui-runs" / "r1"
-            files = seed_traces(session, run_dir)
+            seeded = seed_traces(session, "r1")
             FindingStore(session.engagement_dir).create(
                 "Hypothesis bug", "high", "https://example.com/x", "demo", evidence_ids=["ev_1"], status="hypothesis"
             )
             config = Config.from_dict({"workspace": tmp, "cleanup_traces": True}, home=home)
-            self.assertIsNone(maybe_cleanup_traces(config, session, run_dir))
-            self.assertTrue(all(path.exists() for path in files))
+            self.assertIsNone(maybe_cleanup_traces(config, session, run_dir, run_id="r1"))
+            self.assertTrue(all(value > 0 for value in trace_counts(seeded["store"], session.id, "r1").values()))
             config_off = Config.from_dict({"workspace": tmp, "cleanup_traces": False}, home=home)
-            self.assertIsNone(maybe_cleanup_traces(config_off, session, run_dir))
+            self.assertIsNone(maybe_cleanup_traces(config_off, session, run_dir, run_id="r1"))
 
     def test_confirmed_finding_removes_local_traces_but_keeps_records(self):
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp) / "home"
             home.mkdir()
             session = make_session(home)
-            run_dir = home / "ui-runs" / "r1"
-            files = seed_traces(session, run_dir)
+            seeded = seed_traces(session, "r1")
+            store = seeded["store"]
             engagement = Path(session.engagement_dir)
             (engagement / "evidence").mkdir(exist_ok=True)
             evidence_file = engagement / "evidence" / "ev_1.json"
@@ -74,11 +90,14 @@ class TraceCleanupTests(unittest.TestCase):
                 evidence_ids=["ev_1"], status="confirmed",
             )
             config = Config.from_dict({"workspace": tmp, "cleanup_traces": True}, home=home)
-            result = maybe_cleanup_traces(config, session, run_dir)
+            result = maybe_cleanup_traces(config, session, run_id="r1")
             self.assertIsNotNone(result)
             self.assertEqual(result["trigger_findings"][0][:5], "find_")
-            self.assertTrue(all(not path.exists() for path in files))
-            self.assertTrue((session.dir / "session.json").exists())
+            counts = trace_counts(store, session.id, "r1")
+            self.assertEqual(counts, {"events": 0, "chat": 0, "inbox": 0, "artifacts": 0, "log": 0})
+            self.assertTrue(result["run_log_cleared"])
+            self.assertIsNotNone(Session.load(home, session.id))
+            self.assertEqual(len(Session.list(home)), 1)
             self.assertTrue(evidence_file.exists())
             self.assertEqual(len(FindingStore(engagement).list(status="confirmed")), 1)
 

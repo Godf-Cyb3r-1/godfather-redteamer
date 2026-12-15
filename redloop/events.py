@@ -1,70 +1,31 @@
-"""Append-only session event log."""
+"""Append-only session event log backed by the local SQLite run store."""
 
 from __future__ import annotations
 
-import json
-import os
-import time
-from pathlib import Path
 from typing import Any, Iterator
+
+from .localstore import LocalStore
 
 
 class EventLog:
-    def __init__(self, path: str | Path):
-        self.path = Path(path)
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        self._seq = self._read_last_seq()
-
-    def _read_last_seq(self) -> int:
-        if not self.path.exists():
-            return 0
-        last = 0
-        with open(self.path, "r", encoding="utf-8") as fh:
-            for line in fh:
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    last = int(json.loads(line)["seq"])
-                except (ValueError, KeyError, TypeError):
-                    continue
-        return last
+    def __init__(self, store: LocalStore, session_id: str):
+        self.store = store
+        self.session_id = session_id
+        self.path = store.path
 
     @property
     def seq(self) -> int:
-        return self._seq
+        return self.store.event_count(self.session_id)
 
     def append(self, event_type: str, data: dict[str, Any]) -> dict[str, Any]:
-        self._seq += 1
-        event = {"seq": self._seq, "time": time.time(), "type": event_type, "data": data}
-        with open(self.path, "a", encoding="utf-8") as fh:
-            fh.write(json.dumps(event, ensure_ascii=False, default=str) + "\n")
-            fh.flush()
-        return event
+        return self.store.append_event(self.session_id, event_type, data)
 
     def sync(self) -> None:
-        if not self.path.exists():
-            return
-        try:
-            with open(self.path, "r+b") as fh:
-                os.fsync(fh.fileno())
-        except (OSError, ValueError):
-            # Windows can reject fsync on a read handle; durability is still
-            # provided by the flushed append, so do not fail the turn.
-            return
+        # SQLite commits each append immediately; nothing extra to flush.
+        return
 
     def read(self) -> Iterator[dict[str, Any]]:
-        if not self.path.exists():
-            return
-        with open(self.path, "r", encoding="utf-8") as fh:
-            for line in fh:
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    yield json.loads(line)
-                except json.JSONDecodeError:
-                    continue
+        yield from self.store.read_events(self.session_id)
 
     def tail(self, n: int = 20) -> list[dict[str, Any]]:
         events = list(self.read())

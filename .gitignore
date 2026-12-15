@@ -6,3 +6,15 @@ __pycache__/
 *.egg-info/
 /dist/
 /build/
+# Local RedLoop run data (normally under ~/.redloop/redloop.db; never commit)
+/redloop.db
+/redloop.db-*
+/sessions/
+/engagements/
+/ui-runs/
+/runtime/
+/mcp-runtime/
+/mcp-output/
+/scope-audit.jsonl
+*.sqlite
+*.sqlite3

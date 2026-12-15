@@ -55,7 +55,7 @@ Open `http://127.0.0.1:8787/`. The UI takes the task, targets, authorization, mo
 ### 3. Run the offline demo (no network, no API key)
 
 ```bash
-REDLOOP_HOME="$PWD/.tmp/home" \
+REDLOOP_HOME="${TMPDIR:-/tmp}/redloop-demo-home" \
 python3 -m redloop run \
   --scope scopes/example.scope.json \
   --task "Run the offline demo" \
@@ -272,7 +272,7 @@ Useful `run` flags:
 - active/write testing, MCP, installs, red-team, until-coverage, auto-knowledge, shell-network, read-only
 - max cycles, wall-clock minutes, cycle turns, MCP config path, identities JSON
 
-It writes an internal `scope.json`/`config.json` under `REDLOOP_HOME/ui-runs/<id>/`, launches the normal `redloop run` process, and streams its session events. Settings live in the gear sheet (Engagement, Model, Execution, Permissions tabs); the chat keeps the task/composer. The sidebar lists sessions with a filter box (task text, role, or session ID): click one to read its history, then **Continue session** to resume it, or **+ new** to start clean. Selecting a session hydrates its stored scope/authorization into the composer and settings, so continuing does not ask for the target again. `redloop sessions show <id>` now prints the stored scope summary too.
+It stores the run's scope, config, status, and log in the local SQLite run store (`REDLOOP_HOME/redloop.db`), launches the normal `redloop run` process, and streams its session events. Short-lived launch files are written under `REDLOOP_HOME/runtime/ui-runs/<id>/` and removed when the run exits; no run details are stored in the repository. Settings live in the gear sheet (Engagement, Model, Execution, Permissions tabs); the chat keeps the task/composer. The sidebar lists sessions with a filter box (task text, role, or session ID): click one to read its history, then **Continue session** to resume it, or **+ new** to start clean. Selecting a session hydrates its stored scope/authorization into the composer and settings, so continuing does not ask for the target again. `redloop sessions show <id>` now prints the stored scope summary too.
 
 **Everything goes to the agent — there is no intent classifier and no canned reply layer.** The UI sends the composer message straight to `/api/run`, where the lead agent receives the raw text with its normal tools, campaign, and context and decides what to do. A greeting, a question, a request to start or stop, or a detailed objective is not routed by keyword lists. Explicit slash commands are the only direct commands: `/btw <note>`, `/learn <lesson>`, and `/stop`.
 
@@ -303,13 +303,13 @@ The mode shapes RedLoop's own traffic and concurrency. It does not alter target-
 
 ### Local trace cleanup (opt-in)
 
-Settings → Permissions → **Remove local RedLoop traces after confirmed finding** toggles this on/off (off by default). On the CLI use `--cleanup-traces` to enable or `--no-cleanup-traces` to disable. It runs after a session finishes. It fires only when the engagement has a confirmed non-info finding and deletes RedLoop's own local trace files under `REDLOOP_HOME`:
+Settings → Permissions → **Remove local RedLoop traces after confirmed finding** toggles this on/off (off by default). On the CLI use `--cleanup-traces` to enable or `--no-cleanup-traces` to disable. It runs after a session finishes. It fires only when the engagement has a confirmed non-info finding and deletes RedLoop's own local trace rows from `REDLOOP_HOME/redloop.db`:
 
-- session `events.jsonl`, `chat.jsonl`, `inbox*.jsonl`
-- session `artifacts/` files
-- the UI run's `run.log`
+- session event log rows, chat rows, inbox rows
+- session artifact rows (full tool output, tracebacks)
+- the current UI run's stored log
 
-It keeps `session.json`, findings, evidence, reports, and every target-side log untouched. Paths are allowlisted to `REDLOOP_HOME/sessions/<id>` and `REDLOOP_HOME/ui-runs/<id>`; anything outside those roots is never touched.
+It keeps the session metadata row, findings, evidence, reports, and every target-side log untouched. Cleanup is scoped to the local SQLite store under `REDLOOP_HOME`; a legacy `run.log` file outside `REDLOOP_HOME/ui-runs` is never touched.
 
 ## Tools
 
@@ -862,12 +862,11 @@ The planner is a deterministic controller, not another LLM agent. It decides *wh
 
 ```text
 ~/.redloop/
-  sessions/<id>/
-    session.json          # metadata, scope hash, system prompt
-    events.jsonl          # append-only event log
-    artifacts/            # full tool output, tracebacks
+  redloop.db              # local SQLite run store:
+                          #   sessions, run_events, run_chat, run_inbox,
+                          #   run_artifacts, ui_runs (scope/config/log/status)
+  lessons.db              # global learned lessons
   engagements/<name>-<hash8>/<session-id>/
-    scope.json            # scope snapshot used for this session
     findings.db           # SQLite findings
     graph.db              # derived attack graph
     coverage.db           # coverage obligations
@@ -875,8 +874,12 @@ The planner is a deterministic controller, not another LLM agent. It decides *wh
     context.db            # context DAG + compiled bundles
     plan.db               # planner attempt ledger
     evidence/             # redacted evidence records + hashes
-  logs/                   # MCP stderr logs
+  runtime/ui-runs/<id>/   # short-lived launch files, removed after run exit
+  mcp-runtime/            # extracted bundled MCP runtimes (local only)
+  logs/                   # MCP stderr logs and local audit logs
 ```
+
+All run/session details — metadata, event log, chat, inbox, tool artifacts, UI run scope/config/status/log — live in the local SQLite database under `REDLOOP_HOME`. Nothing under `REDLOOP_HOME` is committed or pushed; `.gitignore` also excludes accidental local runtime outputs in the workspace. Older file-backed `sessions/<id>/` directories (if present locally) are imported into `redloop.db` on startup.
 
 Engagement state is **per session**: a new session starts with isolated graph, findings, coverage, campaign, evidence, and context stores; resuming a session reuses its own stores. Subagent child sessions explicitly share their parent session's directory, so one scan's delegation stays in one memory scope. Scope-based CLI views (report/graph/coverage listings) resolve the newest session for the scope. Older sessions whose metadata points at the legacy scope-level root keep working unchanged.
 

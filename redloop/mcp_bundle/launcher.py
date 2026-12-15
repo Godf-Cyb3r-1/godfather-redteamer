@@ -221,6 +221,11 @@ def _launch_browser(engine: str, rest: list[str]) -> None:
                 env["HOME"] = home
                 env.setdefault("TMPDIR", str(Path(prefix) / "tmp"))
                 env["PATH"] = f"{prefix}/bin:/system/bin:" + env.get("PATH", "")
+                redloop_home = env.get("REDLOOP_HOME") or str(Path.home() / ".redloop")
+                env.setdefault(
+                    "PLAYWRIGHT_MCP_OUTPUT_DIR",
+                    str(Path(redloop_home) / "mcp-output" / "playwright"),
+                )
                 persist = env.get("MCP_BROWSER_PERSIST") == "1"
                 if engine == "playwright":
                     shim = runtime / "android-platform-shim.cjs"
