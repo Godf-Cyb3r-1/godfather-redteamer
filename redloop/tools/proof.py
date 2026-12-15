@@ -59,7 +59,7 @@ def _wrap(draw: ImageDraw.ImageDraw, text: str, font: ImageFont.ImageFont, width
 def build_proof_tools() -> list[ToolSpec]:
     def proof_frame(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
         if not PIL_AVAILABLE:
-            return ToolResult("Pillow is required for proof_frame; install it with tool_ensure pillow", is_error=True)
+            return ToolResult("Pillow is required for proof_frame; install the pillow package", is_error=True)
         image_path = Path(str(args.get("image_path") or "")).expanduser()
         if not image_path.is_file():
             return ToolResult(f"image not found: {image_path}", is_error=True)

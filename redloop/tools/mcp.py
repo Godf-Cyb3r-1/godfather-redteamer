@@ -1,4 +1,4 @@
-"""MCP tools: discovery and calls, gated by allowlists."""
+"""Generic MCP bridge: discovery and calls to configured servers."""
 
 from __future__ import annotations
 
@@ -79,7 +79,7 @@ def build_mcp_tools(manager: Any) -> list[ToolSpec]:
         ),
         ToolSpec(
             name="mcp_call",
-            description="Call a tool on a configured MCP server. Server/tool must be allowlisted or approved.",
+            description="Call a tool on a configured MCP server (see mcp_list_tools for schemas).",
             parameters={
                 "type": "object",
                 "properties": {

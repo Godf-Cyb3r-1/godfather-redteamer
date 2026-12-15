@@ -27,9 +27,7 @@ from .orchestrator import MasterPlanner
 from .findings import FindingStore, build_finding_tools
 from .chat import answer_question
 from .lessons import LessonStore
-from .integrations.browser import build_browser_tools
 from .integrations.knowledge import KnowledgeIngestor
-from .integrations.mcp_tools import build_mcp_integration_tools
 from .llm import MockProvider, OpenAICompatProvider
 from .nature import TARGET_NATURES, normalize_target_nature
 from .loop import AgentLoop
@@ -59,17 +57,11 @@ from .session import (
 )
 from .skills import SkillRegistry, build_skill_tools
 from .tools.base import ToolContext, ToolSpec
-from .tools.http import build_http_tool
-from .tools.active import build_active_tools
-from .tools.external import build_external_tools
 from .tools.orchestration import build_orchestration_tools
-from .tools.intake import build_intake_tools
 from .tools.mcp import build_mcp_tools
 from .tools.misc import build_misc_tools
-from .tools.network import build_network_tools
 from .tools.planning import build_planning_tools
 from .tools.proof import build_proof_tools
-from .tools.protocol import build_protocol_tools
 from .tools.reasoning import build_chain_tools
 from .tools.lessons import build_lesson_tools
 from .tools.report import build_report_tool
@@ -78,9 +70,7 @@ from .workflow import WorkflowState
 from .tools.registry import ToolRegistry
 from .tools.shell import build_shell_tool
 from .tools.sandbox import build_sandbox_tools
-from .tools.state import build_state_tools
 from .tools.subagent import build_parallel_subagent_tool, build_subagent_tool
-from .tools.toolchain import build_toolchain_tools
 from .util import json_dumps, read_json, write_json
 from .world.graph import GraphStore
 from .world.projector import GraphProjector
@@ -206,18 +196,9 @@ def _registry(config: Config, eng_dir: Path, with_mcp: bool = True) -> tuple[Too
         manager = MCPManager(config.mcp_servers, log_dir=config.home / "logs")
     specs.extend(build_misc_tools())
     specs.append(build_shell_tool())
-    specs.append(build_http_tool())
-    specs.extend(build_network_tools())
-    specs.extend(build_external_tools())
-    specs.extend(build_active_tools())
-    specs.extend(build_intake_tools())
-    specs.extend(build_toolchain_tools())
     specs.extend(build_sandbox_tools())
-    specs.extend(build_browser_tools(manager))
     specs.extend(build_proof_tools())
     specs.extend(build_chain_tools())
-    specs.extend(build_state_tools())
-    specs.extend(build_protocol_tools())
     specs.append(build_report_tool())
     specs.append(build_workflow_tool())
     specs.extend(build_lesson_tools())
@@ -236,13 +217,8 @@ def _registry(config: Config, eng_dir: Path, with_mcp: bool = True) -> tuple[Too
     specs.extend(build_skill_tools(skills))
     coverage = ObligationStore(eng_dir)
     specs.extend(build_coverage_tools(coverage))
-    # api_discover is replaced by MITM Studio api_patterns/openapi and browser
-    # network capture. Keep the implementation for direct/legacy tests, but do
-    # not offer the guessing tool to the model.
-    specs = [spec for spec in specs if spec.name != "api_discover"]
     if manager is not None:
         specs.extend(build_mcp_tools(manager))
-        specs.extend(build_mcp_integration_tools(manager, config))
     return ToolRegistry(specs), manager, skills, coverage
 
 

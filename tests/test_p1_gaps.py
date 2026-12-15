@@ -1,34 +1,26 @@
 import json
 import tempfile
-import threading
 import unittest
-import zipfile
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs
 
 from redloop.config import Config
-from redloop.cookies import CookieJar
 from redloop.coverage.obligations import generate_obligations
 from redloop.findings import FindingStore, build_finding_tools
 from redloop.intake.openapi import ingest_openapi
 from redloop.integrations.knowledge import KnowledgeIngestor
 from redloop.llm import MockProvider
 from redloop.loop import AgentLoop
-from redloop.plan.capabilities import PlannedAction
+from redloop.plan.capabilities import PlannedAction, build_action
 from redloop.plan.controller import AutonomousController
 from redloop.plan.voi import AttemptLedger
 from redloop.policy import AutoApprover, Policy
 from redloop.reason.fsm import infer_fsm, plan_out_of_order
 from redloop.scope import Scope
 from redloop.session import Session
-from redloop.tools.base import ToolContext, ToolResult
-from redloop.tools.http import build_http_tool
+from redloop.tools.base import ToolContext, ToolResult, ToolSpec
 from redloop.tools.misc import build_misc_tools
-from redloop.tools.protocol import build_protocol_tools
 from redloop.tools.reasoning import build_chain_tools
 from redloop.tools.registry import ToolRegistry
-from redloop.tools.state import build_state_tools
 from redloop.world import schema
 from redloop.world.graph import GraphStore
 
@@ -47,110 +39,12 @@ SPEC = {
 }
 
 
-class Handler(BaseHTTPRequestHandler):
-    fixation = False
-
-    def _send(self, status, body=b"", headers=None):
-        self.send_response(status)
-        for key, value in (headers or {}).items():
-            self.send_header(key, value)
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
-
-    def do_GET(self):
-        path = self.path.split("?", 1)[0]
-        if path == "/form":
-            self._send(200, b'<form><input name="csrf_token" value="tok123"></form>')
-            return
-        if path == "/me":
-            cookie = self.headers.get("Cookie", "")
-            if Handler.fixation:
-                ok = "sid=" in cookie
-            else:
-                ok = "sid=newsession" in cookie
-            self._send(200 if ok else 401, b"me")
-            return
-        if path == "/login":
-            self._send(200, b"login", {"Set-Cookie": "sid=pre; Path=/"})
-            return
-        if path == "/authorize":
-            query = parse_qs(self.path.split("?", 1)[1] if "?" in self.path else "")
-            target = (query.get("redirect_uri") or [""])[0]
-            self._send(302, b"", {"Location": "https://evil.example/cb" if "evil.example" in target else "/login"})
-            return
-        if path == "/saml/metadata":
-            port = self.server.server_address[1]
-            self._send(
-                200,
-                f'<EntityDescriptor><AssertionConsumerService Location="http://127.0.0.1:{port}/saml/acs"/></EntityDescriptor>'.encode(),
-                {"Content-Type": "application/xml"},
-            )
-            return
-        if path == "/app.js.map":
-            body = json.dumps(
-                {
-                    "sources": ["src/api.js"],
-                    "sourcesContent": ["fetch('/api/v1/users'); const key='AKIA1234567890ABCDEF';"],
-                }
-            ).encode()
-            self._send(200, body, {"Content-Type": "application/json"})
-            return
-        if path == "/bucket":
-            self._send(200, b"<ListBucketResult><Contents><Key>x</Key></Contents></ListBucketResult>")
-            return
-        self._send(200, b"ok")
-
-    def do_POST(self):
-        length = int(self.headers.get("Content-Length") or 0)
-        body = self.rfile.read(length).decode("utf-8", "replace")
-        path = self.path.split("?", 1)[0]
-        if path == "/submit":
-            self._send(200 if "csrf_token=tok123" in body else 403, b"ok")
-            return
-        if path == "/login":
-            if Handler.fixation:
-                self._send(302, b"", {"Location": "/me"})
-            else:
-                self._send(302, b"", {"Set-Cookie": "sid=newsession; Path=/", "Location": "/me"})
-            return
-        if path == "/mfa":
-            data = json.loads(body or "{}")
-            self._send(200 if data.get("code") == "000000" else 401, b"ok")
-            return
-        if path == "/saml/acs":
-            self._send(302, b"", {"Location": "/home"})
-            return
-        if path.startswith("/orders"):
-            self._send(200, b"ok")
-            return
-        self._send(404, b"no")
-
-    def log_message(self, fmt, *args):
-        pass
-
-
 class GapTestCase(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        cls.port = cls.server.server_address[1]
-        cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
-        cls.thread.start()
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.server.shutdown()
-        cls.server.server_close()
-
     def context(self, home: Path, *, redteam: bool = True, identities: dict | None = None, graph=None, allow_active: bool = True):
         scope = Scope(
             {
                 "engagement": "gaps",
-                "targets": [
-                    {"kind": "ip", "value": "127.0.0.1", "ports": [self.port]},
-                    {"kind": "domain", "value": "localhost"},
-                ],
+                "targets": [{"kind": "domain", "value": "app.example.com"}],
                 "allowed_actions": ["recon", "http_get", "exploit"],
                 "allow_private_networks": True,
                 "rate_limit": {"per_host_rps": 100, "max_requests": 1000},
@@ -177,12 +71,30 @@ class GapTestCase(unittest.TestCase):
         )
         registry = ToolRegistry(
             [
-                build_http_tool(),
                 *build_misc_tools(),
                 *build_finding_tools(FindingStore(session.engagement_dir)),
-                *build_state_tools(),
-                *build_protocol_tools(),
                 *build_chain_tools(),
+                ToolSpec(
+                    "probe",
+                    "test probe",
+                    {
+                        "type": "object",
+                        "properties": {
+                            "url": {"type": "string"},
+                            "status": {"type": "integer"},
+                        },
+                    },
+                    lambda ctx, args: ToolResult(
+                        json.dumps(
+                            {
+                                "status": int(args.get("status") or 200),
+                                "url": str(args.get("url") or ""),
+                                "evidence_id": "ev_probe",
+                            }
+                        )
+                    ),
+                    action="local",
+                ),
             ]
         )
         ctx = ToolContext(
@@ -195,13 +107,9 @@ class GapTestCase(unittest.TestCase):
             role="exploit",
             depth=0,
             engagement_dir=session.engagement_dir,
-            cookies=CookieJar(),
             graph=graph,
         )
         return ctx, registry, scope
-
-    def base_url(self, path: str = "") -> str:
-        return f"http://127.0.0.1:{self.port}{path}"
 
 
 class FSMTests(GapTestCase):
@@ -216,114 +124,6 @@ class FSMTests(GapTestCase):
             sequence = plan_out_of_order(fsm, "Order", limit=4)
             self.assertEqual(sequence[0]["action"], "approve")
             self.assertTrue(fsm["objects"]["Order"]["out_of_order"])
-
-    def test_fsm_probe_marks_out_of_order_acceptance(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            home = Path(tmp)
-            graph = GraphStore(home / "graph.db")
-            scope = Scope(
-                {
-                    "engagement": "fsm-probe",
-                    "targets": [{"kind": "ip", "value": "127.0.0.1", "ports": [self.port]}],
-                    "allowed_actions": ["recon", "http_get", "exploit"],
-                    "rate_limit": {"per_host_rps": 100, "max_requests": 1000},
-                }
-            )
-            ingest_openapi(graph, scope, SPEC, base_url=self.base_url())
-            ctx, registry, _ = self.context(home, graph=graph)
-            result = registry.execute(
-                "fsm_probe",
-                {"url": self.base_url("/orders"), "object_name": "Order", "limit": 3},
-                ctx,
-            )
-            self.assertFalse(result.is_error, result.content)
-            payload = json.loads(result.content)
-            self.assertTrue(payload["differential"])
-            self.assertTrue(payload["out_of_order_accepted"])
-            self.assertTrue(payload["evidence_ids"] if "evidence_ids" in payload else payload["out_of_order_results"][0]["evidence_id"])
-
-
-class AuthFlowTests(GapTestCase):
-    def test_csrf_probe(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            ctx, registry, _ = self.context(Path(tmp))
-            result = registry.execute(
-                "csrf_probe",
-                {"url": self.base_url("/form"), "submit_url": self.base_url("/submit")},
-                ctx,
-            )
-            self.assertFalse(result.is_error, result.content)
-            payload = json.loads(result.content)
-            self.assertTrue(payload["token_found"])
-            self.assertTrue(payload["csrf_likely_enforced"])
-
-    def test_session_fixation_rotation(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            Handler.fixation = False
-            ctx, registry, _ = self.context(
-                Path(tmp),
-                identities={"alice": {"login": {"url": self.base_url("/login"), "method": "POST", "body": {}}}},
-            )
-            result = registry.execute(
-                "session_fixation_probe",
-                {"url": self.base_url("/me"), "identity": "alice", "check_url": self.base_url("/me")},
-                ctx,
-            )
-            self.assertFalse(result.is_error, result.content)
-            payload = json.loads(result.content)
-            self.assertEqual(payload["cookie_name"], "sid")
-            self.assertFalse(payload["fixation_suspected"])
-            Handler.fixation = False
-
-    def test_session_fixation_detected(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            Handler.fixation = True
-            ctx, registry, _ = self.context(
-                Path(tmp),
-                identities={"alice": {"login": {"url": self.base_url("/login"), "method": "POST", "body": {}}}},
-            )
-            result = registry.execute(
-                "session_fixation_probe",
-                {"url": self.base_url("/me"), "identity": "alice", "check_url": self.base_url("/me")},
-                ctx,
-            )
-            self.assertFalse(result.is_error, result.content)
-            payload = json.loads(result.content)
-            self.assertTrue(payload["fixation_suspected"])
-            Handler.fixation = False
-
-    def test_write_auth_probe_allowed_without_active_flag(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            ctx, registry, _ = self.context(Path(tmp), allow_active=False)
-            result = registry.execute("mfa_probe", {"url": self.base_url("/mfa")}, ctx)
-            self.assertFalse(result.is_error, result.content)
-
-    def test_oauth_redirect_and_mfa_and_sso(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            ctx, registry, _ = self.context(Path(tmp))
-            oauth = registry.execute(
-                "oauth_redirect_probe", {"url": self.base_url("/authorize")}, ctx
-            )
-            self.assertFalse(oauth.is_error, oauth.content)
-            self.assertTrue(json.loads(oauth.content)["redirect_acceptance"])
-            mfa = registry.execute(
-                "mfa_probe",
-                {"url": self.base_url("/mfa"), "valid_code": "000000"},
-                ctx,
-            )
-            self.assertFalse(mfa.is_error, mfa.content)
-            mfa_payload = json.loads(mfa.content)
-            self.assertTrue(mfa_payload["weak_codes_accepted"])
-            self.assertTrue(mfa_payload["replay"]["replay_accepted"])
-            sso = registry.execute(
-                "sso_probe",
-                {"url": self.base_url("/saml/metadata"), "metadata_url": self.base_url("/saml/metadata")},
-                ctx,
-            )
-            self.assertFalse(sso.is_error, sso.content)
-            payload = json.loads(sso.content)
-            self.assertEqual(payload["acs_url"], self.base_url("/saml/acs"))
-            self.assertTrue(payload["unsigned_accepted"])
 
 
 class ChainTests(GapTestCase):
@@ -342,13 +142,34 @@ class ChainTests(GapTestCase):
                     "severity": "high",
                     "status": "confirmed",
                     "confidence": "high",
-                    "target": self.base_url("/" + fid),
+                    "target": f"https://app.example.com/{fid}",
                 },
             )
             graph.upsert_node(f"evidence:ev_{fid}", schema.EVIDENCE, f"ev_{fid}")
             graph.upsert_edge(node, f"evidence:ev_{fid}", schema.SUPPORTED_BY)
 
-    def test_execute_chain(self):
+    def test_execute_chain_with_explicit_actions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            graph = GraphStore(home / "graph.db")
+            self._graph(home, graph)
+            ctx, registry, _ = self.context(home, graph=graph)
+            actions = [
+                {"tool": "probe", "args": {"url": "https://app.example.com/", "status": 200}}
+                for _ in range(4)
+            ]
+            result = registry.execute(
+                "chain_execute",
+                {"chain_index": 0, "max_steps": 4, "step_actions": actions},
+                ctx,
+            )
+            self.assertFalse(result.is_error, result.content)
+            payload = json.loads(result.content)
+            self.assertTrue(payload["validated"])
+            self.assertTrue(payload["evidence_ids"])
+            self.assertEqual(payload["stopped"], "complete")
+
+    def test_chain_without_explicit_actions_is_skipped(self):
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)
             graph = GraphStore(home / "graph.db")
@@ -357,9 +178,9 @@ class ChainTests(GapTestCase):
             result = registry.execute("chain_execute", {"chain_index": 0, "max_steps": 4}, ctx)
             self.assertFalse(result.is_error, result.content)
             payload = json.loads(result.content)
-            self.assertTrue(payload["validated"])
-            self.assertTrue(payload["evidence_ids"])
-            self.assertEqual(payload["stopped"], "complete")
+            self.assertFalse(payload["validated"])
+            self.assertTrue(payload["steps"])
+            self.assertTrue(all(step["status"] == "skipped" for step in payload["steps"]))
 
     def test_dry_run(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -367,7 +188,12 @@ class ChainTests(GapTestCase):
             graph = GraphStore(home / "graph.db")
             self._graph(home, graph)
             ctx, registry, _ = self.context(home, graph=graph)
-            result = registry.execute("chain_execute", {"chain_index": 0, "dry_run": True}, ctx)
+            actions = [{"tool": "probe", "args": {"url": "https://app.example.com/", "status": 200}}]
+            result = registry.execute(
+                "chain_execute",
+                {"chain_index": 0, "dry_run": True, "step_actions": actions},
+                ctx,
+            )
             self.assertFalse(result.is_error, result.content)
             payload = json.loads(result.content)
             self.assertFalse(payload["validated"])
@@ -407,57 +233,6 @@ class KnowledgeTests(unittest.TestCase):
             self.assertEqual(len(graph.list_edges(edge_type=schema.INFORMS)), 2)
 
 
-class ProtocolTests(GapTestCase):
-    def test_source_map_and_bucket(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            ctx, registry, _ = self.context(Path(tmp))
-            source = registry.execute("js_sourcemap", {"url": self.base_url("/app.js")}, ctx)
-            self.assertFalse(source.is_error, source.content)
-            payload = json.loads(source.content)
-            self.assertTrue(payload["is_source_map"])
-            self.assertIn("/api/v1/users", payload["paths"])
-            self.assertTrue(payload["secrets"])
-            bucket = registry.execute(
-                "cloud_bucket_probe",
-                {"bucket": "bucket", "base_url": self.base_url()},
-                ctx,
-            )
-            self.assertFalse(bucket.is_error, bucket.content)
-            self.assertTrue(json.loads(bucket.content)["public_listing"])
-
-    def test_apk_and_passive_dns_and_http2(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            home = Path(tmp)
-            apk = home / "app.apk"
-            with zipfile.ZipFile(apk, "w") as archive:
-                archive.writestr(
-                    "AndroidManifest.xml",
-                    'package="com.example.app" android.permission.INTERNET'.encode("utf-16-le"),
-                )
-                archive.writestr(
-                    "classes.dex",
-                    'https://api.example.com/v1 fetch("/api/v1/users") AKIA1234567890ABCDEF'.encode(),
-                )
-                archive.writestr("lib/arm64-v8a/libapp.so", "x")
-            ctx, registry, _ = self.context(home)
-            apk_result = registry.execute("apk_analyze", {"path": str(apk)}, ctx)
-            self.assertFalse(apk_result.is_error, apk_result.content)
-            apk_payload = json.loads(apk_result.content)
-            self.assertEqual(apk_payload["package"], "com.example.app")
-            self.assertIn("/api/v1/users", apk_payload["paths"])
-            self.assertTrue(apk_payload["secrets"])
-            dns = registry.execute(
-                "passive_dns",
-                {"domain": "localhost", "use_ct": False, "resolve_public": False},
-                ctx,
-            )
-            self.assertFalse(dns.is_error, dns.content)
-            self.assertIn("127.0.0.1", json.loads(dns.content)["addresses"])
-            h2 = registry.execute("http2_probe", {"url": self.base_url("/")}, ctx)
-            self.assertFalse(h2.is_error, h2.content)
-            self.assertFalse(json.loads(h2.content)["h2"])
-
-
 class LoopKnowledgeTests(GapTestCase):
     class FakeKnowledge:
         def __init__(self):
@@ -483,7 +258,7 @@ class LoopKnowledgeTests(GapTestCase):
                                 "arguments": {
                                     "title": "Object authorization gap",
                                     "severity": "medium",
-                                    "target": self.base_url("/f1"),
+                                    "target": "https://app.example.com/f1",
                                     "description": "demo",
                                 },
                             }
@@ -511,33 +286,46 @@ class LoopKnowledgeTests(GapTestCase):
 
 
 class RoleAndCoverageTests(unittest.TestCase):
-    def test_roles_expose_new_tools(self):
+    def test_roles_expose_only_harness_mcp_and_sandbox_tools(self):
         from redloop.roles import ROLE_TOOL_SETS
 
-        # Recon is mapping-only. It must not be able to run test/exploit probes.
-        recon_tools = ROLE_TOOL_SETS["recon"]
-        for name in (
-            "js_sourcemap",
+        removed = (
+            "http_request", "proxy_control", "browser_open", "browser_action",
+            "scope_status", "session_info", "list_tools",
+            "host_triage", "dns_lookup", "port_check", "tls_info",
+            "subdomain_enum", "passive_dns", "crawl", "js_analyze",
+            "js_sourcemap", "openapi_ingest", "graphql_introspect",
+            "websocket_probe", "http2_probe", "cloud_bucket_probe",
             "apk_analyze",
-            "passive_dns",
-            "subdomain_enum",
-            "crawl",
-            "js_analyze",
-            "browser_open",
-            "browser_action",
-            "proxy_control",
-            "tls_info",
-            "http2_probe",
-            "cloud_bucket_probe",
-        ):
-            self.assertIn(name, recon_tools, f"recon missing {name}")
-        for name in ("fsm_probe", "csrf_probe", "chain_execute", "id_enumerate", "auth_matrix", "input_probe"):
-            self.assertNotIn(name, recon_tools, f"recon must not expose test tool {name}")
-
-        for role in ("analyst", "exploit", "validator"):
+            "auth_compare", "auth_matrix", "input_probe", "ssti_probe",
+            "orm_probe", "mass_assignment_probe", "id_enumerate",
+            "state_probe", "ssrf_probe", "xxe_probe", "upload_probe",
+            "deserialization_probe", "csrf_probe", "session_fixation_probe",
+            "oauth_redirect_probe", "mfa_probe", "sso_probe",
+            "fsm_infer", "fsm_probe", "tool_status", "tool_plan",
+            "tool_ensure", "tools_recommend", "tools_check", "skills_plan",
+            "knowledge_recall", "knowledge_chain", "knowledge_neighbors",
+        )
+        for role, tools in ROLE_TOOL_SETS.items():
+            if tools is None:
+                continue
+            for name in removed:
+                self.assertNotIn(name, tools, f"{role} still exposes removed tool {name}")
+        for role in ("recon", "analyst", "exploit", "validator"):
             tools = ROLE_TOOL_SETS[role]
-            for name in ("fsm_probe", "csrf_probe", "chain_execute", "js_sourcemap", "apk_analyze", "passive_dns"):
+            for name in (
+                "mcp_list_tools",
+                "mcp_call",
+                "sandbox_backends",
+                "sandboxed_shell",
+                "shell",
+                "capture_evidence",
+                "record_finding",
+                "skill",
+            ):
                 self.assertIn(name, tools, f"{role} missing {name}")
+        self.assertIn("write_report", ROLE_TOOL_SETS["reporter"])
+        self.assertIsNone(ROLE_TOOL_SETS["lead"])
 
     def test_service_and_host_obligations(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -560,7 +348,7 @@ class RoleAndCoverageTests(unittest.TestCase):
 
 
 class ControllerRecordingTests(unittest.TestCase):
-    def test_new_probe_results_update_coverage(self):
+    def test_result_recording_updates_coverage(self):
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)
             graph = GraphStore(home / "graph.db")
@@ -570,35 +358,25 @@ class ControllerRecordingTests(unittest.TestCase):
             config = Config.from_dict({"workspace": tmp}, home=home)
             ledger = AttemptLedger(home)
             controller = AutonomousController(graph, coverage, config, ledger)
-            cases = [
-                ("fsm_probe", "state.transition", {"differential": True}),
-                ("csrf_probe", "auth.csrf", {"candidate": True}),
-                ("session_fixation_probe", "auth.session", {"fixation_suspected": True}),
-                ("oauth_redirect_probe", "oauth.redirect", {"redirect_acceptance": True}),
-                ("mfa_probe", "auth.mfa", {"weak_codes_accepted": [{"code": "000000"}]}),
-                ("sso_probe", "auth.sso", {"unsigned_accepted": True}),
-                ("cloud_bucket_probe", "cloud.bucket", {"public_listing": [{"url": "x"}]}),
-            ]
-            for tool, prop, payload in cases:
-                obligation, _ = coverage.upsert("endpoint:test", prop, {"case": tool}, 5)
-                action = PlannedAction(
-                    capability=prop,
-                    tool=tool,
-                    args={},
-                    obligation_ids=[obligation["id"]],
-                    property=prop,
-                    subject="endpoint:test",
-                    rationale="test",
-                    cost=1,
-                    risk=0,
-                    host="test",
-                )
-                controller.record(action, ToolResult(json.dumps(payload)))
-                self.assertEqual(coverage.get(obligation["id"])["status"], "inconclusive", tool)
+            obligation, _ = coverage.upsert("endpoint:test", "data.exposure", {"case": "mcp"}, 5)
+            action = PlannedAction(
+                capability="data.exposure",
+                tool="mcp_call",
+                args={"server": "mitmproxy", "tool": "mitm_studio"},
+                obligation_ids=[obligation["id"]],
+                property="data.exposure",
+                subject="endpoint:test",
+                rationale="test",
+                cost=1,
+                risk=0,
+                host="test",
+            )
+            controller.record(action, ToolResult(json.dumps({"hits": [{"url": "x"}]})))
+            self.assertEqual(coverage.get(obligation["id"])["status"], "inconclusive")
 
 
 class PlannerCapabilityTests(unittest.TestCase):
-    def test_new_capabilities(self):
+    def test_no_builtin_probe_capabilities(self):
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)
             graph = GraphStore(home / "graph.db")
@@ -612,13 +390,6 @@ class PlannerCapabilityTests(unittest.TestCase):
                 },
                 home=home,
             )
-            obligations = generate_obligations(graph, config)
-            by_property = {}
-            for index, obligation in enumerate(obligations):
-                obligation["id"] = f"o{index}"
-                by_property.setdefault(obligation["property"], obligation)
-            from redloop.plan.capabilities import build_action
-
             graph.upsert_node("host:app.example.com", schema.HOST, "app.example.com")
             graph.upsert_node(
                 "service:app.example.com:443",
@@ -628,29 +399,9 @@ class PlannerCapabilityTests(unittest.TestCase):
             )
             graph.upsert_node("host:cdn.example.com", schema.HOST, "cdn.example.com")
             obligations = generate_obligations(graph, config)
-            by_property = {}
-            for index, obligation in enumerate(obligations):
-                obligation["id"] = f"o{index}"
-                by_property.setdefault(obligation["property"], obligation)
-            from redloop.plan.capabilities import build_action
-
-            expectations = {
-                "state.transition": "fsm_probe",
-                "auth.csrf": "csrf_probe",
-                "auth.session": "session_fixation_probe",
-                "auth.mfa": "mfa_probe",
-                "oauth.redirect": "oauth_redirect_probe",
-                "auth.sso": "sso_probe",
-                "recon.sourcemap": "js_sourcemap",
-                "transport.http2": "http2_probe",
-                "cloud.bucket": "cloud_bucket_probe",
-                "recon.passive_dns": "passive_dns",
-            }
-            for prop, tool in expectations.items():
-                self.assertIn(prop, by_property)
-                action = build_action(by_property[prop], graph, config)
-                self.assertIsNotNone(action, prop)
-                self.assertEqual(action.tool, tool)
+            self.assertTrue(obligations)
+            for obligation in obligations:
+                self.assertIsNone(build_action(obligation, graph, config), obligation.get("property"))
 
 
 if __name__ == "__main__":

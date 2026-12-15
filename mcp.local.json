@@ -1,9 +1,13 @@
 {
-  "_comment": "Bundled MCP servers shipped inside the RedLoop repo. Tokens {bundle}, {python}, {redloop_home}, {home} and {cwd} are resolved at config load; every server falls back to a built-in Python implementation when optional external runtimes are missing.",
+  "_comment": "MCP servers for RedLoop. Tokens {bundle}, {python}, {redloop_home}, {home} and {cwd} are resolved at config load. Browser/traffic/tool-enforcer servers mirror OpenCode local binaries; bundled servers ship inside the repo with built-in Python fallbacks when optional runtimes are missing.",
   "servers": {
     "aegis-scope": {
       "type": "local",
-      "command": ["{python}", "{bundle}/launcher.py", "aegis-scope"],
+      "command": [
+        "{python}",
+        "{bundle}/launcher.py",
+        "aegis-scope"
+      ],
       "enabled": true,
       "env": {
         "SCOPE_AUDIT_LOG": "{redloop_home}/logs/scope-audit.jsonl"
@@ -11,20 +15,30 @@
     },
     "payload-gen-helper": {
       "type": "local",
-      "command": ["{python}", "{bundle}/launcher.py", "payload-gen-helper"],
+      "command": [
+        "{python}",
+        "{bundle}/launcher.py",
+        "payload-gen-helper"
+      ],
       "enabled": true
     },
     "skills-picker": {
       "type": "local",
-      "command": ["{python}", "{bundle}/launcher.py", "skills-picker"],
+      "command": [
+        "{python}",
+        "{bundle}/launcher.py",
+        "skills-picker"
+      ],
       "enabled": true,
       "env": {
         "SKILLS_PICKER_INDEX": "{bundle}/servers/python/skills_picker/data/skills_index.json"
       }
     },
-    "tool-enforcer": {
+    "cybersecurity-tool-enforcer": {
       "type": "local",
-      "command": ["{python}", "{bundle}/launcher.py", "tool-enforcer"],
+      "command": [
+        "{home}/.local/bin/cyber-tool-enforcer-mcp"
+      ],
       "enabled": true
     },
     "graphicle": {
@@ -44,22 +58,30 @@
     },
     "aegis-report": {
       "type": "local",
-      "command": ["{python}", "{bundle}/launcher.py", "aegis-report"],
+      "command": [
+        "{python}",
+        "{bundle}/launcher.py",
+        "aegis-report"
+      ],
       "enabled": false
     },
-    "mitm-studio": {
+    "mitmproxy": {
       "type": "local",
-      "command": ["{python}", "{bundle}/launcher.py", "mitm-studio"],
+      "command": [
+        "{home}/.local/bin/mitmproxy-mcp"
+      ],
       "enabled": true,
-      "ensure": {
-        "url": "http://127.0.0.1:8082/api/status",
-        "command": ["{python}", "{bundle}/launcher.py", "mitm-ensure", "--port", "8082", "--listen", "8080", "--start"],
-        "timeout": 15
+      "env": {
+        "MITM_STUDIO_DIR": "{home}/.mitm-studio"
       }
     },
     "instabox-pool": {
       "type": "local",
-      "command": ["{python}", "{bundle}/launcher.py", "instabox-pool"],
+      "command": [
+        "{python}",
+        "{bundle}/launcher.py",
+        "instabox-pool"
+      ],
       "enabled": false
     },
     "surrealdb": {
@@ -79,50 +101,64 @@
     },
     "playwright": {
       "type": "local",
-      "command": ["{python}", "{bundle}/launcher.py", "playwright"],
-      "enabled": false
+      "command": [
+        "{home}/.local/bin/playwright-mcp",
+        "--browser",
+        "chrome",
+        "--executable-path",
+        "{home}/.local/share/chrome/current/chrome-linux64/chrome",
+        "--headless",
+        "--isolated"
+      ],
+      "enabled": true
     },
     "chrome-devtools": {
       "type": "local",
-      "command": ["{python}", "{bundle}/launcher.py", "chrome-devtools"],
-      "enabled": false
-    },
-    "playwright-headless": {
-      "type": "local",
-      "command": ["{python}", "{bundle}/launcher.py", "playwright", "--headless"],
+      "command": [
+        "{home}/.local/bin/chrome-devtools-mcp",
+        "--executablePath",
+        "{home}/.local/share/chrome/current/chrome-linux64/chrome",
+        "--headless",
+        "--isolated",
+        "--no-usage-statistics",
+        "--no-performance-crux"
+      ],
       "enabled": true
-    },
-    "playwright-headed": {
-      "type": "local",
-      "command": ["{python}", "{bundle}/launcher.py", "playwright", "--redloop-headed"],
-      "enabled": false
-    },
-    "chrome-devtools-headless": {
-      "type": "local",
-      "command": ["{python}", "{bundle}/launcher.py", "chrome-devtools", "--headless", "--isolated"],
-      "enabled": true
-    },
-    "chrome-devtools-headed": {
-      "type": "local",
-      "command": ["{python}", "{bundle}/launcher.py", "chrome-devtools", "--redloop-headed", "--isolated"],
-      "enabled": false
     }
   },
   "mcp_allowed": {
-    "aegis-scope": ["*"],
-    "payload-gen-helper": ["*"],
-    "skills-picker": ["*"],
-    "tool-enforcer": ["*"],
-    "graphicle": ["*"],
-    "aegis-report": ["*"],
-    "mitm-studio": ["*"],
-    "instabox-pool": ["*"],
-    "surrealdb": ["*"],
-    "playwright": ["*"],
-    "chrome-devtools": ["*"],
-    "playwright-headless": ["*"],
-    "playwright-headed": ["*"],
-    "chrome-devtools-headless": ["*"],
-    "chrome-devtools-headed": ["*"]
+    "aegis-scope": [
+      "*"
+    ],
+    "payload-gen-helper": [
+      "*"
+    ],
+    "skills-picker": [
+      "*"
+    ],
+    "cybersecurity-tool-enforcer": [
+      "*"
+    ],
+    "graphicle": [
+      "*"
+    ],
+    "aegis-report": [
+      "*"
+    ],
+    "mitmproxy": [
+      "*"
+    ],
+    "instabox-pool": [
+      "*"
+    ],
+    "surrealdb": [
+      "*"
+    ],
+    "playwright": [
+      "*"
+    ],
+    "chrome-devtools": [
+      "*"
+    ]
   }
 }

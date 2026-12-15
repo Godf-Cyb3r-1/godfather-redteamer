@@ -10,7 +10,7 @@ Goal: every confirmed finding can be reproduced by someone else without leaking 
 
 ## Capture
 
-1. Use `http_request` so the request/response transcript is saved automatically.
+1. Capture the traffic with the configured MCP browser/traffic servers (Playwright, Chrome DevTools, MITM Studio) and save a transcript with `capture_evidence`.
 2. Add a short label that states the claim, not the payload.
 3. Use `capture_evidence` for text, files, or notes that are not HTTP.
 4. Record the evidence id on the finding with `record_finding`.

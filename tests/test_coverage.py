@@ -94,39 +94,22 @@ class CoverageTests(unittest.TestCase):
             self.assertEqual(updated["evidence"], ["ev_1"])
             self.assertGreaterEqual(store.stats()["by_status"].get("covered", 0), 1)
 
-    def test_http_404_is_not_data_exposure_coverage(self):
+    def test_record_tool_result_does_not_auto_update_coverage(self):
         with tempfile.TemporaryDirectory() as tmp:
             store = ObligationStore(Path(tmp))
             context = {"host": "example.com", "path": "/missing", "method": "GET"}
-            for prop in ("data.exposure", "http.method", "cache.deception"):
-                store.upsert("endpoint:GET:example.com:/missing", prop, context, 6)
+            item, _ = store.upsert(
+                "endpoint:GET:example.com:/missing", "data.exposure", context, 6
+            )
             result = ToolResult(json.dumps({"status": 404, "url": "https://example.com/missing"}))
             record_tool_result(
                 store,
                 None,
-                "http_request",
-                {"url": "https://example.com/missing"},
+                "mcp_call",
+                {"server": "mitmproxy", "tool": "mitm_studio"},
                 result,
             )
-            statuses = {row["property"]: row["status"] for row in store.list(limit=10)}
-            self.assertEqual(statuses["data.exposure"], "na")
-            self.assertEqual(statuses["cache.deception"], "na")
-            self.assertEqual(statuses["http.method"], "na")
-
-    def test_http_method_405_counts_as_method_coverage(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            store = ObligationStore(Path(tmp))
-            context = {"host": "example.com", "path": "/write", "method": "POST"}
-            store.upsert("endpoint:POST:example.com:/write", "http.method", context, 6)
-            result = ToolResult(json.dumps({"status": 405, "url": "https://example.com/write"}))
-            record_tool_result(
-                store,
-                None,
-                "http_request",
-                {"url": "https://example.com/write"},
-                result,
-            )
-            self.assertEqual(store.list(limit=1)[0]["status"], "covered")
+            self.assertEqual(store.get(item["id"])["status"], "open")
 
     def test_summary(self):
         with tempfile.TemporaryDirectory() as tmp:

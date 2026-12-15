@@ -51,7 +51,7 @@ def build_sandbox_tools() -> list[ToolSpec]:
             return instabox_shell(ctx, args)
         if not detect():
             return ToolResult(
-                "no local sandbox backend available; use instabox_shell or install bubblewrap/firejail/docker",
+                "no local sandbox backend available; install docker (preferred), bubblewrap, or firejail, or configure instabox_shell",
                 is_error=True,
             )
         result = run_sandboxed(
@@ -73,7 +73,7 @@ def build_sandbox_tools() -> list[ToolSpec]:
         ),
         ToolSpec(
             name="sandboxed_shell",
-            description="Run a shell command inside InstaBox, bubblewrap, firejail, or Docker. Network access is retained; filesystem access is confined.",
+            description="Run a shell command inside the sandbox. Docker is preferred for external security CLI tools; workspace is mounted at /work. Network access is retained; host filesystem is confined.",
             parameters={
                 "type": "object",
                 "properties": {

@@ -50,16 +50,16 @@ TARGET_NATURE_GUIDES = {
 - Treat every request as touching a real system. Use conservative, high-signal, low-footprint validation.
 - Prioritize authentication, session handling, authorization boundaries, certificate/mTLS primary auth, business logic, exposed APIs, secrets/config leaks, and verified version-specific issues.
 - Avoid noisy brute force, broad destructive fuzzing, or high-volume floods. Confirm each finding with minimal reproducible evidence and stop probing an affected flow once proven.
-- If the application requires a client certificate as primary authentication, use the configured client_cert / client_key; http_request presents it automatically. Use auth_compare / auth_matrix where certificate identities differ.""",
+- If the application requires a client certificate as primary authentication, configure client_cert / client_key / client_key_password and pass the certificate to the selected MCP browser/traffic server or sandboxed CLI tool. Compare certificate-backed identities with controlled requests through those MCP tools.""",
     "intentionally_vuln": """TARGET NATURE: intentionally vulnerable application (lab / training)
 - This target exists to be tested and exploited. Pursue broad, aggressive OWASP/API coverage.
 - Exercise the full active surface: injection/SSTI, SQLi/XSS, auth/session/authorization/IDOR/BOLA/BOPLA, mass assignment, SSRF, XXE, upload, deserialization, state/race conditions, cache/deception, parser/encoding tricks, API versions, hidden endpoints, and known vulnerabilities.
-- Use the specialized probes (input_probe, ssti_probe, orm_probe, state_probe, ssrf_probe, xxe_probe, upload_probe, deserialization_probe, auth_matrix, id_enumerate, chain_execute) and chain primitives to maximum demonstrable impact.
+- Use tool-enforcer MCP to select and verify the right external tools; run them inside Docker via sandboxed_shell and use the configured Playwright, Chrome DevTools, and mitmproxy MCP servers to build and test the full exploit surface to maximum demonstrable impact.
 - Validate every finding with evidence and exact reproduction; do not stop at informational observations.""",
     "ctf": """TARGET NATURE: CTF / challenge
 - Optimize for the objective/flag: look first for challenge artifacts, source/config/backup leaks, encoding/parser tricks, auth bypasses, IDOR, injection, deserialization, and intended or unintended shortcuts.
 - Recover objective markers (FLAG{...}, CTF{...}, secret{...}) and record a confirmed impact finding immediately.
-- Move fast through chains; use id_enumerate, source maps, artifact analysis, and direct exploit paths. Keep evidence for every confirmed step.""",
+- Move fast through chains; use the configured MCP browser/traffic servers and tool-enforcer-selected sandboxed CLI tools, source maps, artifact analysis, and direct exploit paths. Keep evidence for every confirmed step.""",
 }
 
 

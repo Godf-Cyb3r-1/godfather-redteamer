@@ -10,12 +10,11 @@ Goal: know what exists, what is reachable, and what you have not tested.
 
 ## Build the inventory
 
-1. Resolve every in-scope domain with `dns_lookup`; record addresses and canonical names.
-2. Use `tls_info` on exposed TLS ports; record SANs, issuer, and expiry.
-3. Use `port_check` on a bounded port set; record open ports, not just HTTP.
-4. Fetch roots and obvious discovery paths with `http_request`; save evidence.
-5. Record every discovered host, endpoint, parameter, and technology as an observation.
-6. Do not test a host that is not in `scope_status`.
+1. Use tool-enforcer MCP (`cybersecurity-tool-enforcer`) via `mcp_call` to choose a DNS/subdomain discovery tool; install/verify it, then run it inside Docker with `sandboxed_shell(backend="docker")`. Record addresses and canonical names.
+2. Use tool-enforcer to choose a TLS/port scanner, verify it, and run it inside Docker; record SANs, issuer, expiry, and open ports.
+3. Use Playwright or Chrome DevTools MCP (real Chrome) to navigate roots and obvious discovery paths; use MITM Studio (`mitmproxy` MCP) for captured traffic and APIs. Save evidence with `capture_evidence`.
+4. Record every discovered host, endpoint, parameter, and technology as an observation.
+5. Do not test anything outside the engagement scope in the system prompt.
 
 ## Expand the edge, not the middle
 

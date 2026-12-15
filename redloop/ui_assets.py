@@ -324,7 +324,7 @@ const GROUPS = [
     {key:'expires', label:'Expires (ISO8601)', type:'text'},
     {key:'include_subdomains', label:'Include subdomains', type:'check'},
     {key:'allow_private_networks', label:'Allow private/loopback targets', type:'check'},
-    {key:'identities', label:'Identities JSON', type:'textarea', hint:'Optional login recipes bootstrapped by auth_compare/auth_matrix/id_enumerate'}
+    {key:'identities', label:'Identities JSON', type:'textarea', hint:'Optional identity headers/login recipes'}
   ]},
   {id:'tls', label:'TLS / Cert Auth', fields:[
     {key:'client_cert', label:'Client certificate (PEM path)', type:'text', hint:'For applications using certificate-based (mTLS) primary authentication'},

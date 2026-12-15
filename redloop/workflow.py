@@ -41,12 +41,9 @@ class WorkflowState:
         return state
 
 
-SKILL_TOOLS = {"skills_plan", "skill", "list_skills"}
+SKILL_TOOLS = {"skill", "list_skills"}
 PLAN_TOOLS = {"workflow_plan"}
 READ_ONLY_TOOLS = {
-    "scope_status",
-    "session_info",
-    "list_tools",
     "list_skills",
     "list_obligations",
     "next_obligations",
@@ -62,13 +59,6 @@ READ_ONLY_TOOLS = {
     "finding_stats",
     "list_evidence",
     "read_evidence",
-    "knowledge_recall",
-    "knowledge_chain",
-    "knowledge_neighbors",
-    "tool_status",
-    "tool_plan",
-    "tools_recommend",
-    "tools_check",
     "mcp_list_tools",
     "record_lesson",
     "list_lessons",

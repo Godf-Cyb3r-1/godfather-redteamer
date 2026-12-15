@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 from redloop.config import Config
 from redloop.coverage.obligations import ObligationStore
-from redloop.plan.capabilities import build_action
+from redloop.plan.capabilities import PlannedAction, build_action
 from redloop.plan.controller import AutonomousController
 from redloop.plan.planner import Planner
 from redloop.plan.voi import AttemptLedger, rank
@@ -55,48 +55,6 @@ def obligation(prop="authz.object", oid="o1"):
 
 
 class PlannerTests(unittest.TestCase):
-    def test_capability_auth_compare(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            home = Path(tmp)
-            graph = make_graph(home / "graph.db")
-            config = make_config(home)
-            action = build_action(obligation(), graph, config)
-            self.assertIsNotNone(action)
-            self.assertEqual(action.tool, "auth_compare")
-            self.assertEqual(action.args["identity_a"], "admin")
-            self.assertEqual(action.args["identity_b"], "user")
-
-    def test_merge_same_request(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            home = Path(tmp)
-            graph = make_graph(home / "graph.db")
-            config = make_config(home)
-            plan = Planner().plan([obligation("authz.object", "o1"), obligation("authz.field", "o2")], graph, config, None)
-            self.assertEqual(len(plan.actions), 1)
-            self.assertEqual(len(plan.actions[0].obligation_ids), 2)
-
-    def test_consolidate_three_role_pairs(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            home = Path(tmp)
-            graph = make_graph(home / "graph.db")
-            config = make_config(home)
-            obligations = []
-            for idx, (left, right) in enumerate([("admin", "billing"), ("admin", "support"), ("billing", "support")]):
-                obligations.append(
-                    {
-                        "id": f"o{idx}",
-                        "property": "authz.object",
-                        "subject": "endpoint:GET:example.com:/admin",
-                        "context": {"principal": left, "peer": right},
-                        "priority": 9,
-                        "status": "open",
-                    }
-                )
-            plan = Planner().plan(obligations, graph, config, None)
-            self.assertEqual(len(plan.actions), 1)
-            self.assertEqual(plan.actions[0].tool, "auth_matrix")
-            self.assertEqual(len(plan.actions[0].obligation_ids), 3)
-
     def test_rank_prefers_cross_tenant(self):
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)
@@ -121,17 +79,38 @@ class PlannerTests(unittest.TestCase):
             coverage = ObligationStore(home)
             item, _ = coverage.upsert(
                 "endpoint:GET:example.com:/admin",
-                "authz.object",
-                {"principal": "admin", "peer": "user", "tenant": "tenant_a", "peer_tenant": "tenant_b"},
-                9,
+                "data.exposure",
+                {"case": "mcp"},
+                5,
             )
-            action = build_action(item, graph, config)
+            self.assertIsNone(build_action(item, graph, config))
+            action = PlannedAction(
+                capability="data.exposure",
+                tool="mcp_call",
+                args={"server": "mitmproxy", "tool": "mitm_studio"},
+                obligation_ids=[item["id"]],
+                property="data.exposure",
+                subject=item["subject"],
+                rationale="test",
+                cost=1.0,
+                risk=0.0,
+                host="example.com",
+            )
             ledger = AttemptLedger(home)
             controller = AutonomousController(graph, coverage, config, ledger)
-            result = ToolResult(json.dumps({"status_diff": True, "status_a": 200, "status_b": 403}))
+            result = ToolResult(json.dumps({"hits": [{"url": "x"}]}))
             controller.record(action, result)
             self.assertEqual(coverage.get(item["id"])["status"], "inconclusive")
             self.assertEqual(ledger.stats()["total"], 1)
+
+    def test_planner_defers_when_no_builtin_capabilities(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            graph = make_graph(home / "graph.db")
+            config = make_config(home)
+            plan = Planner().plan([obligation()], graph, config, None)
+            self.assertEqual(plan.actions, [])
+            self.assertEqual(len(plan.deferred), 1)
 
 
 class SchedulerTests(unittest.TestCase):

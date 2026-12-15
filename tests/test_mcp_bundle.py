@@ -95,8 +95,14 @@ class BundleAssetTests(_TempDirMixin, unittest.TestCase):
             home = Path(tmp)
             loaded = load_mcp_config(REPO_ROOT / "mcp.local.json", home=home)
             enabled = loaded["mcp_servers"]
-            for name in ("aegis-scope", "payload-gen-helper", "skills-picker", "tool-enforcer", "graphicle", "mitm-studio", "playwright-headless", "chrome-devtools-headless"):
+            bundled = ("aegis-scope", "payload-gen-helper", "skills-picker", "graphicle")
+            opencode = ("cybersecurity-tool-enforcer", "mitmproxy", "playwright", "chrome-devtools")
+            for name in bundled + opencode:
                 self.assertIn(name, enabled)
+            self.assertNotIn("tool-enforcer", enabled)
+            self.assertNotIn("mitm-studio", enabled)
+            self.assertNotIn("playwright-headless", enabled)
+            self.assertNotIn("chrome-devtools-headless", enabled)
             for name, server in enabled.items():
                 command = server.get("command") or []
                 self.assertTrue(command, name)
@@ -104,15 +110,20 @@ class BundleAssetTests(_TempDirMixin, unittest.TestCase):
                     self.assertNotIn("{bundle}", str(part))
                     self.assertNotIn("{python}", str(part))
                     self.assertNotIn("{redloop_home}", str(part))
+                    self.assertNotIn("{home}", str(part))
                 self.assertTrue(Path(str(command[0])).exists(), command)
-                self.assertIn(LAUNCHER.resolve(), [Path(str(part)).resolve() for part in command], name)
-                self.assertTrue(Path(str(command[1])).is_file(), command)
+                command_paths = [Path(str(part)).resolve() for part in command]
+                if name in bundled:
+                    self.assertIn(LAUNCHER.resolve(), command_paths, name)
+                    self.assertTrue(Path(str(command[1])).is_file(), command)
+                else:
+                    self.assertNotIn(LAUNCHER.resolve(), command_paths, name)
             skills = enabled["skills-picker"]["env"]["SKILLS_PICKER_INDEX"]
             self.assertTrue(Path(skills).is_file())
             self.assertNotIn("{bundle}", skills)
-            mitm_ensure = enabled["mitm-studio"]["ensure"]
-            self.assertIn(LAUNCHER.resolve(), [Path(str(part)).resolve() for part in mitm_ensure["command"]])
-            self.assertNotIn("{bundle}", json.dumps(mitm_ensure))
+            for name in ("playwright", "chrome-devtools"):
+                joined = " ".join(enabled[name]["command"])
+                self.assertIn("chrome", joined.lower(), name)
 
             expanded = expand_server_config(
                 {
@@ -192,11 +203,14 @@ class BundledServerTests(_TempDirMixin, unittest.TestCase):
             self.assertFalse(stats.get("isError"))
             self.assertGreater(json.loads(_text(stats))["skills"], 50)
 
-            enforcer = self._start(MCPClient("tool-enforcer", cfg.mcp_servers["tool-enforcer"], log_dir=logs))
-            self.assertEqual(len(enforcer.list_tools()), 10)
-            info = enforcer.call_tool("system_info", {}, timeout=30)
+            enforcer = self._start(MCPClient("cybersecurity-tool-enforcer", cfg.mcp_servers["cybersecurity-tool-enforcer"], log_dir=logs))
+            tool_names = [tool["name"] for tool in enforcer.list_tools()]
+            self.assertEqual(len(tool_names), 12)
+            for name in ("recommend_tool", "check_installed", "install_plan", "install_tool", "verify_install"):
+                self.assertIn(name, tool_names)
+            info = enforcer.call_tool("environment_info", {}, timeout=30)
             self.assertFalse(info.get("isError"))
-            self.assertIn("os", json.loads(_text(info)))
+            self.assertIn("os", json.loads(_text(info))["environment"])
 
             instabox = self._start(MCPClient("instabox-pool", cfg.mcp_servers["instabox-pool"], log_dir=logs))
             self.assertEqual(len(instabox.list_tools()), 25)

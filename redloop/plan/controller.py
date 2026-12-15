@@ -52,111 +52,23 @@ class AutonomousController:
         if is_error:
             status = "blocked" if ("DENIED" in content or "SCOPE" in content) else "inconclusive"
             note += f" | error: {content[:300]}"
-        elif action.tool == "auth_compare":
+        else:
             try:
                 payload = json.loads(content)
-            except json.JSONDecodeError:
-                payload = {}
-            if payload.get("status_diff") or payload.get("keys_only_a") or payload.get("keys_only_b") or payload.get("length_delta"):
-                status = "inconclusive"
-                note += " | differential observed; validate before reporting"
-            else:
-                status = "covered"
-                note += " | no differential for this identity pair"
-        elif action.tool == "auth_matrix":
-            try:
-                payload = json.loads(content)
-            except json.JSONDecodeError:
-                payload = {}
-            if payload.get("diff_count"):
-                status = "inconclusive"
-                note += f" | {payload.get('diff_count')} differential pair(s); validate before reporting"
-            else:
-                status = "covered"
-                note += " | no differential across identity pairs"
-        elif action.tool in {"input_probe", "mass_assignment_probe"}:
-            try:
-                payload = json.loads(content)
-            except json.JSONDecodeError:
-                payload = {}
-            if payload.get("differential"):
-                status = "inconclusive"
-                note += " | differential observed; validate before reporting"
-            else:
-                status = "covered"
-                note += " | no differential observed"
-        elif action.tool == "id_enumerate":
-            try:
-                payload = json.loads(content)
-            except json.JSONDecodeError:
-                payload = {}
-            if payload.get("differential") or payload.get("hits"):
-                status = "inconclusive"
-                note += " | ID enumeration produced hits/differentials; validate before reporting"
-            else:
-                status = "covered"
-                note += " | no ID enumeration differential"
-        elif action.tool == "state_probe":
-            try:
-                payload = json.loads(content)
-            except json.JSONDecodeError:
-                payload = {}
-            if payload.get("differential"):
-                status = "inconclusive"
-                note += " | distinct replay/concurrent outcomes; validate before reporting"
-            else:
-                status = "covered"
-                note += " | no replay/concurrency differential"
-        elif action.tool in {"ssrf_probe", "xxe_probe", "upload_probe", "deserialization_probe"}:
-            try:
-                payload = json.loads(content)
-            except json.JSONDecodeError:
-                payload = {}
-            if payload.get("differential"):
-                status = "inconclusive"
-                note += " | marker/differential observed; validate before reporting"
-            else:
-                status = "covered"
-                note += " | no marker differential"
-        elif action.tool in {
-            "fsm_probe", "csrf_probe", "session_fixation_probe", "oauth_redirect_probe",
-            "mfa_probe", "sso_probe", "cloud_bucket_probe",
-        }:
-            try:
-                payload = json.loads(content)
-            except json.JSONDecodeError:
+            except (json.JSONDecodeError, TypeError):
                 payload = {}
             suspicious = bool(
-                payload.get("differential")
-                or payload.get("candidate")
-                or payload.get("fixation_suspected")
-                or payload.get("redirect_acceptance")
-                or payload.get("weak_codes_accepted")
-                or payload.get("unsigned_accepted")
-                or payload.get("public_listing")
+                isinstance(payload, dict)
+                and (
+                    payload.get("differential")
+                    or payload.get("hits")
+                    or payload.get("status_diff")
+                    or payload.get("public_listing")
+                    or (isinstance(payload.get("status"), int) and payload["status"] >= 500)
+                )
             )
-            if suspicious:
-                status = "inconclusive"
-                note += " | workflow/auth/bucket signal observed; validate before reporting"
-            else:
-                status = "covered"
-                note += " | no signal observed"
-        elif action.tool == "proxy_control":
-            try:
-                payload = json.loads(content)
-            except json.JSONDecodeError:
-                payload = {}
-            status_code = payload.get("status")
-            if isinstance(status_code, int) and status_code >= 500:
-                status = "inconclusive"
-                note += " | MITM Studio request returned 5xx; validate"
-            else:
-                status = "covered"
-                note += " | MITM Studio request captured"
-        elif action.tool in {"http2_probe", "js_sourcemap", "passive_dns", "apk_analyze", "tls_info", "subdomain_enum", "crawl", "js_analyze", "port_check"}:
-            status = "covered"
-        else:
-            status = "inconclusive"
+            status = "inconclusive" if suspicious else "covered"
+            note += " | signal observed; validate before reporting" if suspicious else " | no signal observed"
 
         for obligation_id in action.obligation_ids:
             self.coverage.update(obligation_id, status=status, evidence=evidence, note=note)

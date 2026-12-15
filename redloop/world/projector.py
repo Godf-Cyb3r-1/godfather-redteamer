@@ -120,32 +120,7 @@ class GraphProjector:
         data = _json(content)
         prov = self._prov(seq)
         sess = entities.session_id(session.id) if session is not None else None
-        if name == "http_request":
-            self._http(sess, args, data, prov, ref or seq)
-        elif name == "proxy_control":
-            action = str(args.get("action") or "").lower()
-            inner = args.get("payload") if isinstance(args.get("payload"), dict) else {}
-            if action in {"send", "replay", "replay_flow"} and data.get("status") is not None:
-                self._http(sess, inner, data, prov, ref or seq)
-            else:
-                self._mcp(
-                    sess,
-                    {"server": "mitm-studio", "tool": "mitm_studio", "action": action},
-                    content,
-                    prov,
-                    ref or seq,
-                )
-        elif name in {"browser_open", "browser_action"}:
-            payload = args.get("arguments") if isinstance(args.get("arguments"), dict) else {}
-            url = str(args.get("url") or payload.get("url") or "")
-            self._browser(sess, url, content, prov, ref or seq)
-        elif name == "dns_lookup":
-            self._dns(data, prov)
-        elif name == "port_check":
-            self._ports(data, prov)
-        elif name == "tls_info":
-            self._tls(data, prov)
-        elif name in {"capture_evidence", "read_evidence"}:
+        if name in {"capture_evidence", "read_evidence"}:
             self._evidence(data, prov)
         elif name in {"record_finding", "update_finding"}:
             self._finding(sess, data, prov)

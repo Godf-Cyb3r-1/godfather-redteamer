@@ -97,7 +97,7 @@ class LoopTests(unittest.TestCase):
             self.assertEqual(messages[0]["role"], "user")
             self.assertTrue(any(m["role"] == "tool" for m in messages))
 
-    def test_campaign_gate_blocks_test_tool_during_recon(self):
+    def test_campaign_labels_do_not_gate_tools(self):
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)
             config = make_config(home)
@@ -144,7 +144,7 @@ class LoopTests(unittest.TestCase):
                 build_misc_tools()
                 + [
                     ToolSpec(
-                        "id_enumerate",
+                        "custom_tool",
                         "fake test tool",
                         {"type": "object", "properties": {}},
                         blocked_tool,
@@ -157,7 +157,7 @@ class LoopTests(unittest.TestCase):
                     {
                         "content": "trying to test too early",
                         "tool_calls": [
-                            {"name": "id_enumerate", "arguments": {"url": "https://example.com/profile/1"}}
+                            {"name": "custom_tool", "arguments": {"url": "https://example.com/profile/1"}}
                         ],
                     },
                     {"content": "trying to finish early", "tool_calls": [{"name": "finish", "arguments": {"summary": "ok"}}]},
@@ -274,8 +274,8 @@ class LoopTests(unittest.TestCase):
                     "tool_calls": [
                         {
                             "id": "call_orphan",
-                            "name": "http_request",
-                            "arguments": {"url": "https://example.com/"},
+                            "name": "mcp_call",
+                            "arguments": {"server": "mitmproxy", "tool": "mitm_studio"},
                         }
                     ],
                 },

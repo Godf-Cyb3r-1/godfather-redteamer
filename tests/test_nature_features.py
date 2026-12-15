@@ -1,10 +1,7 @@
-import json
+import re
 import tempfile
-import threading
 import unittest
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlsplit
 
 from redloop.config import Config
 from redloop.nature import (
@@ -16,36 +13,6 @@ from redloop.nature import (
 from redloop.prompts import build_system_prompt
 from redloop.scope import Scope, ScopeError
 from redloop.session import Session
-from redloop.tools.active import build_active_tools
-from redloop.tools.base import ToolContext
-from redloop.tools.http import build_http_tool
-from redloop.tools.registry import ToolRegistry
-
-
-class ProbeHandler(BaseHTTPRequestHandler):
-    def do_GET(self):
-        parsed = urlsplit(self.path)
-        query = parse_qs(parsed.query)
-        value = (query.get("q") or [""])[0]
-        if parsed.path == "/ssti":
-            body = "result=49" if value == "{{7*7}}" else "baseline"
-            status = 200
-        elif parsed.path == "/orm":
-            if value in {"secret", "password_hash"}:
-                status, body = 500, "unknown column: " + value
-            else:
-                status, body = 200, json.dumps({"ok": True})
-        else:
-            status, body = 404, "not found"
-        raw = body.encode("utf-8")
-        self.send_response(status)
-        self.send_header("Content-Type", "text/plain")
-        self.send_header("Content-Length", str(len(raw)))
-        self.end_headers()
-        self.wfile.write(raw)
-
-    def log_message(self, fmt, *args):
-        pass
 
 
 class NatureTests(unittest.TestCase):
@@ -74,19 +41,40 @@ class NatureTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)
             cfg = Config.from_dict({"workspace": tmp}, home=home)
+            removed = (
+                "http_request", "proxy_control", "browser_open", "browser_action",
+                "scope_status", "session_info", "list_tools", "host_triage",
+                "dns_lookup", "port_check", "tls_info", "subdomain_enum",
+                "passive_dns", "crawl", "js_analyze", "js_sourcemap",
+                "openapi_ingest", "graphql_introspect", "websocket_probe",
+                "http2_probe", "cloud_bucket_probe", "apk_analyze",
+                "auth_compare", "auth_matrix", "input_probe", "ssti_probe",
+                "orm_probe", "mass_assignment_probe", "id_enumerate",
+                "state_probe", "ssrf_probe", "xxe_probe", "upload_probe",
+                "deserialization_probe", "csrf_probe", "session_fixation_probe",
+                "oauth_redirect_probe", "mfa_probe", "sso_probe",
+                "fsm_infer", "fsm_probe", "tool_status", "tool_plan",
+                "tool_ensure", "tools_recommend", "tools_check", "skills_plan",
+                "knowledge_recall",
+            )
             for nature, marker in (
                 ("real", "real application"),
                 ("intentionally_vuln", "intentionally vulnerable application"),
                 ("ctf", "CTF / challenge"),
             ):
                 scope = Scope({"engagement": "n", "targets": [], "target_nature": nature})
-                prompt = build_system_prompt("analyst", scope, cfg, ["http_request"])
+                prompt = build_system_prompt("analyst", scope, cfg, ["mcp_call", "sandboxed_shell"])
                 self.assertIn("TARGET NATURE:", prompt)
                 self.assertIn(marker, prompt)
                 self.assertIn("FIRST read the registered TARGET NATURE", prompt)
-                self.assertIn("ssti_probe", prompt)
-                self.assertIn("orm_probe", prompt)
                 self.assertIn("client_cert", prompt)
+                self.assertIn("TOOL SOURCING (mandatory)", prompt)
+                self.assertIn("cybersecurity-tool-enforcer", prompt)
+                for name in removed:
+                    self.assertIsNone(
+                        re.search(rf"(?<![A-Za-z0-9_]){re.escape(name)}(?![A-Za-z0-9_])", prompt),
+                        f"prompt still references removed tool {name}",
+                    )
 
     def test_cli_flags(self):
         from redloop.cli import _apply_overrides, build_parser
@@ -115,85 +103,6 @@ class NatureTests(unittest.TestCase):
             self.assertEqual(updated.client_key_password, "pw")
 
 
-class ActiveProbeTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.server = ThreadingHTTPServer(("127.0.0.1", 0), ProbeHandler)
-        cls.port = cls.server.server_address[1]
-        cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
-        cls.thread.start()
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.server.shutdown()
-        cls.server.server_close()
-
-    def context(self, home: Path):
-        scope = Scope(
-            {
-                "engagement": "probes",
-                "target_nature": "intentionally_vuln",
-                "targets": [],
-            }
-        )
-        config = Config.from_dict({"workspace": str(home)}, home=home)
-        session = Session.create(
-            home=home,
-            task="probes",
-            role="analyst",
-            provider_name="mock",
-            model="mock",
-            scope=scope,
-            system_prompt="test",
-            cwd=home,
-        )
-        registry = ToolRegistry([build_http_tool(), *build_active_tools()])
-        ctx = ToolContext(
-            session=session,
-            scope=scope,
-            config=config,
-            registry=registry,
-            policy=None,
-            provider=None,
-            role="analyst",
-            depth=0,
-            engagement_dir=session.engagement_dir,
-        )
-        return registry, ctx
-
-    def test_ssti_probe_detects_evaluation(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            registry, ctx = self.context(Path(tmp))
-            result = registry.execute(
-                "ssti_probe",
-                {"url": f"http://127.0.0.1:{self.port}/ssti", "parameter": "q"},
-                ctx,
-            )
-            self.assertFalse(result.is_error, result.content)
-            payload = json.loads(result.content)
-            self.assertTrue(payload["differential"])
-            self.assertIn("jinja2_twig", payload["detected_engines"])
-            self.assertTrue(payload["evidence_ids"])
-
-    def test_orm_probe_surfaces_field_side_channel(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            registry, ctx = self.context(Path(tmp))
-            result = registry.execute(
-                "orm_probe",
-                {
-                    "url": f"http://127.0.0.1:{self.port}/orm",
-                    "parameter": "q",
-                    "fields": ["email", "password_hash", "secret"],
-                },
-                ctx,
-            )
-            self.assertFalse(result.is_error, result.content)
-            payload = json.loads(result.content)
-            self.assertTrue(payload["differential"])
-            hit_fields = {item["field"] for item in payload["hits"]}
-            self.assertIn("password_hash", hit_fields)
-            self.assertIn("secret", hit_fields)
-            self.assertTrue(payload["evidence_ids"])
 
 
 if __name__ == "__main__":

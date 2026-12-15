@@ -315,7 +315,7 @@ def find_mitm_backend() -> dict[str, Any] | None:
 
 
 def availability_report(home: Path | str | None = None) -> dict[str, Any]:
-    """Describe how each bundled server will launch on this machine."""
+    """Describe how each configured MCP server will launch on this machine."""
     report: dict[str, Any] = {
         "bundle": str(BUNDLE_DIR),
         "python": sys.executable,
@@ -326,44 +326,31 @@ def availability_report(home: Path | str | None = None) -> dict[str, Any]:
         "mitm_backend": find_mitm_backend(),
         "servers": {},
     }
-    py_ok = True
     node_ok = report["node"] is not None
-    browser_ok = node_ok and report["chromium"] is not None
-    for name, kind in {
-        "payload-gen-helper": "bundled-python",
-        "skills-picker": "bundled-python",
-        "tool-enforcer": "bundled-python",
-        "instabox-pool": "bundled-python",
-    }.items():
-        report["servers"][name] = {"mode": kind, "ready": py_ok}
-    report["servers"]["aegis-scope"] = {
-        "mode": "bundled-node" if node_ok else "builtin-python-fallback",
-        "ready": True,
-    }
-    report["servers"]["aegis-report"] = {
-        "mode": "bundled-node" if node_ok else "builtin-python-fallback",
-        "ready": True,
-    }
+    for name in ("payload-gen-helper", "skills-picker", "instabox-pool"):
+        report["servers"][name] = {"mode": "bundled-python", "ready": True}
+    for name in ("aegis-scope", "aegis-report"):
+        report["servers"][name] = {
+            "mode": "bundled-node" if node_ok else "builtin-python-fallback",
+            "ready": True,
+        }
     report["servers"]["graphicle"] = {
         "mode": "external-binary" if report["graphicle_binary"] else "builtin-python-fallback",
-        "ready": True,
-    }
-    report["servers"]["mitm-studio"] = {
-        "mode": "native-proot" if report["mitm_backend"] else "builtin-python-fallback",
         "ready": True,
     }
     report["servers"]["surrealdb"] = {
         "mode": "external-binary" if report["surreal_binary"] else "builtin-python-fallback",
         "ready": True,
     }
-    for name in ("playwright", "playwright-headless", "playwright-headed"):
-        report["servers"][name] = {
-            "mode": "bundled-node" if browser_ok else "builtin-python-fallback",
-            "ready": True,
-        }
-    for name in ("chrome-devtools", "chrome-devtools-headless", "chrome-devtools-headed"):
-        report["servers"][name] = {
-            "mode": "bundled-node" if browser_ok else "builtin-python-fallback",
-            "ready": True,
-        }
+    for name, binary in (
+        ("cybersecurity-tool-enforcer", "cyber-tool-enforcer-mcp"),
+        ("mitmproxy", "mitmproxy-mcp"),
+        ("playwright", "playwright-mcp"),
+        ("chrome-devtools", "chrome-devtools-mcp"),
+    ):
+        path = Path.home() / ".local" / "bin" / binary
+        if path.is_file():
+            report["servers"][name] = {"mode": "opencode-external", "path": str(path), "ready": True}
+        else:
+            report["servers"][name] = {"mode": "missing", "path": str(path), "ready": False}
     return report

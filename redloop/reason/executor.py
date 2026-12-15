@@ -11,7 +11,6 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass, field
 from typing import Any
-from urllib.parse import parse_qs, urlsplit
 
 from .chains import Chain, ChainStep
 
@@ -76,26 +75,8 @@ def _looks_write(step: ChainStep) -> bool:
 
 
 def build_action(step: ChainStep, ctx: Any) -> tuple[str, dict[str, Any]] | None:
-    """Map one chain step to the most defensible tool call."""
-    target = str(step.target or "").strip()
-    if not target:
-        return None
-    if step.capability == "rce":
-        return None
-    if step.capability in {"object_id", "auth_bypass", "admin", "tenant"}:
-        identities = list((ctx.config.identities or {}).keys())
-        if len(identities) >= 2:
-            return "auth_matrix", {"url": target, "identities": identities[:6], "method": "GET"}
-        return "http_request", {"url": target, "method": "GET"}
-    if step.capability == "write" or _looks_write(step):
-        return "state_probe", {"url": target, "method": "POST", "body": {}, "replays": 2, "concurrent": 2}
-    if step.capability == "ssrf":
-        query = parse_qs(urlsplit(target).query)
-        parameter = next(iter(query), "")
-        if parameter:
-            return "ssrf_probe", {"url": target, "parameter": parameter, "location": "query"}
-        return "http_request", {"url": target, "method": "GET"}
-    return "http_request", {"url": target, "method": "GET"}
+    """No built-in tools are mapped automatically; use explicit step_actions."""
+    return None
 
 
 def _payload(content: str) -> dict[str, Any]:
@@ -113,11 +94,6 @@ def _validate(tool: str, result: Any, payload: dict[str, Any]) -> tuple[str, str
             return "denied", text[:300]
         return "error", text[:300]
     status = payload.get("status")
-    if tool in {"auth_matrix", "auth_compare"}:
-        diff = payload.get("diff_count") or payload.get("status_diff") or payload.get("length_delta")
-        return ("validated" if diff else "inconclusive"), f"differential={bool(diff)}"
-    if tool == "state_probe":
-        return ("validated" if payload.get("differential") else "inconclusive"), f"differential={bool(payload.get('differential'))}"
     if isinstance(status, int) and status >= 400:
         return "inconclusive", f"HTTP {status}"
     if isinstance(status, int) and 200 <= status < 400:

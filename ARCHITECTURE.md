@@ -9,7 +9,7 @@ RedLoop is optimized for five requirements:
 1. **Authorization is enforceable.** A tool call to an out-of-scope target must fail even if the model insists.
 2. **Every action is auditable.** The model's messages, tool calls, policy decisions, and results are durable.
 3. **Evidence is first-class.** A finding without a reproducible capture is a hypothesis, not a finding.
-4. **The operator stays in control.** Shell and active requests require approval by default.
+4. **The operator stays in control.** External security CLI tools are selected via the tool-enforcer MCP and executed inside Docker (`sandboxed_shell`) rather than installed ad hoc on the host.
 5. **The harness is portable.** Python stdlib only; runs on Termux, a laptop, or a jump box.
 
 Non-goals: OS-level sandboxing, a GUI, multi-tenant SaaS, and autonomous exploitation without a human.
@@ -107,25 +107,11 @@ The system prompt is stored in `session/start` and in `session.json`, so a resum
 6. If the URL resolved, refuse any metadata IP; refuse private IPs unless `allow_private_networks` or an explicit `ip`/`cidr` target matched.
 7. A URL target is path-specific; a domain/ip/cidr target grants the whole host.
 
-`http_request` resolves the host before connecting and passes the addresses into `check_url`, so a DNS name that resolves into a private range is caught. Redirects are followed manually and each hop is re-checked. This blocks the classic "in-scope URL redirects to metadata" bypass.
-
-`dns_lookup` checks before and after resolution. `port_check` checks the host and every port. `tls_info` checks host:port.
-
-The rate limiter is a per-host sliding window plus a global request budget. `http_request` reserves before every hop.
+The built-in HTTP/recon target tools that used to call these checks (`http_request`, `dns_lookup`, `port_check`, `tls_info`) were removed. The `Scope` model and `python3 -m redloop scope ...` checker remain available; `mcp_scope.py` is intentionally unrestricted in this build, so external MCP/CLI tools are governed by the prompt's scope context, the Docker sandbox, and operator supervision rather than by built-in wrappers.
 
 ## 6. Policy matrix
 
-| Tool action | Default | Conditions |
-|---|---|---|
-| `local`, `evidence`, `findings` | allow | Local state only |
-| `recon` | allow | Host/port must be in scope |
-| `http` GET/HEAD/OPTIONS | allow | URL in scope; rate limit |
-| `http` POST/PUT/PATCH/DELETE | deny | Needs `--allow-active` **and** scope `exploit`/`write`; then `ask` unless `http_approval=never` |
-| `shell` | ask | `shell_mode=deny` disables; `allow` skips the prompt |
-| `mcp` | deny | Needs `--allow-mcp`, configured server, allowlisted tool; otherwise ask/deny |
-| `subagent` | allow | Depth < `max_subagent_depth` |
-
-Approvals have three effects: `allow`, `ask`, `deny`. The interactive approver offers once/session/deny; `--yes` auto-approves; `--non-interactive` denies all asks. A child subagent never prompts the parent terminal: it inherits auto-approval only if the parent has it, otherwise it denies asks.
+`Policy.evaluate()` and `Policy.require()` return `allow` / `unrestricted` for every tool in this build; the approval classes and CLI flags remain, but policy gates are intentionally disabled. The harness relies on the scope block in the prompt, the tool-enforcer MCP for selecting/installing CLI tools, Docker sandboxing via `sandboxed_shell`, and human supervision. Child sessions inherit the lead's configuration; they never prompt the parent terminal for approvals.
 
 ## 7. Tool registry
 
@@ -133,12 +119,11 @@ A `ToolSpec` is:
 
 ```python
 ToolSpec(
-    name="http_request",
+    name="mcp_call",
     description="...",
     parameters={"type": "object", ...},   # JSON Schema subset
     handler=fn,                            # (ToolContext, args) -> ToolResult
-    action="http",
-    active=True,
+    action="mcp",
 )
 ```
 
@@ -175,14 +160,11 @@ Edges are unique by `(src, dst, type)`, so repeated observations merge props and
 
 Projection sources:
 
-- `http_request` → `HOST HAS_SERVICE SERVICE`, `SERVICE HAS_ENDPOINT ENDPOINT`, `ENDPOINT HAS_PARAMETER PARAMETER`, `ENDPOINT RETURNS OBSERVATION`, `OBSERVATION SUPPORTED_BY EVIDENCE`, in-scope `ENDPOINT REFERENCES HOST`
-- `dns_lookup` → `HOST RESOLVES_TO IP`
-- `port_check` → `HOST EXPOSES SERVICE`
-- `tls_info` → `SERVICE PRESENTS CERTIFICATE`
-- `capture_evidence` → `EVIDENCE`
-- `record_finding` → `FINDING AFFECTS target`, `FINDING SUPPORTED_BY EVIDENCE`
+- `capture_evidence` / `read_evidence` → `EVIDENCE`
+- `record_finding` / `update_finding` → `FINDING AFFECTS target` (creating host/service/endpoint nodes for URL targets), `FINDING SUPPORTED_BY EVIDENCE`
 - `spawn_subagent` → `SESSION SPAWNED SESSION`
 - `mcp_call` → `SESSION PRODUCED/USED_MCP OBSERVATION`
+- `project_scope` / schema helper libraries may also add host/endpoint hints when used by integrators.
 
 `graph rebuild --reset` replays every session whose `engagement_dir` matches the scope. This is deterministic because node IDs and edge uniqueness are canonical.
 
@@ -204,11 +186,11 @@ Property generation:
 
 After every tool result the loop:
 
-1. projects the result into the graph,
-2. regenerates obligations,
+1. projects the result into the graph (evidence, findings, subagent, MCP observation),
+2. regenerates obligations from graph nodes,
 3. injects a `user/message` with source `coverage` when new obligations appear, listing the top five.
 
-The model sees `next_obligations`/`update_obligation` tools, so the frontier is actionable without a human re-prompting it.
+Built-in probe coverage feedback was removed (`coverage/feedback.py` is a no-op). The model records outcomes explicitly with `update_obligation` / `coverage update` and evidence IDs, so the frontier remains actionable without a human re-prompting it.
 
 Priority is a base value per property plus method/path/parameter weighting. Phase 2 replaces this heuristic with the VOI scorer.
 
@@ -229,7 +211,7 @@ The top-level UI role defaults to `lead`; specialists (`recon`, `analyst`, `expl
 
 ## 7.2.1.1 Master orchestration and resource health
 
-`orchestrator.py` holds `MasterPlanner`, which decides one move per step: `execute` (direct high-VOI tool actions), `delegate` (next campaign tasks), `plan` (closed gate or no executable action), `wait` (resource saturation), or `finish` (campaign/coverage complete). Its decision includes live `capacity` from `exec/resources.py`; delegation and execute plans are capped by `capacity.workers`. `master.record()` appends a `master/plan` event. Tools `health_check` and `master_plan` (`tools/orchestration.py`) expose the same state to hybrid/LLM agents.
+`orchestrator.py` holds `MasterPlanner`, which decides one move per step: `execute` (explicit high-VOI tool actions when supplied), `delegate` (next campaign tasks), `plan` (no executable action), `wait` (resource saturation), or `finish` (campaign/coverage complete). With no built-in probe capabilities registered, planner decisions normally defer work to the agent or delegate campaign tasks. Its decision includes live `capacity` from `exec/resources.py`; delegation and execute plans are capped by `capacity.workers`. `master.record()` appends a `master/plan` event. Tools `health_check` and `master_plan` (`tools/orchestration.py`) expose the same state to hybrid/LLM agents.
 
 `exec/resources.py` samples CPU count/load per core, available memory from `/proc/meminfo`, disk free, and active workers. `WorkerCapacity` is computed from those metrics (healthy/guarded/throttled/critical/saturated) and `reserve()`/`release()` provide an atomic active-worker budget shared by Scheduler and subagent workers. `config.max_parallel_workers`, `min_free_memory_mb`, and `min_free_disk_mb` bound capacity.
 
@@ -239,7 +221,7 @@ MCP sessions are shared: `MCPManager` keeps one lock-protected `MCPClient` per s
 
 ## 7.2.1.2 Stealth / low-observability mode
 
-`config.stealth_mode` (Settings → Permissions toggle, `--stealth` CLI flag, beta) enables `stealth.StealthProfile`. `AgentLoop` creates one profile per run and puts it on `ToolContext.stealth`; child agents share the parent profile. `ToolRegistry.execute` calls `stealth.before_request()` before `recon`/`active` tools (randomized 0.08–0.35 s jitter by default from `config.stealth_min_delay`/`stealth_max_delay`, also exposed in Settings → Permissions and `--stealth-min-delay`/`--stealth-max-delay`), `http_request` applies `stealth.headers()` and paces every hop, and `proxy_control` send/replay gets the same header profile. In `cmd_run`, stealth mode sets `SystemHealth.hard_limit` and `Scheduler.max_workers` to 1, so master planning, worker waves, and campaign delegations all serialize to one active worker. Scope, policy, and rate limiting are untouched. The profile shapes RedLoop's own traffic only; it does not touch target logs or provide anonymity.
+`config.stealth_mode` (Settings → Permissions toggle, `--stealth` CLI flag, beta) enables `stealth.StealthProfile`. `AgentLoop` creates one profile per run and puts it on `ToolContext.stealth`; child agents share the parent profile. In `cmd_run`, stealth mode sets `SystemHealth.hard_limit` and `Scheduler.max_workers` to 1, so master planning, worker waves, and campaign delegations serialize to one active worker. With the built-in HTTP/recon tools removed, the old automatic jittered pacing and browser-header rewrite no longer intercept tool traffic; external MCP servers and Dockerized CLI tools should be paced and configured appropriately by the agent. Scope and rate-limit semantics remain modeled in the scope object.
 
 ## 7.2.1.3 Local trace cleanup
 
@@ -247,13 +229,13 @@ MCP sessions are shared: `MCPManager` keeps one lock-protected `MCPClient` per s
 
 ## 7.2.1.4 Target trace and log cleanup
 
-`config.cleanup_target_traces` (Settings → Permissions toggle **Remove target traces and logs after confirmed finding**, CLI `--cleanup-target-traces` / `--no-cleanup-target-traces`; default off) injects a cleanup guidance block into the system prompt and does not register a dedicated cleanup tool. The agent chooses target-specific cleanup actions intelligently using existing tools: `http_request`/`proxy_control` for application/admin log-clearing endpoints or uploaded artifacts, and `shell`/`instabox_shell` for target-side log truncation, temp files, webshells, or test accounts. The agent inspects first, adapts to the target, and verifies cleanup before finishing.
+`config.cleanup_target_traces` (Settings → Permissions toggle **Remove target traces and logs after confirmed finding**, CLI `--cleanup-target-traces` / `--no-cleanup-target-traces`; default off) injects a cleanup guidance block into the system prompt and does not register a dedicated cleanup tool. The agent chooses target-specific cleanup actions intelligently using existing tools: configured MCP browser/traffic servers for application/admin log-clearing endpoints or uploaded artifacts, and tool-enforcer-selected CLI tools inside `sandboxed_shell` (Docker) for target-side log truncation, temp files, webshells, or test accounts. The agent inspects first, adapts to the target, and verifies cleanup before finishing.
 
 ## 7.2.2 Lessons and host hygiene
 
 `lessons.py` persists operator feedback, tool-failure patterns, and delegation QA gaps in `<REDLOOP_HOME>/lessons.db`. Defaults cover host normalization, in-scope/corp confirmation, argument types, and tool hygiene. `AgentLoop` injects `[LEARNED LESSONS]` with IDs at every run; `workflow_plan` optionally records cited lesson IDs in the `workflow/plan` event. Tool errors are observed automatically; `record_lesson`/`list_lessons` and the UI `/learn <lesson>` command provide explicit feedback.
 
-`targets.py` owns hostname hygiene. `normalize_host` rejects mailboxes and malformed names; `normalize_hosts` dedupes, rejects MX-only/MX-like entries, and scope-checks; `resolve_hosts` marks every candidate resolved, unresolved with its reason, or deferred past `max_hosts`. `subdomain_enum` and `passive_dns` use this normalization and return `rejected`/`mx_only` lists. `host_triage` is the model-facing tool for discovered lists; its result is compact (host lists, reasons, addresses for the first 20 resolved hosts) so large inventories are not truncated. The chat dossier filters mailbox/MX entries from graph and evidence assets. In-scope internal/corp-looking hosts are retained for resolution, never silently skipped.
+`targets.py` owns hostname hygiene helpers: `normalize_host` rejects mailboxes and malformed names; `normalize_hosts` dedupes, rejects MX-only/MX-like entries, and scope-checks; `resolve_hosts` marks candidates resolved, unresolved with a reason, or deferred past `max_hosts`. The removed recon tools no longer wrap these helpers; external tools selected through the tool-enforcer MCP are expected to apply the same hygiene before probing. The chat dossier filters mailbox/MX entries from graph and evidence assets. In-scope internal/corp-looking hosts are retained for resolution, never silently skipped.
 
 ## 7.3 Context compiler: DAG + RAG
 
@@ -276,23 +258,21 @@ Modes: `dag_rag` (default), `recent`, `full`. The compiler never mutates the eve
 
 Why hybrid: BM25 gives recall over old evidence without embeddings or a server; the provenance DAG keeps the bundle explainable and deduplicable; the graph slice supplies the current attack surface; the budget makes long runs possible. Retrieval is not the reasoner — it only decides what enters working memory.
 
-## 7.4 External recon
+## 7.4 External tool sourcing (MCP + sandbox)
 
-The external tools are not separate network stacks. `subdomain_enum`, `crawl`, `js_analyze`, `api_discover`, and `auth_compare` route target traffic through `http_request`, so scope, rate limits, evidence, graph projection, and coverage generation are identical to a manual request.
+RedLoop ships no built-in crawl, JS analysis, API discovery, DNS, TLS, port, or HTTP wrappers. The agent sources tools at runtime:
 
-- `crawl` — bounded same-site BFS; each page is fetched, evidenced, and projected.
-- `js_analyze` — extracts in-scope API paths, URLs, and parameter names from JavaScript.
-- `api_discover` — probes common OpenAPI/GraphQL/actuator/version paths.
-- `auth_compare` — sends the same request as two configured identities and diffs status, length, and JSON keys. Identity headers come from `identities` in config or scope; values support `${ENV}` expansion and are never returned.
-- `subdomain_enum` — certificate transparency plus a bounded DNS wordlist; only in-scope results enter the graph.
-
-All are GET-only. Active methods remain on the normal `http_request` path with policy and `--allow-active`.
+1. Ask the `cybersecurity-tool-enforcer` MCP (`recommend_tool` / `search_tools` / `get_tool` / `compare_tools`) for the correct tool.
+2. `check_installed` → `install_plan` → `install_tool(dry_run=false)` → `verify_install`.
+3. Run verified CLI tools inside Docker with `sandboxed_shell(backend="docker", image=..., timeout=...)`; the workspace is mounted at `/work`.
+4. Use the OpenCode-equivalent MCP servers for browser/traffic work: `playwright` and `chrome-devtools` (real Chrome), and `mitmproxy` (MITM Studio `mitm_studio` actions: send, replay, flows, search, inspect_flow, api_patterns, openapi, fuzz, rules, body/header edits).
+5. Record evidence and findings explicitly with `capture_evidence` and `record_finding`; record coverage with `update_obligation`.
 
 ## 7.5 Planner, VOI, and scheduler
 
 `coverage/lattice.py` generates identity-aware contexts. With configured identities, `authz.object` and `tenant.isolation` are emitted per identity/tenant pair instead of one generic context.
 
-`plan/capabilities.py` is a capability contract table. Each capability declares the tool, covered properties, cost, risk, and a deterministic argument builder. `build_action()` returns an executable action only when preconditions are met (URL, identity pair, host/port, scope-visible services). Properties such as injection or state transitions return `None` and become deferred work for the LLM.
+`plan/capabilities.py` keeps the `PlannedAction` container and `endpoint_url` helper, but **no built-in capabilities are registered**: `build_action()` always returns `None`. Every obligation is therefore deferred to the LLM agent, which selects MCP servers or tool-enforcer-selected CLI tools and records outcomes explicitly. `build_action` is still kept as the extension point for future deterministic actions.
 
 `plan/voi.py` scores open obligations:
 
@@ -300,13 +280,12 @@ All are GET-only. Active methods remain on the normal `http_request` path with p
 priority*0.55 + impact*0.45 + subject_fanout_gain - cost*0.15 - risk*0.4 - recent_attempts*1.5
 ```
 
-An attempt ledger in `plan.db` prevents repeats within an hour. `plan/planner.py` merges duplicate actions (same tool + args) so one `auth_compare` covers object, field, and tenant obligations for the same URL and identity pair.
 
 `plan/controller.py` selects a batch, caps two actions per host, executes, records status, and marks outcomes:
 
-- deterministic recon/TLS/authz checks → `covered`
-- a differential in `auth_compare` → `inconclusive` (needs validation)
-- scope/policy denial or operational failure → `blocked`/`inconclusive`
+- no signal in a result → `covered`
+- observed signal (`differential`, `hits`, `status_diff`, `public_listing`, 5xx) → `inconclusive` (validate before reporting)
+- error/denial → `inconclusive` / `blocked`
 
 `exec/scheduler.py` executes batches with a per-host concurrency limit derived from an EWMA health monitor and a circuit breaker. The loop appends one synthetic assistant message with all tool calls, executes the batch, then writes results serially so the event log and graph projections stay consistent.
 
@@ -314,23 +293,21 @@ When no executable action remains, planner mode calls `finish` with a coverage s
 
 ## 7.6 MCP integration
 
-`integrations/mcp_tools.py` wraps the local servers through the existing `mcp_call` allowlist:
+MCP is reached through the generic `mcp_list_tools` / `mcp_call` bridge rather than custom integration wrappers. `mcp.local.json` configures:
 
-- graphicle: `recall_project`, `shortest_path`, `get_neighbors`
-- skills-picker: `plan_skills`
-- tool-enforcer: `recommend_tools`, `check_tools`
+- `cybersecurity-tool-enforcer` (`~/.local/bin/cyber-tool-enforcer-mcp`) — 12 tools: `environment_info`, `list_categories`, `list_tools`, `search_tools`, `recommend_tool`, `get_tool`, `compare_tools`, `check_installed`, `install_plan`, `install_tool`, `verify_install`, `catalogue_stats`.
+- `playwright` (`~/.local/bin/playwright-mcp --browser chrome --executable-path <real chrome> --headless --isolated`) — 25 tools including navigation, snapshots, clicks, forms, evaluate, network requests, console messages, screenshots, tabs.
+- `chrome-devtools` (`~/.local/bin/chrome-devtools-mcp --executablePath <real chrome> --headless --isolated ...`) — 33 tools including pages, navigation, snapshots, evaluate, network/console, performance, screenshots.
+- `mitmproxy` (`~/.local/bin/mitmproxy-mcp`, `MITM_STUDIO_DIR=~/.mitm-studio`) — 1 tool `mitm_studio` with action/payload API.
+- Bundled servers via `redloop/mcp_bundle`: `aegis-scope`, `payload-gen-helper`, `skills-picker`, `graphicle` (enabled), plus `aegis-report`, `instabox-pool`, `surrealdb` (disabled).
 
-The wrappers require `allow_mcp`, a configured server, and an allowlist entry. They do not bypass policy by opening a new transport; they use the same stdio MCP client and log stream. When no explicit MCP block exists, `load_config` loads `mcp.local.json` (or the package/home equivalents) and keeps only `enabled: true` servers.
+When no explicit MCP block exists, `load_config` loads `mcp.local.json` (or the package/home equivalents) and keeps only `enabled: true` servers. Config entries use `{bundle}`, `{python}`, `{redloop_home}`, `{home}`, and `{cwd}` tokens expanded at load time. `MCPClient` is a stdio JSON-RPC client; `MCPManager` shares one lock-protected client per server across the lead and all workers.
 
-Servers may declare an `ensure` block (`url`, `command`, `timeout`). `ensure_mcp_servers` checks the URL and detaches the command when it is not answering; this is how the MITM Studio console is started before a run. `proxy_control action=ensure` performs the same check mid-run.
+## 7.7 Tool-enforcer, browser/traffic MCP, and Docker sandbox
 
-## 7.7 Toolchain, browser, proxy, sandbox
+The old `toolchain.py`, `tools/toolchain.py`, `tools/http.py`, `tools/network.py`, `tools/external.py`, `tools/intake.py`, `tools/protocol.py`, `tools/active.py`, and `tools/state.py` modules — plus `integrations/browser.py` and `integrations/mcp_tools.py` — were removed. Tool choice now belongs to the agent via the tool-enforcer MCP, and browser/traffic belongs to the MCP servers.
 
-`toolchain.py` is an on-demand installer. It detects Termux/Linux/macOS/Windows, checks `shutil.which`, and returns a per-OS command plan. `tool_ensure(install=true)` executes only when `allow_install` is true (`lab`/`auto` modes). The catalog carries a small common baseline, not a full tool dump.
-
-`integrations/browser.py` selects `playwright-headless`, `playwright-headed`, `chrome-devtools-headless`, or `chrome-devtools-headed` from MCP config and calls the appropriate navigate/snapshot tool. `proxy_control` wraps the MITM Studio action API: `send`/`replay`/`fuzz` are scope-checked, saved as evidence, and normalized into the same payload shape as `http_request` so coverage feedback works. `proxy_control` auto-starts the Studio proxy and can `ensure` the backend. Its normalized HTTP results and `browser_open`/`browser_action` results are projected into the graph (endpoint/observation), so MCP traffic grows the surface model instead of only updating existing obligations. `api_discover` is removed from the model's registry; the planner uses `proxy_control` for `http.read`/`http.method` when MITM Studio is configured.
-
-`exec/sandbox.py` detects bubblewrap, firejail, or Docker and wraps argv. `sandboxed_shell` fails closed when no backend exists. Network access is retained; filesystem effects are confined.
+`exec/sandbox.py` detects Docker, bubblewrap, and firejail (Docker first) and wraps argv. `sandboxed_shell` uses `docker run --rm -v <workspace>:/work -w /work <image> /bin/sh -c <command>` for the preferred Docker backend and fails closed when no backend exists. `sandbox_backends` lists detected backends and a configured InstaBox remote; `instabox_shell` remains available for configured remote machines.
 
 ## 7.8 Agents and parallel execution
 
@@ -344,45 +321,16 @@ Planner batches use `exec/scheduler.py`, not free-form model tool calls. A batch
 
 `reason/chains.py` maps findings to capabilities and searches for paths to `data`, `admin`, `ato`, or `rce` using A*. Edges are static enablers (`info_leak -> object_id`, `object_id -> data`, `token -> ato`, ...) but a path is only emitted when the corresponding finding nodes exist. Each step carries its finding ID, severity, confidence, and evidence IDs.
 
-The chain is a hypothesis composition tool, not proof by itself. It ranks what to validate next. Privileged `Role` nodes from responses become `role_discovery` enablers; `knowledge_ingest` stores graphicle recall as `Knowledge` nodes and matching IDs are attached to chains as supporting evidence.
+The chain is a hypothesis composition tool, not proof by itself. It ranks what to validate next; `chain_execute` no longer maps steps to built-in tools, so callers provide explicit `step_actions` (`tool` + `args`). Privileged `Role` nodes from responses become `role_discovery` enablers; automatic graphicle ingestion stores recall as `Knowledge` nodes and matching IDs are attached to chains as supporting evidence.
 
-`reason/executor.py` turns a chain into actions. Each step is policy-checked, scope-checked by its tool, executed, and recorded with an HTTP status and evidence ID. The executor stops on scope/policy denial or after a small error budget; `chain_execute` and `redloop chain execute` expose it. It maps `object_id`/`auth_bypass`/`admin` to `auth_matrix` when identities exist, `write` to `state_probe`, and read-only capabilities to `http_request`.
-
-## 7.10 Schema intake and state
-
-`intake/openapi.py` parses OpenAPI JSON and creates endpoints, parameters, object types, and state-action nodes. `tools/intake.py` also performs GraphQL introspection and a WebSocket handshake. State-action paths generate `state.transition`, `state.idempotency`, and `race.condition` obligations.
-
-`reason/fsm.py` groups transitions by object. It prefers explicit `TRANSITIONS_TO` edges, falls back to the final action segment in observed paths, and emits an ordered state list plus reverse-order pairs. `fsm_probe` executes late transitions first, then early ones, and reports `out_of_order_accepted` with evidence. The planner maps `state.transition` obligations to this probe.
-
-## 7.11 Auth-flow probes
-
-`tools/state.py` implements the auth-flow layer:
-
-- `csrf_probe` extracts form/meta tokens and compares a form-encoded submit with and without the token.
-- `session_fixation_probe` learns a session cookie, plants an attacker-chosen value, logs in with a configured identity recipe, and checks whether the value survives authentication.
-- `oauth_redirect_probe` tries attacker host, userinfo, suffix, and scheme-relative `redirect_uri` variants against an authorize endpoint.
-- `mfa_probe` sends empty/placeholder OTP codes and can replay a valid code.
-- `sso_probe` reads SAML metadata and submits an unsigned marker assertion to the ACS.
-
-Every network call goes through `http_request`, so scope, redirects, rate limits, cookies, and evidence are shared with manual requests. Write methods still require `allow_active` and a write-granting scope.
-
-`tools/active.py` adds `input_probe` (baseline vs markers, reflection/status/error differentials), `mass_assignment_probe` (privilege/billing fields), `state_probe` (replay/race), `ssrf_probe`, `xxe_probe`, `upload_probe`, and `deserialization_probe`. All are active HTTP actions and go through policy.
-
-`http_request` maintains a per-session cookie jar. `auth_compare`/`auth_matrix` accept method and body, allowing state-changing authorization comparisons when active mode is enabled.
 
 ## 7.12 Observation signals
 
-`reason/signals.py` records compact blackboard signals: authorization differentials, active differentials, data-exposure candidates, high-value surfaces, blocks, auth-flow signals, public buckets, and source leaks. `reason/signals.py` is consulted by the VOI scorer (matching signals boost obligations) and by the context compiler (top signals only). `coverage_inject` defaults to false, so the LLM gets a compact blackboard rather than step-by-step instructions.
+`reason/signals.py` records compact blackboard signals from any tool/MCP result: `objective_candidate` (FLAG/CTF/SECRET markers), `external_signal` (`differential`, `hits`, `public_listing`), `error_signal`, and `blocked`. `reason/signals.py` is consulted by the VOI scorer (matching signals boost obligations) and by the context compiler (top signals only). `coverage_inject` defaults to false, so the LLM gets a compact blackboard rather than step-by-step instructions.
 
 ## 7.13 Protocol and artifact surface
 
-`tools/protocol.py` covers the non-HTML surface:
-
-- `js_sourcemap` fetches `.map` files, extracts sources, routes, and redacted secret indicators, and reconstructs sources under the engagement directory.
-- `http2_probe` checks TLS ALPN `h2`, sends the HTTP/2 preface, parses the server SETTINGS frame, and tests `h2c` upgrade handling.
-- `apk_analyze` inspects APK manifest strings, DEX/asset URLs and API paths, native ABIs, and redacted secret indicators; a URL download is scope-checked and capped.
-- `cloud_bucket_probe` checks S3/GCS/Azure endpoints for anonymous bucket listing and skips out-of-scope providers.
-- `passive_dns` combines certificate transparency and DNS-over-HTTPS with scoped DNS records.
+The built-in source-map, HTTP/2, APK, cloud-bucket, and passive-DNS tools were removed. Use the configured MCP browser/traffic servers or tool-enforcer-selected CLI tools inside Docker for this work, and capture evidence/findings explicitly.
 
 ## 7.14 Automatic knowledge ingestion
 
@@ -398,13 +346,10 @@ When a lead campaign is active, the driver uses `campaign.continuation_prompt()`
 
 ## 7.16 Identity sessions, closure, and objective signals
 
-`auth_compare`/`auth_matrix` bootstrap an identity's `login` recipe into a per-identity cookie jar and cache the resulting headers, so authorization obligations can execute with real sessions instead of static headers only. `http_request` supports `body_format: "form"` for form logins.
 
-`id_enumerate` walks a URL template across an ID range/list, records evidence, and reports status/length differences plus objective-like matches. `reason/signals.py` scans every tool result for `FLAG{}` / `CTF{}` / `SECRET{}` and emits `objective_candidate`.
 
-Coverage generation skips static assets and non-dynamic pages for authorization/tenant obligations, keeping the frontier meaningful. For object-ID endpoints, the planner falls back to `id_enumerate` when only one identity is configured, rather than deferring the obligation. The `finish` tool has a closure gate: exploit/validator sessions with evidence but no finding must record one or force with a reason. Shell commands that mention an in-scope target are denied unless `allow_shell_network` is enabled.
 
-The system prompt includes a mandatory tool-routing table and a six-step workflow (objective, one hypothesis, smallest test, evidence, finding/kill, validation). `instabox_shell` runs CLI tooling on a configured InstaBox machine through a native bridge; this is the preferred sandbox on hosts that cannot run Docker.
+The system prompt includes a mandatory `TOOL SOURCING` section (tool-enforcer MCP -> install/verify -> Dockerized `sandboxed_shell`; MCP Playwright/Chrome DevTools/MITM Studio for browser/traffic) and a six-step workflow (objective, one hypothesis, smallest test, evidence, finding/kill, validation). `instabox_shell` runs CLI tooling on a configured InstaBox machine through a native bridge and remains available for remote sandboxes.
 
 ## 7.17 Web control panel
 
@@ -420,7 +365,6 @@ The UI does not pre-classify messages: `RunManager.start` is invoked for every m
 
 ## 7.18 Scope and approvals remain mandatory
 
-The protocol/artifact/chain tools do not bypass the scope gate. `http_request` checks every URL and redirect hop; direct socket code (`http2_probe`) re-checks host, port, and resolved IPs; bucket/source-map/APK URL fetches check scope before the first byte. Active flows (`csrf_probe`, `fsm_probe`, `mfa_probe`, `sso_probe`, `session_fixation_probe`, `chain_execute` writes) check `allow_active` and the scope's write/exploit grant even when invoked by the planner.
 
 ## 8. Findings and evidence
 
@@ -435,7 +379,7 @@ Status semantics:
 
 Evidence is a JSON record with kind, label, SHA-256, size, redaction flag, and content (UTF-8 or base64). Text is redacted by default. A file larger than `max_evidence_bytes` is stored as a sidecar and marked truncated.
 
-HTTP evidence is a request/response transcript with headers redacted. The response body is bounded; the full body is not retained by default.
+Request/response evidence captured via MCP/CLI tooling can be stored with `capture_evidence`; headers and secrets are redacted by default, and large payloads are stored as sidecars with truncation metadata.
 
 ## 9. Subagents
 
@@ -481,7 +425,7 @@ If the check fails, the child is re-run with the exact missing questions, up to 
 - `tools/call`.
 - stderr is drained to `~/.redloop/logs/mcp-<server>.log`.
 
-`MCPManager` lazily starts servers. `mcp_call` is gated by `allow_mcp`, the server config, and `mcp_allowed`. Target URL arguments for MITM Studio `send`/`replay`/`fuzz` and Playwright/Chrome DevTools navigation are checked by `mcp_scope` before dispatch; `proxy_control` and `browser_open` perform the same check with flow-id resolution. A server can still do more than its advertised tool, so treat each one as a trust boundary.
+`MCPManager` lazily starts servers and shares one client per server across all workers. `mcp_call` is the generic bridge; `mcp_scope.py` is intentionally unrestricted in this build. The configured browser/traffic servers mirror OpenCode (`playwright` and `chrome-devtools` with real Chrome, `mitmproxy` for MITM Studio) and `cybersecurity-tool-enforcer` provides tool selection/install/verify. A server can still do more than its advertised tool, so treat each one as a trust boundary.
 
 ## 10.1 Skills
 
@@ -545,21 +489,20 @@ Adversaries:
 
 Controls:
 
-- Scope checks in tools (not prompt).
-- Manual redirect re-checks.
-- Metadata/private-network guards.
-- Approval gate for shell and writes.
-- Evidence redaction.
-- Durable audit log.
+- No built-in custom target wrappers; external security CLI tools run in Docker via `sandboxed_shell`.
+- Tool-enforcer MCP selection/installation/verification flow.
+- MCP browser/traffic servers for browser and HTTP work.
+- Evidence redaction and durable audit log.
 - Scope hash binding on resume.
 - No destructive tools by default.
 
 Residual risks:
 
-- Shell is not sandboxed. Use a disposable VM/container.
+- The local `shell` tool is not sandboxed; use `sandboxed_shell` with Docker for external CLI tools.
+- Scope/policy gates are unrestricted in this build; operator supervision and prompt context are the guardrails.
 - Scope cannot model application tenants or business rules.
 - Redaction is best-effort.
-- MCP servers are trusted code.
+- MCP servers and external CLI tools are trusted code; verify before use.
 - Provider-side logging is outside our control.
 
 ## 13. Extension points
@@ -588,6 +531,8 @@ That would make RedLoop a multi-client harness in the OpenCode sense, without ch
 
 Every scope carries a registered `target_nature` (`real`, `intentionally_vuln`, or `ctf`), validated by `nature.normalize_target_nature` in `Scope` and `Config`. The Web UI requires the nature selection in the scope form; the CLI requires it in the scope JSON or via `--target-nature`. `build_system_prompt` injects a `TARGET NATURE` guidance block into every agent prompt, and the analyst role prompt explicitly selects its testing path from it: real = conservative/high-signal/auth/session/mTLS/business logic; intentionally_vuln = broad active OWASP/API coverage; ctf = objective/flag-first chains.
 
-`tools/http.py` loads configured `client_cert`, `client_key`, and `client_key_password` (config, CLI, UI TLS tab, or per-request args) into the TLS `SSLContext` via `load_cert_chain`, so HTTPS requests through `http_request` (and active probes that route through it) support applications whose primary authentication is a client certificate/mTLS.
+Configured `client_cert`, `client_key`, and `client_key_password` (config, CLI, UI TLS tab) are retained in configuration. Because the built-in `http_request` tool was removed, the agent passes the certificate paths to the selected MCP browser/traffic tool or mounts them into the Docker container for CLI tools when an application uses client-certificate/mTLS primary authentication.
 
-Confirmed impact findings (`FindingStore.confirmed_impact()`: `status == "confirmed"` and severity != `info`) are returned by `/api/chat` as `findings`, counted in progress as `confirmed_findings`, emitted as `finding/confirmed` session events, and rendered in the UI sidebar panel plus chat event cards. `tools/active.py` adds `ssti_probe` (template arithmetic/error polyglots) and `orm_probe` (filter/search/model-field side channels), with coverage properties `input.ssti` and `data.orm_leak`.
+## Built-in tool removal note
+
+All built-in custom target tools were removed: HTTP/browser/traffic wrappers, all Recon & surface discovery tools, active vulnerability probes, intake/protocol tools, and the old toolchain wrappers. Use `mcp_call` with the configured MCP servers (`playwright`, `chrome-devtools`, `mitmproxy`, `cybersecurity-tool-enforcer`, `payload-gen-helper`, `skills-picker`, `graphicle`, `aegis-scope`) and `sandboxed_shell(backend="docker")` for external CLI tools.

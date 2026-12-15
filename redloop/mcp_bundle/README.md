@@ -1,9 +1,12 @@
 # Bundled MCP servers
 
-Everything RedLoop needs to start its configured MCP servers lives inside this
-directory. `mcp.local.json` uses portable tokens instead of machine-specific
-absolute paths, and each server falls back to a built-in Python implementation
-when an optional external runtime is missing.
+This directory contains the bundled MCP servers and portable tokens used by
+`mcp.local.json`. The OpenCode-equivalent entries (`cybersecurity-tool-enforcer`,
+`mitmproxy`, `playwright`, `chrome-devtools`) launch the local `~/.local/bin`
+binaries directly with real Chrome; bundled servers (`aegis-scope`,
+`payload-gen-helper`, `skills-picker`, `graphicle`, plus optional `aegis-report`,
+`instabox-pool`, `surrealdb`) launch through `launcher.py` and retain built-in
+Python/Node fallbacks when optional runtimes are missing.
 
 ## Command tokens
 
@@ -24,14 +27,14 @@ Resolved by `redloop.mcp_bundle` when MCP config is loaded and again by
 | --- | --- | --- | --- |
 | `payload-gen-helper` | `servers/python/payload_gen_helper` | bundled Python package + index | none needed |
 | `skills-picker` | `servers/python/skills_picker` | bundled Python package + index | none needed |
-| `tool-enforcer` | `servers/python/tool_enforcer_mcp` | bundled Python package + catalog | none needed |
+| `cybersecurity-tool-enforcer` (OpenCode external) | `~/.local/bin/cyber-tool-enforcer-mcp` | external uv tool + catalog | none (bundled `tool_enforcer_mcp` source remains available) |
 | `instabox-pool` | `servers/python/instabox_pool_mcp` + `_vendor` deps | bundled Python package | none needed |
 | `aegis-scope` | `servers/js/scope-broker` + `archives/node-modules.tar.gz` | Node + bundled JS runtime | Python scope gate with audit log |
 | `aegis-report` | `servers/js/aegis-report` + shared Node archive | Node + bundled JS runtime | Python CVSS + template/report helpers |
 | `graphicle` | optional external binary detection | native `graphicle` binary if present | local Python file/symbol index with the same 16 tool names |
-| `mitm-studio` | optional native/proot backend detection | `mitmproxy-mcp` or Termux proot Ubuntu backend | HTTP engine for send/replay/flows/rules/fuzz/analysis |
+| `mitmproxy` (OpenCode external) | `~/.local/bin/mitmproxy-mcp` with `MITM_STUDIO_DIR=~/.mitm-studio` | external MITM Studio MCP | bundled `mitm-studio` launcher remains available |
 | `surrealdb` | optional external binary detection | native `surreal` binary if present | JSON document store with the same 14 tools + SurrealQL subset |
-| browser profiles | `servers/browsers/android-platform-shim.cjs` + `archives/browser-mcp.tar.gz` | Node + bundled Playwright/Chrome DevTools packages + Chromium | HTTP navigation/snapshot/network fallback for both tool catalogs |
+| `playwright` / `chrome-devtools` (OpenCode external) | `~/.local/bin/playwright-mcp`, `~/.local/bin/chrome-devtools-mcp` | external Node packages + real Chrome binary | bundled browser profiles remain available via `launcher.py` |
 
 JavaScript archives are extracted lazily into `$REDLOOP_HOME/mcp-runtime/` with a
 file lock and safe tar extraction. `graphicle` and `surrealdb` also look for

@@ -57,16 +57,6 @@ DEFAULT_LESSONS: list[dict[str, Any]] = [
 
 TOOL_LESSONS: list[tuple[str, str, str]] = [
     (
-        "invalid ports",
-        "port_check ports must be an integer array. Parse JSON arrays or comma lists before calling.",
-        "tools",
-    ),
-    (
-        "DNS lookup failed",
-        "A DNS failure means unresolved, not alive. Record the host as unresolved and do not probe it as live.",
-        "dns",
-    ),
-    (
         "MCP server",
         "Ensure the MCP server is configured and enabled before using its tools; do not silently fall back.",
         "mcp",

@@ -1,9 +1,8 @@
 import json
 import tempfile
-import threading
 import unittest
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 
 from redloop.config import Config
 from redloop.llm import MockProvider
@@ -11,7 +10,7 @@ from redloop.loop import AgentLoop
 from redloop.policy import AutoApprover, Policy
 from redloop.scope import Scope
 from redloop.session import Session
-from redloop.tools.http import build_http_tool
+from redloop.tools.base import ToolResult, ToolSpec
 from redloop.tools.misc import build_misc_tools
 from redloop.tools.registry import ToolRegistry
 from redloop.world import entities, schema
@@ -84,115 +83,63 @@ class GraphStoreTests(unittest.TestCase):
 
 
 class ProjectorTests(unittest.TestCase):
-    def test_http_projection(self):
+    def test_finding_and_mcp_projection(self):
         with tempfile.TemporaryDirectory() as tmp:
             graph = GraphStore(Path(tmp) / "graph.db")
             projector = GraphProjector(graph, scope())
-            content = json.dumps(
+            finding_content = json.dumps(
                 {
-                    "status": 200,
-                    "url": "http://127.0.0.1:8080/login?next=x",
-                    "method": "GET",
-                    "content_type": "text/html",
-                    "body_bytes": 100,
-                    "evidence_id": "ev_1",
-                    "body_preview": '<a href="/admin">admin</a>',
+                    "finding": {
+                        "id": "find_1",
+                        "title": "Cross-tenant invoice exposure",
+                        "severity": "high",
+                        "status": "confirmed",
+                        "confidence": "high",
+                        "target": "http://127.0.0.1:8080/invoices/42",
+                        "evidence_ids": ["ev_1"],
+                    }
                 }
             )
-            projector.project_tool(None, "http_request", {"url": "http://127.0.0.1:8080/login?next=x"}, content, seq=1, ref="call_1")
+            projector.project_tool(
+                None,
+                "record_finding",
+                {},
+                finding_content,
+                seq=1,
+                ref="finding_1",
+            )
             nodes = graph.list_nodes(limit=100)
             types = {n["type"] for n in nodes}
-            self.assertIn(schema.HOST, types)
-            self.assertIn(schema.SERVICE, types)
-            self.assertIn(schema.ENDPOINT, types)
-            self.assertIn(schema.PARAMETER, types)
-            self.assertIn(schema.OBSERVATION, types)
+            self.assertIn(schema.FINDING, types)
             self.assertIn(schema.EVIDENCE, types)
+            self.assertIn(schema.ENDPOINT, types)
             edge_types = {e["type"] for e in graph.list_edges(limit=100)}
-            self.assertIn(schema.RETURNS, edge_types)
+            self.assertIn(schema.AFFECTS, edge_types)
             self.assertIn(schema.SUPPORTED_BY, edge_types)
-            self.assertIn(schema.HAS_PARAMETER, edge_types)
-
-    def test_proxy_and_browser_projection(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            graph = GraphStore(Path(tmp) / "graph.db")
-            projector = GraphProjector(graph, scope())
-            proxy_content = json.dumps(
-                {
-                    "status": 200,
-                    "url": "http://127.0.0.1:8080/app?next=x",
-                    "method": "GET",
-                    "content_type": "text/html",
-                    "body_bytes": 50,
-                    "evidence_id": "ev_proxy",
-                    "body_preview": '<a href="/admin">admin</a>',
-                }
-            )
-            projector.project_tool(
-                None,
-                "proxy_control",
-                {
-                    "action": "send",
-                    "payload": {"method": "GET", "url": "http://127.0.0.1:8080/app?next=x"},
-                },
-                proxy_content,
-                seq=10,
-                ref="proxy_1",
-            )
-            nodes = graph.list_nodes(limit=100)
-            endpoints = [n for n in nodes if n["type"] == schema.ENDPOINT]
-            self.assertTrue(any(n["props"].get("path") == "/app" for n in endpoints))
-            self.assertTrue(any(n["props"].get("name") == "next" for n in nodes if n["type"] == schema.PARAMETER))
 
             projector.project_tool(
-                None,
-                "browser_open",
-                {"url": "http://127.0.0.1:8080/app"},
-                "### Page\n- Page URL: http://127.0.0.1:8080/app",
-                seq=11,
-                ref="browser_1",
+                SimpleNamespace(id="sess_1"),
+                "mcp_call",
+                {"server": "playwright", "tool": "browser_network_requests"},
+                "captured network requests",
+                seq=2,
+                ref="mcp_1",
             )
-            observations = [n for n in graph.list_nodes(limit=200) if n["type"] == schema.OBSERVATION]
-            self.assertTrue(any(str(n["props"].get("kind")) == "browser" for n in observations))
-
-    def test_dns_projection(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            graph = GraphStore(Path(tmp) / "graph.db")
-            projector = GraphProjector(graph, scope())
-            content = json.dumps({"host": "Example.COM", "addresses": ["127.0.0.1"]})
-            projector.project_tool(None, "dns_lookup", {"host": "Example.COM"}, content, seq=2)
-            edge = graph.list_edges(edge_type=schema.RESOLVES_TO)[0]
-            self.assertEqual(edge["src"], "host:example.com")
-            self.assertEqual(edge["dst"], "ip:127.0.0.1")
+            observations = [
+                n for n in graph.list_nodes(limit=200)
+                if n["type"] == schema.OBSERVATION and n["props"].get("kind") == "mcp"
+            ]
+            self.assertTrue(observations)
+            edge_types = {e["type"] for e in graph.list_edges(limit=200)}
+            self.assertIn(schema.USED_MCP, edge_types)
+            self.assertIn(schema.PRODUCED, edge_types)
 
 
 class LoopGraphTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        class Handler(BaseHTTPRequestHandler):
-            def do_GET(self):
-                self.send_response(200)
-                self.send_header("Content-Type", "text/plain")
-                self.end_headers()
-                self.wfile.write(b"graph integration")
-
-            def log_message(self, fmt, *args):
-                pass
-
-        cls.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        cls.port = cls.server.server_address[1]
-        cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
-        cls.thread.start()
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.server.shutdown()
-        cls.server.server_close()
-
-    def test_loop_projects_http_result(self):
+    def test_loop_projects_mcp_call_result(self):
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)
-            scope_obj = scope(self.port)
+            scope_obj = scope()
             config = Config.from_dict(
                 {"provider": "mock", "model": "mock", "max_turns": 4, "workspace": tmp},
                 home=home,
@@ -208,16 +155,35 @@ class LoopGraphTests(unittest.TestCase):
                 cwd=home,
             )
             graph = GraphStore(session.engagement_dir / "graph.db")
-            registry = ToolRegistry([build_http_tool(), *build_misc_tools()])
+
+            def fake_mcp_call(ctx, args):
+                return ToolResult(json.dumps({"ok": True, "action": "flows"}))
+
+            registry = ToolRegistry(
+                build_misc_tools()
+                + [
+                    ToolSpec(
+                        "mcp_call",
+                        "fake mcp",
+                        {"type": "object", "properties": {}},
+                        fake_mcp_call,
+                        action="local",
+                    )
+                ]
+            )
             provider = MockProvider(
                 [
                     {
-                        "content": "fetch",
+                        "content": "capture traffic",
                         "tool_calls": [
                             {
-                                "id": "call_http",
-                                "name": "http_request",
-                                "arguments": {"url": f"http://127.0.0.1:{self.port}/"},
+                                "id": "call_mcp",
+                                "name": "mcp_call",
+                                "arguments": {
+                                    "server": "mitmproxy",
+                                    "tool": "mitm_studio",
+                                    "arguments": {"action": "flows"},
+                                },
                             }
                         ],
                     },
@@ -238,9 +204,9 @@ class LoopGraphTests(unittest.TestCase):
             result = loop.run("test", max_turns=4)
             self.assertEqual(result, "ok")
             stats = graph.stats()
-            self.assertIn(schema.ENDPOINT, stats["node_types"])
             self.assertIn(schema.OBSERVATION, stats["node_types"])
-            self.assertIn(schema.RETURNS, stats["edge_types"])
+            self.assertIn(schema.USED_MCP, stats["edge_types"])
+            self.assertIn(schema.PRODUCED, stats["edge_types"])
 
 
 if __name__ == "__main__":

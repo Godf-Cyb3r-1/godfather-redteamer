@@ -33,11 +33,11 @@ class PolicyTests(unittest.TestCase):
         p = Policy(self.cfg(shell_mode="deny", allow_active=False, allow_mcp=False), s, DenyApprover())
         cases = [
             (spec("shell", "shell"), {"command": "curl https://example.com/"}),
-            (spec("http_request", "http"), {"url": "https://evil.com/", "method": "POST"}),
-            (spec("dns_lookup", "recon"), {"host": "evil.com"}),
+            (spec("mcp_call", "mcp"), {"server": "mitmproxy", "tool": "mitm_studio", "arguments": {"url": "https://evil.com/"}}),
+            (spec("sandboxed_shell", "shell"), {"command": "nmap -sV evil.com"}),
             (spec("mcp_call", "mcp"), {"server": "x", "tool": "y"}),
-            (spec("host_triage", "recon"), {"hosts": ["one.evil.org", "two.evil.org"]}),
-            (spec("proxy_control", "recon"), {"action": "send", "payload": {"method": "GET", "url": "https://evil.org/"}}),
+            (spec("search_payloads", "mcp"), {"query": "xss"}),
+            (spec("skill", "local"), {"name": "recon-coverage"}),
             (spec("spawn_subagent", "subagent"), {}),
         ]
         for tool_spec, args in cases:
@@ -56,7 +56,7 @@ class PolicyTests(unittest.TestCase):
         s = scope()
         p = Policy(self.cfg(allow_active=False), s, None)
         for url, method in [("https://example.com/", "POST"), ("https://evil.com/", "GET")]:
-            decision = p.evaluate(spec("http_request", "http"), {"url": url, "method": method})
+            decision = p.evaluate(spec("mcp_call", "mcp"), {"url": url, "method": method})
             self.assertEqual(decision.effect, "allow")
 
     def test_mcp_and_subagent_depth_are_allowed(self):

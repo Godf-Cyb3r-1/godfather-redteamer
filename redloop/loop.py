@@ -301,7 +301,7 @@ class AgentLoop:
                     },
                 )
                 if self.workflow is not None and not result.is_error:
-                    if call.name in {"skills_plan", "skill"}:
+                    if call.name == "skill":
                         self.workflow.skills_reviewed = True
                     if call.name == "workflow_plan":
                         self.workflow.plan_recorded = True
@@ -615,11 +615,11 @@ class AgentLoop:
             f"Coverage update: {update.get('new')} new obligation(s). "
             f"Total: {update.get('total')}.\n"
             + "\n".join(lines)
-            + "\nPlan first: 3-5 actions with obligation -> tool/action -> target -> expected signal. "
-            "Use proxy_control (MITM Studio) for HTTP and browser_open/browser_action for SPA work; "
-            "http_request is fallback only. If a tool is missing, call proxy_control action=ensure or tool_ensure, "
-            "retry once, then mark the obligation blocked with the exact capability. "
-            "Mark outcomes with update_obligation."
+            + "\nPlan first: 3-5 actions with obligation -> external tool/MCP action -> target -> expected signal. "
+            "Use tool-enforcer MCP (cybersecurity-tool-enforcer) via mcp_call to select/verify CLI tools and run them "
+            "inside Docker with sandboxed_shell(backend='docker'); use the configured Playwright, Chrome DevTools, and "
+            "mitmproxy MCP servers for browser/traffic work. If a capability is missing, record the exact blocker; "
+            "mark outcomes with update_obligation."
         )
         self.session.append("user/message", {"content": content, "source": "coverage"})
         self._say(f"[coverage] {update.get('new')} new obligation(s), total {update.get('total')}")

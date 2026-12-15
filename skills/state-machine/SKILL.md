@@ -10,7 +10,7 @@ Goal: find the transition the product assumes you will not take.
 
 ## Infer the machine
 
-From the UI, API schema, and crawl traces, list:
+From the UI, API schema, and captured traffic traces, list:
 
 - states: created, invited, pending, active, suspended, deleted
 - transitions: invite, accept, verify, upgrade, transfer, cancel, restore

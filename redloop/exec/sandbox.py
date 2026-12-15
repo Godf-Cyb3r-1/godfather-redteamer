@@ -19,12 +19,12 @@ class Sandbox:
 
 def detect() -> list[Sandbox]:
     found = []
+    if shutil.which("docker"):
+        found.append(Sandbox("docker", shutil.which("docker") or "docker", "container sandbox"))
     if shutil.which("bwrap"):
         found.append(Sandbox("bwrap", shutil.which("bwrap") or "bwrap", "bubblewrap filesystem/namespace sandbox"))
     if shutil.which("firejail"):
         found.append(Sandbox("firejail", shutil.which("firejail") or "firejail", "firejail profile sandbox"))
-    if shutil.which("docker"):
-        found.append(Sandbox("docker", shutil.which("docker") or "docker", "container sandbox"))
     return found
 
 

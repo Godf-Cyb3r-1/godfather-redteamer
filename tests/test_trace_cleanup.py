@@ -157,12 +157,13 @@ class TargetCleanupTests(unittest.TestCase):
             )
             self.assertNotIn(
                 "TARGET TRACE & LOG CLEANUP",
-                build_system_prompt("exploit", scope, off, ["shell", "http_request"]),
+                build_system_prompt("exploit", scope, off, ["shell", "mcp_call", "sandboxed_shell"]),
             )
-            prompt = build_system_prompt("exploit", scope, on, ["shell", "http_request"])
+            prompt = build_system_prompt("exploit", scope, on, ["shell", "mcp_call", "sandboxed_shell"])
             self.assertIn("TARGET TRACE & LOG CLEANUP", prompt)
             self.assertIn("shell", prompt)
-            self.assertIn("http_request", prompt)
+            self.assertIn("mcp_call", prompt)
+            self.assertIn("sandboxed_shell", prompt)
             self.assertNotIn("`cleanup_target_traces`", prompt)
 
     def test_target_cleanup_cli_flags_and_ui_toggle(self):

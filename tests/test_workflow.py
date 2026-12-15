@@ -30,15 +30,15 @@ def make_scope():
 class WorkflowGateTests(unittest.TestCase):
     def test_workflow_never_blocks_tools(self):
         workflow = WorkflowState()
-        self.assertTrue(check_workflow(workflow, "http_request")[0])
-        self.assertTrue(check_workflow(workflow, "skills_plan")[0])
+        self.assertTrue(check_workflow(workflow, "mcp_call")[0])
+        self.assertTrue(check_workflow(workflow, "mcp_list_tools")[0])
         self.assertTrue(check_workflow(workflow, "list_findings")[0])
         workflow.skills_reviewed = True
         self.assertTrue(check_workflow(workflow, "skill")[0])
-        self.assertTrue(check_workflow(workflow, "http_request")[0])
+        self.assertTrue(check_workflow(workflow, "mcp_call")[0])
         self.assertTrue(check_workflow(workflow, "workflow_plan")[0])
         workflow.plan_recorded = True
-        self.assertTrue(check_workflow(workflow, "http_request")[0])
+        self.assertTrue(check_workflow(workflow, "mcp_call")[0])
 
     def test_workflow_plan_is_optional(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -157,7 +157,7 @@ class WorkflowGateTests(unittest.TestCase):
             self.assertTrue(workflow.skills_reviewed)
             self.assertEqual(workflow.skills, ["recon-coverage"])
             self.assertEqual(workflow.lessons, ["les_test"])
-            self.assertTrue(check_workflow(workflow, "http_request")[0])
+            self.assertTrue(check_workflow(workflow, "mcp_call")[0])
 
     def test_loop_keeps_recorded_plan_across_turn(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -175,7 +175,7 @@ class WorkflowGateTests(unittest.TestCase):
             )
             http_calls = []
 
-            def fake_http(ctx, args):
+            def fake_mcp(ctx, args):
                 http_calls.append(args)
                 return ToolResult("HTTP OK")
 
@@ -183,10 +183,10 @@ class WorkflowGateTests(unittest.TestCase):
                 build_misc_tools()
                 + [
                     ToolSpec(
-                        "http_request",
+                        "mcp_call",
                         "fake",
                         {"type": "object", "properties": {}},
-                        fake_http,
+                        fake_mcp,
                         action="local",
                     )
                 ]
@@ -196,7 +196,7 @@ class WorkflowGateTests(unittest.TestCase):
                     {
                         "content": "execute the recorded plan",
                         "tool_calls": [
-                            {"name": "http_request", "arguments": {"url": "https://example.com/"}}
+                            {"name": "mcp_call", "arguments": {"url": "https://example.com/"}}
                         ],
                     },
                     {
@@ -250,7 +250,7 @@ class WorkflowGateTests(unittest.TestCase):
             )
             http_calls = []
 
-            def fake_http(ctx, args):
+            def fake_mcp(ctx, args):
                 http_calls.append(args)
                 return ToolResult("HTTP OK")
 
@@ -262,17 +262,17 @@ class WorkflowGateTests(unittest.TestCase):
                 + [
                     build_workflow_tool(),
                     ToolSpec(
-                        "skills_plan",
+                        "mcp_list_tools",
                         "fake",
                         {"type": "object", "properties": {}},
                         fake_skills,
                         action="local",
                     ),
                     ToolSpec(
-                        "http_request",
+                        "mcp_call",
                         "fake",
                         {"type": "object", "properties": {}},
-                        fake_http,
+                        fake_mcp,
                         action="local",
                     ),
                 ]
@@ -282,17 +282,17 @@ class WorkflowGateTests(unittest.TestCase):
                     {
                         "content": "try early",
                         "tool_calls": [
-                            {"name": "http_request", "arguments": {"url": "https://example.com/"}}
+                            {"name": "mcp_call", "arguments": {"url": "https://example.com/"}}
                         ],
                     },
                     {
                         "content": "review skills",
-                        "tool_calls": [{"name": "skills_plan", "arguments": {"task": "recon"}}],
+                        "tool_calls": [{"name": "mcp_list_tools", "arguments": {"task": "recon"}}],
                     },
                     {
                         "content": "try before plan",
                         "tool_calls": [
-                            {"name": "http_request", "arguments": {"url": "https://example.com/"}}
+                            {"name": "mcp_call", "arguments": {"url": "https://example.com/"}}
                         ],
                     },
                     {
@@ -311,7 +311,7 @@ class WorkflowGateTests(unittest.TestCase):
                     {
                         "content": "execute",
                         "tool_calls": [
-                            {"name": "http_request", "arguments": {"url": "https://example.com/"}}
+                            {"name": "mcp_call", "arguments": {"url": "https://example.com/"}}
                         ],
                     },
                     {

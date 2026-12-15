@@ -35,12 +35,12 @@ class LessonStoreTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             store = LessonStore(Path(tmp) / "lessons.db")
             store.observe_tool_result(
-                "port_check",
+                "mcp_call",
                 {},
-                ToolResult("invalid ports: invalid literal for int() with base 10: '[80'"),
+                ToolResult("MCP server 'playwright' is not configured"),
             )
             texts = [row["text"] for row in store.list()]
-            self.assertTrue(any("port_check ports must be an integer array" in text for text in texts))
+            self.assertTrue(any("Ensure the MCP server is configured and enabled" in text for text in texts))
 
 
 if __name__ == "__main__":
