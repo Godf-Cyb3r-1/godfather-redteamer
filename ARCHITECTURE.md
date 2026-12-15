@@ -374,7 +374,8 @@ The UI does not pre-classify messages: `RunManager.start` is invoked for every m
 
 Components:
 
-- `redloop/evolve.py` — construct the evolver prompt, collect diagnostics, snapshot the harness, resolve the model, run the `AgentLoop` with role `evolver`, verify and repair, write run metadata, and roll back snapshots.
+- `redloop/evolve.py` — `SelfEvolveAgent` is the separate evolver agent (role `evolver`, dedicated session `kind="self-evolve"`, dedicated scope, dedicated tool registry with only `evolve_*` + `skill`/`list_skills` + `finish`, no engagement tools). The module builds its prompt, preloads `skills/self-evolve/SKILL.md`, collects diagnostics, snapshots the harness, resolves the model, runs verification/repair, writes run metadata, and rolls back snapshots.
+- `skills/self-evolve/SKILL.md` — preloaded harness setup map for the evolver: repository layout/file responsibilities, current design (no built-in target wrappers; MCP tool-enforcer + Docker browser/traffic setup; narration), CLI/UI surfaces, MCP/model config, storage paths, verification commands, and change recipes. The agent uses this map instead of reading every file and is instructed to update the skill when architecture changes.
 - `redloop/tools/evolve.py` — unrestricted Self-Evolve tools: `evolve_list_files`, `evolve_search`, `evolve_read_file`, `evolve_write_file`, `evolve_patch_file`, `evolve_delete_path`, `evolve_run_command` (full host shell), `evolve_diagnostics`, plus `finish`.
 - `redloop/models.py` — named model profiles and purpose mappings in `<REDLOOP_HOME>/models.json`; raw keys supplied via CLI/UI are stored in protected files under `<REDLOOP_HOME>/keys/`. `resolve_evolve_config()` chooses the configured model (`configured`), a mapped profile (purpose `evolve`), or an explicitly named profile, with per-run CLI overrides. `test_profile()` checks a profile/model connection.
 - CLI: `redloop models list|add|remove|map|test` manages profiles/mapping; `redloop evolve` supports `--prompt`, `--recover`, `--profile`, `--model`/`--base-url`/`--api-key-*` overrides, `--root`, `--max-turns`, `--verify/--no-verify`, `--verify-command`, `--verify-rounds`, `--snapshots`, and `--rollback [id|last]`.
@@ -453,7 +454,7 @@ A skill is a Markdown file with optional YAML frontmatter. `SkillRegistry` scans
 4. `~/.redloop/skills/`
 5. the repository's built-in `skills/`
 
-The first registration of a name wins. Only `name` and `description` enter the system prompt (`skills.index_text()`); the body is loaded by the `skill` tool on demand. `list_skills` returns the catalog without loading bodies.
+The first registration of a name wins. Only `name` and `description` enter the system prompt (`skills.index_text()`); the body is loaded by the `skill` tool on demand. `list_skills` returns the catalog without loading bodies. Exception: the separate Self-Evolve agent preloads the `self-evolve` skill body into its system prompt and also has `skill`/`list_skills` tools available.
 
 Why lazy loading: a dozen skills at 2–5 KB each would consume the context before any recon starts. The index costs a few lines; the body costs tokens only when relevant.
 

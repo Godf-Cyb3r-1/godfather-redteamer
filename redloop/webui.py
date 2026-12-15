@@ -41,6 +41,7 @@ from .models import (
 from .evolve import (
     FEATURE_NAME,
     FEATURE_SUBTITLE,
+    SELF_EVOLVE_SKILL,
     default_harness_root,
     list_snapshots,
     rollback_snapshot,
@@ -1032,6 +1033,7 @@ class EvolveManager:
             "subtitle": FEATURE_SUBTITLE,
             "active": self.active(),
             "run_id": self.run_id,
+            "skill": SELF_EVOLVE_SKILL,
             "state": self.state if self.active() or self.state != "idle" else ("running" if self.active() else self.state),
             "started_at": self.started_at,
             "returncode": self.process.poll() if self.process is not None else self.returncode,

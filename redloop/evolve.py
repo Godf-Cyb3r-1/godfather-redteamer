@@ -28,15 +28,16 @@ from .models import build_provider, resolve_evolve_config
 from .policy import AutoApprover, Policy
 from .scope import Scope
 from .session import Session
-from .tools.base import ToolContext
+from .skills import SkillRegistry, build_skill_tools
 from .tools.evolve import build_evolve_tools
 from .tools.misc import build_misc_tools
 from .tools.registry import ToolRegistry
-from .util import ensure_dir, iso_ts, json_dumps, sha256_text
+from .util import ensure_dir, iso_ts
 
 FEATURE_NAME = "Self-Evolve"
 FEATURE_SUBTITLE = "Self-recovery & self-upgrade"
 EVOLVE_ROLE = "evolver"
+SELF_EVOLVE_SKILL = "self-evolve"
 DEFAULT_RECOVER_PROMPT = (
     "Diagnose and repair the harness so it is healthy. Fix failing checks/tests and broken components "
     "without removing required functionality. Make the changes directly and verify them."
@@ -68,6 +69,19 @@ def default_harness_root() -> Path:
     if (cwd / "redloop").is_dir():
         return cwd
     return package_root
+
+
+def load_self_evolve_skill(root: Path | str | None = None) -> tuple[SkillRegistry, Any]:
+    """Load the built-in Self-Evolve setup map (with package fallback)."""
+    roots: list[Path] = []
+    if root is not None:
+        roots.append(Path(root).resolve() / "skills")
+    package_skills = Path(__file__).resolve().parent.parent / "skills"
+    if package_skills not in roots:
+        roots.append(package_skills)
+    registry = SkillRegistry(roots)
+    skill = registry.get(SELF_EVOLVE_SKILL) or registry.find("self evolve")
+    return registry, skill
 
 
 def evolve_root(home: Path | str) -> Path:
@@ -572,9 +586,16 @@ def build_evolve_system_prompt(
     tool_names: list[str],
     *,
     model_profile: str = "configured",
+    skill: Any = None,
 ) -> str:
     diagnostics_text = json.dumps(diagnostics, indent=2, default=str)[:18000]
-    mode_label = "SELF-RECOVERY (diagnose and repair)" if mode == "recover" else "SELF-UPGRADE (change/upgrade the harness)"
+    if mode == "recover":
+        mode_label = "SELF-RECOVERY (diagnose and repair)"
+    else:
+        mode_label = "SELF-UPGRADE (change/upgrade the harness)"
+    skill_name = getattr(skill, "name", "") or "(missing)"
+    skill_path = getattr(skill, "path", "") or "(not found)"
+    skill_body = getattr(skill, "body", "") or "(Self-Evolve setup skill not found; inspect the repo map carefully.)"
     return (
         JAX_PREAMBLE
         + "\n\n"
@@ -584,10 +605,19 @@ MODE: {mode_label}
 HARNESS ROOT: {root}
 SNAPSHOT: {snapshot_id or '(disabled)'}  (restore later with `redloop evolve --rollback {snapshot_id or 'last'}`)
 MODEL PROFILE: {model_profile} · {config.provider}/{config.model} @ {config.base_url}
+PRELOADED SETUP SKILL: {skill_name} · {skill_path}
 
 YOUR JOB
 Turn the operator's prompt into real, completed changes to the RedLoop harness itself.
 You have UNRESTRICTED control over the harness design: application code, tools, prompts, roles, system prompts, UI/HTML/JS/CSS, MCP configuration, model profiles/mappings, skills, docs, tests, configuration, dependencies, scripts, or host setup. Do not limit yourself to safe or cosmetic changes: make the full design/behavior change the operator asks for, including removals, rewrites, architectural changes, and new subsystems.
+
+HARNESS SETUP SKILL (preloaded: {skill_name})
+The setup map below is already loaded so you do not need to read every file. Use it
+as your navigation map, read only the files relevant to the request, and update
+`skills/self-evolve/SKILL.md` whenever your change alters the architecture, CLI, UI,
+tools, MCP/model setup, storage, or Self-Evolve itself.
+
+{skill_body}
 
 NARRATE BEFORE ACTING (mandatory)
 Before every tool call, write one or two short sentences saying what you are about
@@ -615,6 +645,114 @@ DIAGNOSTICS AT START
     )
 
 
+class SelfEvolveAgent:
+    """Separate dedicated agent for Self-Evolve (own role, registry, prompt, skill).
+
+    This agent is intentionally independent of the engagement role sets and
+    tools: it has no target-testing tools, a dedicated scope/session
+    (`kind="self-evolve"`), and only the unrestricted `evolve_*` tools, the
+    `skill`/`list_skills` tools, and `finish`. The `self-evolve` setup skill is
+    preloaded into its system prompt so it does not need to read every file.
+    """
+
+    def __init__(
+        self,
+        config: Config,
+        *,
+        root: Path | str,
+        home: Path | str,
+        run_id: str,
+        mode: str,
+        diagnostics: dict[str, Any],
+        snapshot_id: str,
+        recorder: EvolveRecorder,
+        provider: Any = None,
+        printer: Any = None,
+        model_profile: str = "configured",
+        task: str = "",
+    ):
+        self.config = config
+        self.root = Path(root).resolve()
+        self.home = Path(home).expanduser()
+        self.run_id = run_id
+        self.mode = mode
+        self.diagnostics = diagnostics
+        self.snapshot_id = snapshot_id
+        self.recorder = recorder
+        self.skill_registry, self.skill = load_self_evolve_skill(self.root)
+        self.skill_name = getattr(self.skill, "name", "") or SELF_EVOLVE_SKILL
+        self.skill_path = getattr(self.skill, "path", "") or ""
+        self.registry = self._build_registry()
+        self.scope = Scope(
+            {
+                "engagement": "self-evolve",
+                "authorized_by": "operator",
+                "targets": [],
+                "target_nature": "real",
+            }
+        )
+        self.system_prompt = build_evolve_system_prompt(
+            self.root,
+            self.config,
+            self.mode,
+            self.snapshot_id,
+            self.diagnostics,
+            self.registry.names(),
+            model_profile=model_profile,
+            skill=self.skill,
+        )
+        task_text = task or f"[Self-Evolve · {self.mode}] {self.run_id}"
+        self.session = Session.create(
+            home=self.home,
+            task=task_text,
+            role=EVOLVE_ROLE,
+            provider_name=self.config.provider,
+            model=self.config.model,
+            scope=self.scope,
+            system_prompt=self.system_prompt,
+            cwd=self.root,
+        )
+        try:
+            self.session.update_meta(
+                kind="self-evolve",
+                evolve_run_id=self.run_id,
+                evolve_mode=self.mode,
+                snapshot_id=self.snapshot_id,
+                evolve_profile=model_profile,
+                evolve_skill=self.skill_name,
+                evolve_skill_path=self.skill_path,
+            )
+        except Exception:
+            pass
+        self.provider = provider if provider is not None else build_provider(self.config)
+        self.policy = Policy(self.config, self.scope, AutoApprover(True))
+        from .loop import AgentLoop
+
+        self.loop = AgentLoop(
+            session=self.session,
+            provider=self.provider,
+            registry=self.registry,
+            scope=self.scope,
+            config=self.config,
+            role=EVOLVE_ROLE,
+            policy=self.policy,
+            system_prompt=self.system_prompt,
+            depth=0,
+        )
+        if printer is not None:
+            self.loop.printer = printer
+
+    def _build_registry(self) -> ToolRegistry:
+        specs = list(build_evolve_tools(self.root, self.recorder))
+        specs.extend(build_misc_tools())
+        if self.skill_registry is not None:
+            specs.extend(build_skill_tools(self.skill_registry))
+        return ToolRegistry(specs)
+
+    def run(self, prompt: str, max_turns: int = 30) -> str:
+        return self.loop.run(prompt, max_turns=max_turns)
+
+
 @dataclass
 class EvolveResult:
     run_id: str
@@ -631,6 +769,7 @@ class EvolveResult:
     diagnostics: dict[str, Any] = field(default_factory=dict)
     created_at: str = ""
     max_turns: int = 0
+    skill: str = SELF_EVOLVE_SKILL
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -648,6 +787,7 @@ class EvolveResult:
             "diagnostics": self.diagnostics,
             "created_at": self.created_at,
             "max_turns": self.max_turns,
+            "skill": self.skill,
         }
 
 
@@ -712,6 +852,7 @@ def run_evolve(
         "profile": model_meta["profile"],
         "model": evolve_cfg.model,
         "base_url": evolve_cfg.base_url,
+        "skill": SELF_EVOLVE_SKILL,
     }
     snapshot_meta: dict[str, Any] | None = None
     snapshot_dir: Path | None = None
@@ -723,67 +864,25 @@ def run_evolve(
         snapshot_dir=snapshot_dir,
         backup_dir=runs_root(home) / run_id / "backups",
     )
-    registry = ToolRegistry(build_evolve_tools(harness_root, recorder) + build_misc_tools())
-    scope = Scope(
-        {
-            "engagement": "self-evolve",
-            "authorized_by": "operator",
-            "targets": [],
-            "target_nature": "real",
-        }
-    )
-    system_prompt = build_evolve_system_prompt(
-        harness_root,
+    agent = SelfEvolveAgent(
         evolve_cfg,
-        mode,
-        run_id if snapshot else "",
-        diagnostics,
-        registry.names(),
-        model_profile=model_meta["profile"],
-    )
-    task = f"[Self-Evolve · {mode}] {prompt[:180]}"
-    session = Session.create(
+        root=harness_root,
         home=home,
-        task=task,
-        role=EVOLVE_ROLE,
-        provider_name=evolve_cfg.provider,
-        model=evolve_cfg.model,
-        scope=scope,
-        system_prompt=system_prompt,
-        cwd=harness_root,
-    )
-    try:
-        session.update_meta(
-            kind="self-evolve",
-            evolve_run_id=run_id,
-            evolve_mode=mode,
-            snapshot_id=run_id if snapshot else "",
-            evolve_profile=model_meta["profile"],
-        )
-    except Exception:
-        pass
-    if provider is None:
-        provider = build_provider(evolve_cfg)
-    policy = Policy(evolve_cfg, scope, AutoApprover(True))
-    from .loop import AgentLoop
-
-    loop = AgentLoop(
-        session=session,
+        run_id=run_id,
+        mode=mode,
+        diagnostics=diagnostics,
+        snapshot_id=run_id if snapshot else "",
+        recorder=recorder,
         provider=provider,
-        registry=registry,
-        scope=scope,
-        config=evolve_cfg,
-        role=EVOLVE_ROLE,
-        policy=policy,
-        system_prompt=system_prompt,
-        depth=0,
+        printer=printer,
+        model_profile=model_meta["profile"],
+        task=f"[Self-Evolve · {mode}] {prompt[:180]}",
     )
-    if printer is not None:
-        loop.printer = printer
+    session = agent.session
 
     summary = ""
     try:
-        summary = loop.run(prompt, max_turns=max_turns)
+        summary = agent.run(prompt, max_turns=max_turns)
         verification: dict[str, Any] = {}
         if verify:
             rounds = 0
@@ -799,7 +898,7 @@ def run_evolve(
                     "Repair the harness so verification passes. Use your tools to inspect and fix the root cause, "
                     "then run verification again and call finish with the updated summary."
                 )
-                summary = loop.run(feedback, max_turns=max(4, min(int(max_turns), 15)))
+                summary = agent.run(feedback, max_turns=max(4, min(int(max_turns), 15)))
             status = "completed" if verification.get("ok") else "verification_failed"
         else:
             verification = {"ok": None, "skipped": True, "steps": [], "note": "verification disabled"}
@@ -842,5 +941,6 @@ def run_evolve(
             model=evolve_cfg.model,
             profile=model_meta["profile"],
             session_id=session.id,
+            evolve_skill=SELF_EVOLVE_SKILL,
         )
     return result

@@ -13,11 +13,15 @@ from unittest.mock import patch
 from redloop.cli import build_parser, main
 from redloop.config import Config
 from redloop.evolve import (
+    EVOLVE_ROLE,
     FEATURE_NAME,
+    SELF_EVOLVE_SKILL,
     EvolveRecorder,
+    SelfEvolveAgent,
     collect_diagnostics,
     create_snapshot,
     list_snapshots,
+    load_self_evolve_skill,
     rollback_snapshot,
     run_evolve,
     snapshot_diff,
@@ -232,6 +236,95 @@ class SnapshotTests(unittest.TestCase):
             self.assertEqual(outside.read_text(), "before\n")
 
 
+class SelfEvolveSkillAndAgentTests(unittest.TestCase):
+    def test_self_evolve_skill_file_is_clear_and_loaded(self):
+        from redloop.skills import parse_skill
+
+        skill_path = Path(__file__).resolve().parent.parent / "skills" / "self-evolve" / "SKILL.md"
+        skill = parse_skill(skill_path)
+        self.assertIsNotNone(skill)
+        self.assertEqual(skill.name, SELF_EVOLVE_SKILL)
+        for marker in (
+            "redloop/evolve.py",
+            "redloop/tools/evolve.py",
+            "redloop/webui.py",
+            "redloop/ui_assets.py",
+            "mcp.local.json",
+            "python3 -m unittest discover -s tests",
+            "SelfEvolveAgent",
+            "NARRATE BEFORE ACTING",
+            "skills/self-evolve/SKILL.md",
+        ):
+            self.assertIn(marker, skill.body)
+        registry, loaded = load_self_evolve_skill(Path(tempfile.gettempdir()))
+        self.assertEqual(loaded.name, SELF_EVOLVE_SKILL)
+        self.assertIn(SELF_EVOLVE_SKILL, registry.names())
+
+    def test_separate_evolver_agent_registry_and_preloaded_prompt(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / "home"
+            root = Path(tmp) / "harness"
+            (root / "redloop").mkdir(parents=True)
+            cfg = Config.from_dict(
+                {
+                    "provider": "mock",
+                    "model": "mock",
+                    "base_url": "http://localhost/v1",
+                    "workspace": str(root),
+                },
+                home=home,
+            )
+            diagnostics = collect_diagnostics(root)
+            recorder = EvolveRecorder(root)
+            provider = MockProvider(
+                [
+                    {
+                        "content": "done",
+                        "tool_calls": [
+                            {"id": "f1", "name": "finish", "arguments": {"summary": "ok"}}
+                        ],
+                    }
+                ]
+            )
+            agent = SelfEvolveAgent(
+                cfg,
+                root=root,
+                home=home,
+                run_id="run-test",
+                mode="upgrade",
+                diagnostics=diagnostics,
+                snapshot_id="run-test",
+                recorder=recorder,
+                provider=provider,
+                model_profile="configured",
+                task="[Self-Evolve] inspect",
+            )
+            self.assertEqual(agent.session.meta.get("role"), EVOLVE_ROLE)
+            self.assertEqual(agent.session.meta.get("kind"), "self-evolve")
+            self.assertEqual(agent.session.meta.get("evolve_skill"), SELF_EVOLVE_SKILL)
+            self.assertIn("HARNESS SETUP SKILL (preloaded: self-evolve)", agent.system_prompt)
+            self.assertIn("redloop/evolve.py", agent.system_prompt)
+            self.assertIn("do not need to read every file", agent.system_prompt)
+            names = set(agent.registry.names())
+            for name in (
+                "evolve_list_files",
+                "evolve_search",
+                "evolve_read_file",
+                "evolve_write_file",
+                "evolve_patch_file",
+                "evolve_delete_path",
+                "evolve_run_command",
+                "evolve_diagnostics",
+                "skill",
+                "list_skills",
+                "finish",
+            ):
+                self.assertIn(name, names)
+            for name in ("record_finding", "mcp_call", "shell", "sandboxed_shell"):
+                self.assertNotIn(name, names, f"evolver must stay separate from engagement tool {name}")
+            self.assertEqual(agent.run("noop", max_turns=2), "ok")
+
+
 class EvolveRunTests(unittest.TestCase):
     def _config(self, home: Path, root: Path) -> Config:
         cfg_path = home / "config.json"
@@ -295,7 +388,10 @@ class EvolveRunTests(unittest.TestCase):
             session = Session.load(home, result.session_id)
             self.assertEqual(session.meta.get("role"), "evolver")
             self.assertEqual(session.meta.get("kind"), "self-evolve")
+            self.assertEqual(session.meta.get("evolve_skill"), "self-evolve")
+            self.assertEqual(result.skill, "self-evolve")
             self.assertIn("NARRATE BEFORE ACTING (mandatory)", session.meta.get("system_prompt") or "")
+            self.assertIn("HARNESS SETUP SKILL (preloaded: self-evolve)", session.meta.get("system_prompt") or "")
 
             # Rollback restores the harness to the pre-run snapshot.
             rolled = rollback_snapshot(home, result.snapshot_id)
@@ -544,6 +640,8 @@ class EvolveWebUITests(unittest.TestCase):
             "mpSave",
             "evolveSnapshots",
             "Start Self-Evolve",
+            "preloaded setup skill",
+            "Separate <b>evolver</b> agent",
         ):
             self.assertIn(marker, UI_HTML)
         with tempfile.TemporaryDirectory() as tmp:
@@ -552,6 +650,7 @@ class EvolveWebUITests(unittest.TestCase):
             manager = EvolveManager(home, base)
             status = manager.status()
             self.assertEqual(status["feature"], FEATURE_NAME)
+            self.assertEqual(status["skill"], SELF_EVOLVE_SKILL)
             self.assertIn("snapshots", status)
             self.assertEqual(status["models"]["evolve_profile"], "configured")
             added = manager.models_action(

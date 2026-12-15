@@ -848,7 +848,9 @@ Depth is limited by `max_subagent_depth` (default 1).
 
 ## Self-Evolve — self-recovery & self-upgrade
 
-**Self-Evolve** lets a model recover or upgrade any part of RedLoop from an operator prompt. It runs a dedicated unrestricted evolver agent against the harness root: source code, prompts, roles, tools, UI, MCP configuration, model profiles/mappings, skills, docs, tests, configuration, dependencies, scripts, or host setup. It is intentionally not limited to safe/cosmetic edits — the operator's prompt is the specification.
+**Self-Evolve** lets a model recover or upgrade any part of RedLoop from an operator prompt. It runs a **separate unrestricted evolver agent** (`redloop/evolve.py::SelfEvolveAgent`, role `evolver`) with its own session (`kind="self-evolve"`), scope, prompt, and tool registry (no engagement tools): source code, prompts, roles, tools, UI, MCP configuration, model profiles/mappings, skills, docs, tests, configuration, dependencies, scripts, or host setup. It is intentionally not limited to safe/cosmetic edits — the operator's prompt is the specification.
+
+**Preloaded setup skill:** every Self-Evolve run automatically injects `skills/self-evolve/SKILL.md` into the evolver prompt. It is a clear map of the current harness — repository layout and file responsibilities, CLI/UI surfaces, MCP/model configuration, storage paths, Self-Evolve contract, verification commands, and change recipes — so the agent does not need to read every file. It reads only the targeted files relevant to your prompt, and is instructed to update the skill whenever it changes the architecture.
 
 It supports both **self-upgrade** (change/extend/redesign the harness) and **self-recovery** (collect diagnostics, including compile checks and the unit suite, then repair the harness). Every run takes a pre-run snapshot so changes can be rolled back; verification runs compile/tests and can feed failures back to the agent for repair rounds.
 
@@ -893,7 +895,7 @@ Snapshots live under `<REDLOOP_HOME>/evolve/snapshots/`; rollback restores the h
 
 The header **SE** button (and the **Self-Evolve** rail card) opens the Self-Evolve panel:
 
-- prompt + mode (`Upgrade / change harness` or `Recover / repair harness`)
+- prompt + mode (`Upgrade / change harness` or `Recover / repair harness`), noting the separate evolver agent preloads the `self-evolve` setup skill
 - model profile selector (configured model or any saved profile), profile manager (save, test connection, map as Self-Evolve default, remove)
 - verify + auto-repair toggle and map-default toggle
 - live output log and **Recovery Snapshots** list with one-click rollback
@@ -960,6 +962,7 @@ skills/
   recon-coverage/SKILL.md
   evidence-discipline/SKILL.md
   chain-analysis/SKILL.md
+  self-evolve/SKILL.md   # preloaded harness setup map for the Self-Evolve agent
 ```
 
 Frontmatter:

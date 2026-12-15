@@ -324,7 +324,7 @@ UI_HTML = r"""<!doctype html>
   <div class="sheet" style="width:min(860px,calc(100vw - 28px))">
     <header><h2>Self-Evolve <span class="pill">self-recovery &amp; self-upgrade</span></h2><button class="iconbtn close" id="closeEvolve" aria-label="Close">✕</button></header>
     <div class="body" id="evolveBody">
-      <div class="field"><label>Prompt — what should the harness change or recover?</label><textarea id="evolvePrompt" rows="4" placeholder="Example: add a plugin system / redesign the UI / repair the failing checks / remove X and replace it with Y…"></textarea></div>
+      <div class="field"><label>Prompt — what should the harness change or recover?</label><textarea id="evolvePrompt" rows="4" placeholder="Example: add a plugin system / redesign the UI / repair the failing checks / remove X and replace it with Y…"></textarea><div class="small">Separate <b>evolver</b> agent · preloaded setup skill <b>self-evolve</b> is injected automatically so it starts from a harness map instead of reading every file.</div></div>
       <div class="grid2">
         <div class="field"><label>Mode</label><select id="evolveMode"><option value="upgrade">Upgrade / change harness</option><option value="recover">Recover / repair harness</option></select></div>
         <div class="field"><label>Model profile</label><select id="evolveProfile"></select><div class="small" id="evolveModelInfo">Choose the configured model or any saved profile.</div></div>
@@ -699,7 +699,7 @@ async function refreshEvolve() {
     $('evolveStatusPill').className = 'pill ' + (d.active ? 'live' : (d.state === 'failed' ? 'error' : ''));
     $('evolveStop').style.display = d.active ? 'inline-block' : 'none';
     $('evolveStart').disabled = !!d.active;
-    $('evolveRootTip').textContent = d.root ? 'root: ' + d.root : '';
+    $('evolveRootTip').textContent = d.root ? ('root: ' + d.root + (d.skill ? ' · setup skill: ' + d.skill : '')) : '';
     const logEl = $('evolveLog');
     const text = d.log || '';
     if (logEl.textContent !== text) { logEl.textContent = text || 'No Self-Evolve run yet.'; logEl.parentElement.scrollTop = logEl.parentElement.scrollHeight; }
