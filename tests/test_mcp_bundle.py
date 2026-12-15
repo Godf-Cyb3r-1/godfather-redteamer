@@ -5,6 +5,7 @@ import sys
 import tempfile
 import threading
 import unittest
+from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -65,7 +66,15 @@ class _LocalHTTPServer:
         self.server.server_close()
 
 
-class BundleAssetTests(unittest.TestCase):
+class _TempDirMixin:
+    @contextmanager
+    def _tempdir(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        yield directory.name
+
+
+class BundleAssetTests(_TempDirMixin, unittest.TestCase):
     def test_bundle_assets_present(self):
         for name in ("node-modules.tar.gz", "browser-mcp.tar.gz"):
             archive = BUNDLE_DIR / "archives" / name
@@ -82,7 +91,7 @@ class BundleAssetTests(unittest.TestCase):
             self.assertTrue((BUNDLE_DIR / "fallbacks" / f"{module}.py").is_file())
 
     def test_config_expands_bundle_tokens(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with self._tempdir() as tmp:
             home = Path(tmp)
             loaded = load_mcp_config(REPO_ROOT / "mcp.local.json", home=home)
             enabled = loaded["mcp_servers"]
@@ -96,13 +105,13 @@ class BundleAssetTests(unittest.TestCase):
                     self.assertNotIn("{python}", str(part))
                     self.assertNotIn("{redloop_home}", str(part))
                 self.assertTrue(Path(str(command[0])).exists(), command)
-                self.assertIn(str(LAUNCHER), [str(part) for part in command], name)
+                self.assertIn(LAUNCHER.resolve(), [Path(str(part)).resolve() for part in command], name)
                 self.assertTrue(Path(str(command[1])).is_file(), command)
             skills = enabled["skills-picker"]["env"]["SKILLS_PICKER_INDEX"]
             self.assertTrue(Path(skills).is_file())
             self.assertNotIn("{bundle}", skills)
             mitm_ensure = enabled["mitm-studio"]["ensure"]
-            self.assertIn(str(LAUNCHER), [str(part) for part in mitm_ensure["command"]])
+            self.assertIn(LAUNCHER.resolve(), [Path(str(part)).resolve() for part in mitm_ensure["command"]])
             self.assertNotIn("{bundle}", json.dumps(mitm_ensure))
 
             expanded = expand_server_config(
@@ -115,7 +124,7 @@ class BundleAssetTests(unittest.TestCase):
                 home=home,
             )
             self.assertEqual(expanded["command"][0], sys.executable)
-            self.assertEqual(expanded["command"][1], str(LAUNCHER))
+            self.assertEqual(Path(expanded["command"][1]).resolve(), LAUNCHER.resolve())
             self.assertEqual(expanded["args"][1], str(home))
             self.assertEqual(expanded["args"][3], str(Path.home()))
             self.assertEqual(expanded["args"][5], os.getcwd())
@@ -154,14 +163,14 @@ class BundleAssetTests(unittest.TestCase):
         self.assertIn("smoke", completed.stdout)
 
 
-class BundledServerTests(unittest.TestCase):
+class BundledServerTests(_TempDirMixin, unittest.TestCase):
     def _start(self, client):
         self.addCleanup(client.close)
         client.start()
         return client
 
     def test_bundled_python_servers_handshake_and_stats(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with self._tempdir() as tmp:
             home = Path(tmp)
             cfg = Config.from_dict(
                 {"mcp_servers": json.loads((REPO_ROOT / "mcp.local.json").read_text())["servers"]},
@@ -193,7 +202,7 @@ class BundledServerTests(unittest.TestCase):
             self.assertEqual(len(instabox.list_tools()), 25)
 
     def test_aegis_scope_fallback_scope_gate(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with self._tempdir() as tmp:
             tmp_path = Path(tmp)
             client = _client(
                 "aegis-scope",
@@ -220,7 +229,7 @@ class BundledServerTests(unittest.TestCase):
             self.assertTrue((tmp_path / "audit.jsonl").is_file())
 
     def test_graphicle_fallback_local_index(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with self._tempdir() as tmp:
             project = Path(tmp) / "project"
             project.mkdir()
             (project / "example.py").write_text(
@@ -249,7 +258,7 @@ class BundledServerTests(unittest.TestCase):
             self.assertEqual(stats["mode"], "builtin-local-index")
 
     def test_mitm_fallback_send_status_and_rules(self):
-        with _LocalHTTPServer() as httpd, tempfile.TemporaryDirectory() as tmp:
+        with _LocalHTTPServer() as httpd, self._tempdir() as tmp:
             client = _client(
                 "mitm-studio",
                 env={"REDLOOP_MCP_FORCE_FALLBACK": "1"},
@@ -282,7 +291,7 @@ class BundledServerTests(unittest.TestCase):
             self.assertGreaterEqual(flows["total"], 1)
 
     def test_surrealdb_fallback_crud_and_query(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with self._tempdir() as tmp:
             client = _client(
                 "surrealdb",
                 "mcp",
@@ -316,7 +325,7 @@ class BundledServerTests(unittest.TestCase):
             self.assertEqual([row["name"] for row in remaining], ["Alice"])
 
     def test_browser_fallbacks_navigate_and_snapshot(self):
-        with _LocalHTTPServer() as httpd, tempfile.TemporaryDirectory() as tmp:
+        with _LocalHTTPServer() as httpd, self._tempdir() as tmp:
             playwright = _client(
                 "playwright",
                 "--headless",
