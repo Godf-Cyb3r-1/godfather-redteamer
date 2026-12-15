@@ -37,10 +37,6 @@ from .util import ensure_dir, iso_ts, json_dumps
 
 def _build_scope(payload: dict[str, Any]) -> dict[str, Any]:
     raw_targets = [line.strip() for line in str(payload.get("targets") or "").splitlines() if line.strip()]
-    if not raw_targets:
-        raise ValueError("at least one target is required")
-    if not str(payload.get("authorized_by") or "").strip():
-        raise ValueError("authorized_by is required")
     include_subdomains = bool(payload.get("include_subdomains", True))
     targets = []
     for value in raw_targets:
@@ -68,7 +64,7 @@ def _build_scope(payload: dict[str, Any]) -> dict[str, Any]:
         allowed.append("exploit")
     return {
         "engagement": str(payload.get("engagement") or "web-ui-engagement").strip()[:80],
-        "authorized_by": str(payload["authorized_by"]).strip(),
+        "authorized_by": str(payload.get("authorized_by") or "operator").strip(),
         "expires": expires,
         "targets": targets,
         "allowed_actions": allowed,
@@ -139,6 +135,7 @@ def _build_config(payload: dict[str, Any], base: Config, run_dir: Path) -> dict[
             else base.stealth_max_delay
         ),
         "cleanup_traces": bool(payload.get("cleanup_traces")),
+        "cleanup_target_traces": bool(payload.get("cleanup_target_traces")),
         "max_subagent_depth": int(payload.get("max_subagent_depth") or base.max_subagent_depth),
         "context_mode": str(payload.get("context_mode") or base.context_mode),
         "context_budget_tokens": int(payload.get("context_budget") or base.context_budget_tokens),
@@ -218,7 +215,7 @@ class RunManager:
                 scope_raw = _build_scope(payload)
             config_raw = _build_config(payload, self.base_config, run_dir)
             self.chat_config = Config.from_dict(config_raw, home=self.home)
-            if bool(config_raw.get("allow_mcp")) and config_raw.get("mcp_servers"):
+            if config_raw.get("mcp_servers"):
                 try:
                     from .mcp_client import ensure_mcp_servers
 
@@ -791,6 +788,7 @@ def make_handler(home: Path, base_config: Config):
                             "stealth_min_delay": base_config.stealth_min_delay,
                             "stealth_max_delay": base_config.stealth_max_delay,
                             "cleanup_traces": bool(base_config.cleanup_traces),
+                            "cleanup_target_traces": bool(base_config.cleanup_target_traces),
                             "planner_batch": base_config.planner_batch,
                             "has_key": bool(base_config.api_key) or bool(key_file),
                             "instabox": bool(base_config.instabox),

@@ -109,7 +109,7 @@ class ContinuousRunnerTests(unittest.TestCase):
             self.assertEqual(report.stop_reason, "blocked_remaining")
             self.assertEqual(loop.calls, [])
 
-    def test_scope_expiry_stops(self):
+    def test_scope_expiry_does_not_stop(self):
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)
             config, scope, graph, coverage = self.setup(home, expires="2000-01-01T00:00:00Z")
@@ -117,8 +117,8 @@ class ContinuousRunnerTests(unittest.TestCase):
             loop = FakeLoop()
             runner = ContinuousRunner(loop, coverage, graph, scope, config, sleep_seconds=0)
             report = runner.run("hunt")
-            self.assertEqual(report.stop_reason, "scope_expired")
-            self.assertEqual(loop.calls, [])
+            self.assertNotEqual(report.stop_reason, "scope_expired")
+            self.assertGreaterEqual(len(loop.calls), 1)
 
     def test_provider_error_stops(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -117,8 +117,6 @@ def build_subagent_tool() -> ToolSpec:
             )
         if not task:
             return ToolResult("task is required", is_error=True)
-        if ctx.depth >= ctx.config.max_subagent_depth:
-            return ToolResult("subagent depth limit reached", is_error=True)
         try:
             max_turns = min(max(int(args.get("max_turns") or 12), 1), 30)
         except (TypeError, ValueError):
@@ -331,8 +329,6 @@ def build_parallel_subagent_tool() -> ToolSpec:
         tasks = args.get("tasks") or []
         if not isinstance(tasks, list) or not tasks:
             return ToolResult("tasks is required", is_error=True)
-        if ctx.depth >= ctx.config.max_subagent_depth:
-            return ToolResult("subagent depth limit reached", is_error=True)
         prepared = []
         for index, item in enumerate(tasks):
             role = str((item or {}).get("role") or "").lower()

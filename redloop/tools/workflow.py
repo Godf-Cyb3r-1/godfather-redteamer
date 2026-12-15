@@ -13,12 +13,6 @@ def build_workflow_tool() -> ToolSpec:
         workflow = ctx.workflow
         if workflow is None:
             return ToolResult("workflow state is not enabled for this run", is_error=True)
-        if not workflow.skills_reviewed:
-            return ToolResult(
-                "Call skills_plan(task=...) or skill(id=...) and review the skill output first.",
-                is_error=True,
-                meta={"workflow_gate": True},
-            )
         objective = str(args.get("objective") or "").strip()
         steps = [str(item).strip() for item in (args.get("steps") or []) if str(item).strip()]
         skills = [str(item).strip() for item in (args.get("skills") or []) if str(item).strip()]
@@ -30,16 +24,6 @@ def build_workflow_tool() -> ToolSpec:
             return ToolResult("steps must contain at least one action", is_error=True)
         if not skills:
             skills = ["none"]
-        if ctx.lessons is not None:
-            applicable = ctx.lessons.top(limit=10)
-            applicable_ids = {str(row["id"]) for row in applicable}
-            if applicable_ids and not (set(cited_lessons) & applicable_ids):
-                return ToolResult(
-                    "Cite at least one applicable learned lesson ID in `lessons` "
-                    "(see [LEARNED LESSONS] in the prompt) before recording the plan.",
-                    is_error=True,
-                    meta={"workflow_gate": True},
-                )
         workflow.objective = objective
         workflow.skills = skills
         workflow.steps = steps
@@ -72,8 +56,8 @@ def build_workflow_tool() -> ToolSpec:
     return ToolSpec(
         name="workflow_plan",
         description=(
-            "Record the mandatory workflow plan after reviewing skills. "
-            "Provide the objective, skills used, learned lesson IDs being applied, "
+            "Optionally record a workflow plan. "
+            "Provide the objective, skills used, lesson IDs being applied, "
             "ordered steps, and obligation IDs."
         ),
         parameters={

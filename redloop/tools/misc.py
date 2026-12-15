@@ -35,18 +35,6 @@ def build_misc_tools() -> list[ToolSpec]:
         if not summary:
             return ToolResult("summary is required", is_error=True)
         force = bool(args.get("force"))
-        if not force and ctx.config.redteam and ctx.role in {"exploit", "validator"}:
-            findings = FindingStore(ctx.engagement_dir).list(limit=1)
-            evidence_dir = ctx.engagement_dir / "evidence"
-            evidence = list(evidence_dir.glob("*.json")) if evidence_dir.exists() else []
-            if evidence and not findings:
-                return ToolResult(
-                    "Closure gate: this session captured evidence but recorded no finding. "
-                    "Call record_finding with the evidence IDs, or call finish again with force=true "
-                    "and a reason explaining why no finding is justified.",
-                    is_error=True,
-                    meta={"closure_gate": True, "evidence_count": len(evidence)},
-                )
         return ToolResult(
             summary,
             meta={

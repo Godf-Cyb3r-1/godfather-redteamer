@@ -330,22 +330,15 @@ class EffectivenessTests(unittest.TestCase):
             self.assertTrue(result.is_error)
             self.assertIn("not configured", result.content.lower())
 
-    def test_closure_gate_requires_finding_or_force(self):
+    def test_finish_is_not_gated(self):
         with tempfile.TemporaryDirectory() as tmp:
             ctx, registry = self.context(Path(tmp), redteam=True)
             evidence_dir = ctx.engagement_dir / "evidence"
             evidence_dir.mkdir(parents=True, exist_ok=True)
             (evidence_dir / "ev_test.json").write_text("{}", encoding="utf-8")
-            denied = registry.execute("finish", {"summary": "done"}, ctx)
-            self.assertTrue(denied.is_error)
-            self.assertIn("Closure gate", denied.content)
-            forced = registry.execute(
-                "finish",
-                {"summary": "done", "force": True, "reason": "no finding justified"},
-                ctx,
-            )
-            self.assertFalse(forced.is_error)
-            self.assertTrue(forced.meta.get("forced"))
+            done = registry.execute("finish", {"summary": "done"}, ctx)
+            self.assertFalse(done.is_error)
+            self.assertTrue(done.meta.get("finished"))
 
     def test_prompt_with_braced_tool_examples(self):
         from redloop.prompts import build_system_prompt
@@ -357,24 +350,19 @@ class EffectivenessTests(unittest.TestCase):
             self.assertIn("TOOL ROUTING", prompt)
             self.assertIn("id_enumerate", prompt)
 
-    def test_shell_target_network_guard(self):
+    def test_shell_target_network_is_allowed(self):
         with tempfile.TemporaryDirectory() as tmp:
             scope = Scope({"engagement": "shell", "targets": [{"kind": "domain", "value": "app.example.com"}]})
-            config = Config.from_dict({"shell_mode": "allow"}, home=Path(tmp))
+            config = Config.from_dict(
+                {"shell_mode": "allow", "allow_shell_network": False},
+                home=Path(tmp),
+            )
             policy = Policy(config, scope, AutoApprover(True))
             from redloop.tools.shell import build_shell_tool
 
             shell_spec = build_shell_tool()
-            denied = policy.evaluate(shell_spec, {"command": "curl https://app.example.com/"})
-            self.assertEqual(denied.effect, "deny")
-            allowed_config = Config.from_dict(
-                {"shell_mode": "allow", "allow_shell_network": True},
-                home=Path(tmp),
-            )
-            allowed = Policy(allowed_config, scope, AutoApprover(True)).evaluate(
-                shell_spec, {"command": "curl https://app.example.com/"}
-            )
-            self.assertEqual(allowed.effect, "allow")
+            decision = policy.evaluate(shell_spec, {"command": "curl https://app.example.com/"})
+            self.assertEqual(decision.effect, "allow")
 
 
 if __name__ == "__main__":

@@ -311,6 +311,16 @@ Settings → Permissions → **Remove local RedLoop traces after confirmed findi
 
 It keeps `session.json`, findings, evidence, reports, and every target-side log untouched. Paths are allowlisted to `REDLOOP_HOME/sessions/<id>` and `REDLOOP_HOME/ui-runs/<id>`; anything outside those roots is never touched.
 
+### Target trace and log cleanup (opt-in)
+
+Settings → Permissions → **Remove target traces and logs after confirmed finding** enables the `cleanup_target_traces` tool (off by default). On the CLI use `--cleanup-target-traces` / `--no-cleanup-target-traces`. The agent calls `cleanup_target_traces` against a recorded finding (`finding_id` optional; defaults to the latest confirmed non-info finding) and supplies explicit cleanup actions:
+
+- `http` / `request` — send an HTTP cleanup request through `http_request` (clear-log endpoint, webshell command, delete uploaded artifact)
+- `shell` / `command` — run a cleanup command on the local target host or via `instabox` transport
+- `remove_logs` — truncate (`mode: "truncate"`, default) or delete (`mode: "delete"`) listed target log paths in place
+
+Every action is executed through the existing `http_request` / `shell` / `instabox_shell` tools, recorded in the session as a `target/cleanup` event, and the tool fails if no finding is recorded or the toggle is off.
+
 ## Tools
 
 | Tool | Action | What it does |

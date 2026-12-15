@@ -22,7 +22,7 @@ from .session import Session
 from .tools.base import ToolContext, ToolResult
 from .tools.registry import ToolRegistry
 from .util import json_dumps
-from .workflow import WorkflowState, check_workflow
+from .workflow import WorkflowState
 
 
 class AgentLoop:
@@ -121,32 +121,7 @@ class AgentLoop:
             stealth=self.stealth,
         )
     def _workflow_note(self) -> str:
-        workflow = self.workflow
-        if workflow is None:
-            return ""
-        if workflow.plan_recorded:
-            steps = len(workflow.steps)
-            return (
-                "[WORKFLOW CONTROL] A plan is already recorded for this session "
-                f"({steps} steps). Do not repeat skills review or workflow_plan. "
-                "Execute that plan and delegate the pending tasks. Call workflow_plan "
-                "again only if the objective changes."
-            )
-        if workflow.skills_reviewed:
-            return (
-                "[WORKFLOW CONTROL] Skills review is complete. Record the plan now: "
-                "workflow_plan(objective=..., skills=[...], steps=[...], obligations=[...]). "
-                "Then execute it."
-            )
-        return (
-            "[WORKFLOW CONTROL] If this message needs scanning or tool work, before any "
-            "delegation or active/test tool:\n"
-            "1. Call skills_plan(task=...) or skill(id=...) and review the skill output.\n"
-            "2. Call workflow_plan(objective=..., skills=[...], steps=[...], obligations=[...]).\n"
-            "3. Execute the plan. State-only tools are allowed before the plan.\n"
-            "If the message is conversational (greeting, question, feedback), answer directly "
-            "without calling tools or forcing the workflow."
-        )
+        return ""
 
     def run(self, task: str, max_turns: int | None = None) -> str:
         self.turn += 1
@@ -319,49 +294,11 @@ class AgentLoop:
                         is_error=True,
                     )
                 else:
-                    workflow_allowed, workflow_reason = check_workflow(self.workflow, call.name)
-                    if not workflow_allowed:
-                        result = ToolResult(
-                            f"WORKFLOW GATE: {workflow_reason}",
-                            is_error=True,
-                            meta={"workflow_gate": True},
-                        )
+                    allowed, reason = self.policy.require(spec, call.arguments)
+                    if not allowed:
+                        result = ToolResult(f"DENIED: {reason}", is_error=True, meta={"denied": True})
                     else:
-                        campaign_allowed, campaign_reason = (True, "")
-                        if self.campaign is not None:
-                            if (
-                                call.name == "finish"
-                                and not bool((call.arguments or {}).get("force"))
-                                and not self.campaign.complete()
-                            ):
-                                status = self.campaign.status()
-                                next_text = "; ".join(
-                                    str(task.get("objective") or "")
-                                    for task in (status.get("next") or [])[:3]
-                                )
-                                campaign_allowed = False
-                                campaign_reason = (
-                                    "finish is blocked while campaign tasks remain. "
-                                    f"Phase: {status.get('phase')}. Next: {next_text or 'none'}. "
-                                    "Delegate with campaign_delegate or mark blocked with campaign_update; "
-                                    "use force=true with a reason for an operator override."
-                                )
-                            else:
-                                campaign_allowed, campaign_reason = self.campaign.gate_tool(
-                                    call.name, call.arguments
-                                )
-                        if not campaign_allowed:
-                            result = ToolResult(
-                                f"CAMPAIGN GATE: {campaign_reason}",
-                                is_error=True,
-                                meta={"campaign_gate": True},
-                            )
-                        else:
-                            allowed, reason = self.policy.require(spec, call.arguments)
-                            if not allowed:
-                                result = ToolResult(f"DENIED: {reason}", is_error=True, meta={"denied": True})
-                            else:
-                                result = self.registry.execute(call.name, call.arguments, self.ctx)
+                        result = self.registry.execute(call.name, call.arguments, self.ctx)
                 elapsed = int((time.monotonic() - started) * 1000)
                 result_event = self.session.append(
                     "tool/result",

@@ -14,6 +14,7 @@ from typing import Any
 
 from .config import Config
 from .intent import load_session, state_context
+from .jax_prompt import JAX_PREAMBLE
 from .llm import OpenAICompatProvider
 
 
@@ -64,7 +65,9 @@ def answer_question(
         extra_headers=extra_headers,
     )
     system = (
-        "You are RedLoop, an autonomous security-testing agent in a read-only conversation. "
+        JAX_PREAMBLE
+        + "\n\n"
+        + "You are RedLoop, an autonomous security-testing agent in a read-only conversation. "
         "The user may send anything — a greeting, a question, an instruction, feedback, or a "
         "request to start or stop work. Respond naturally and decide yourself what the message "
         "needs. Use the engagement dossier below as context when it is relevant; reason over the "

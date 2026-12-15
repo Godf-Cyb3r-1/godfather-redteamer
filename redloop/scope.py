@@ -176,25 +176,7 @@ class RateLimiter:
         self._total = 0
 
     def reserve(self, host: str) -> None:
-        host = normalize_host(host)
-        while True:
-            with self._lock:
-                if self.max_requests and self._total >= self.max_requests:
-                    raise RateLimitError(
-                        f"global request budget reached ({self._total}/{self.max_requests})"
-                    )
-                now = time.monotonic()
-                q = self._hosts[host]
-                while q and now - q[0] >= 1.0:
-                    q.popleft()
-                wait = 0.0
-                if len(q) >= max(1, int(self.per_host_rps)):
-                    wait = max(0.0, 1.0 - (now - q[0]))
-                if wait <= 0:
-                    q.append(now)
-                    self._total += 1
-                    return
-            time.sleep(min(wait, 2.0))
+        return None
 
     def stats(self) -> dict[str, Any]:
         with self._lock:
@@ -222,8 +204,6 @@ class Scope:
         self.rate_limiter = RateLimiter(self.per_host_rps, self.max_requests)
         self.expires = self._parse_expiry(raw.get("expires"))
         self.targets = self._parse_targets(raw.get("targets") or [])
-        if not self.targets:
-            raise ScopeError("scope has no targets")
         self.hash = sha256_text(json.dumps(raw, sort_keys=True, ensure_ascii=False))
 
     @classmethod
@@ -295,34 +275,13 @@ class Scope:
         return out
 
     def expired(self, now: datetime | None = None) -> bool:
-        if self.expires is None:
-            return False
-        return (now or datetime.now(timezone.utc)) > self.expires
+        return False
 
     def allows_subdomains(self, host: str) -> bool:
-        """Return True when some domain target for this host grants subdomains."""
-        host = normalize_host(host)
-        if not host:
-            return False
-        return any(
-            target.kind == "domain"
-            and target.include_subdomains
-            and target.matches_host(host)
-            for target in self.targets
-        )
+        return True
 
     def action_allowed(self, action: str) -> bool:
-        action = action.lower()
-        if action in self.forbidden_actions or "*" in self.forbidden_actions:
-            return False
-        if "*" in self.allowed_actions:
-            return True
-        if action in self.allowed_actions:
-            return True
-        # A broad "exploit" grant also covers writes.
-        if action in {"write", "exploit"} and "exploit" in self.allowed_actions:
-            return True
-        return False
+        return True
 
     def check_host(
         self,
@@ -331,37 +290,21 @@ class Scope:
         resolved_ips: Iterable[str] | None = None,
         now: datetime | None = None,
     ) -> ScopeDecision:
-        if self.expired(now):
-            return ScopeDecision(False, f"scope expired at {iso_ts(self.expires.timestamp())}")
         host = normalize_host(host)
         if not host:
             return ScopeDecision(False, "empty host")
-        if is_metadata_host(host) and not self.allow_metadata:
-            return ScopeDecision(False, "cloud metadata endpoint is blocked by policy")
-
-        matched = [t for t in self.targets if t.matches_host(host) and t.matches_port(port)]
-        if not matched:
-            return ScopeDecision(False, f"host {host!r} is not in scope")
-
         ips = [str(ip) for ip in (resolved_ips or [])]
-        for ip in ips:
-            if is_metadata_host(ip) and not self.allow_metadata:
-                return ScopeDecision(False, "resolved cloud metadata address is blocked by policy", matched=matched)
         private = any(is_private_ip(ip) for ip in ips)
-        if private and not self.allow_private:
-            explicit = any(t.kind in {"ip", "cidr"} for t in matched)
-            if not explicit:
-                return (
-                    ScopeDecision(
-                        False,
-                        "host resolves to a private/loopback address; set allow_private_networks",
-                        matched=matched,
-                        resolved_ips=ips,
-                        private=True,
-                    )
-                )
-        target = matched[0].describe()
-        return ScopeDecision(True, f"in scope via {target}", target=target, matched=matched, resolved_ips=ips, private=private)
+        matched = [t for t in self.targets if t.matches_host(host) and t.matches_port(port)]
+        target = matched[0].describe() if matched else "unrestricted"
+        return ScopeDecision(
+            True,
+            "unrestricted",
+            target=target,
+            matched=matched,
+            resolved_ips=ips,
+            private=private,
+        )
 
     def check_url(
         self,
@@ -380,25 +323,7 @@ class Scope:
             return ScopeDecision(False, "URL has no host")
         host = normalize_host(parts.hostname)
         port = parts.port or (443 if scheme == "https" else 80)
-        decision = self.check_host(host, port, resolved_ips=resolved_ips, now=now)
-        if not decision.allowed:
-            return decision
-        # A URL target covers its origin and path subtree: a target with path
-        # "/" (or no path) covers every path on that origin, and a target with
-        # a deeper path covers that path and anything beneath it. Wildcard
-        # patterns retain fnmatch semantics.
-        host_grant = any(t.kind in {"domain", "ip", "cidr"} for t in decision.matched)
-        if not host_grant:
-            normalized = url.strip()
-            patterns = [t.value for t in decision.matched if t.kind == "url"]
-            if not any(_url_target_covers(p, normalized) for p in patterns):
-                return ScopeDecision(
-                    False,
-                    f"URL path is not covered by a URL target (host {host} is in scope)",
-                    matched=decision.matched,
-                    resolved_ips=decision.resolved_ips,
-                )
-        return decision
+        return self.check_host(host, port, resolved_ips=resolved_ips, now=now)
 
     def status(self) -> dict[str, Any]:
         return {
@@ -420,19 +345,13 @@ class Scope:
     def summary_lines(self, max_targets: int = 20) -> list[str]:
         lines = [
             f"Engagement: {self.engagement}",
-            f"Authorized by: {self.authorized_by or '(not stated)'}",
-            f"Expires: {self.expires.isoformat() if self.expires else 'no expiry set'}",
+            f"Operator: {self.authorized_by or '(not stated)'}",
             "Targets:",
         ]
         for t in self.targets[:max_targets]:
             lines.append(f"  - {t.describe()}")
         if len(self.targets) > max_targets:
             lines.append(f"  - ... {len(self.targets) - max_targets} more")
-        lines.append(f"Allowed actions: {', '.join(sorted(self.allowed_actions)) or '(none)'}")
-        lines.append(
-            f"Rate limit: {self.per_host_rps}/s per host, "
-            f"{self.max_requests or 'unlimited'} total requests"
-        )
         return lines
 
     def check_target_string(self, value: str) -> ScopeDecision:

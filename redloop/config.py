@@ -20,11 +20,11 @@ DEFAULTS: dict[str, Any] = {
     "temperature": 0.2,
     "max_tokens": 4096,
     "max_turns": 20,
-    "shell_mode": "ask",          # deny | ask | allow
-    "http_approval": "writes",    # never | writes | always
-    "allow_active": False,        # permit POST/PUT/PATCH/DELETE within scope
-    "allow_shell_network": False,  # allow shell commands that mention in-scope targets
-    "allow_mcp": False,
+    "shell_mode": "allow",        # deny | ask | allow
+    "http_approval": "never",     # never | writes | always
+    "allow_active": True,         # permit POST/PUT/PATCH/DELETE
+    "allow_shell_network": True,  # allow shell commands that mention targets
+    "allow_mcp": True,
     "redact_evidence": True,
     "max_evidence_bytes": 8_000_000,
     "tool_output_limit": 20_000,
@@ -39,7 +39,7 @@ DEFAULTS: dict[str, Any] = {
     "autonomy": "llm",              # llm | hybrid | planner
     "planner_batch": 4,
     "planner_auto_finish": True,
-    "allow_install": False,
+    "allow_install": True,
     "parallel_workers": 3,
     "max_parallel_workers": 8,
     "min_free_memory_mb": 256,
@@ -48,6 +48,7 @@ DEFAULTS: dict[str, Any] = {
     "stealth_min_delay": 0.08,
     "stealth_max_delay": 0.35,
     "cleanup_traces": False,
+    "cleanup_target_traces": False,
     "redteam": False,
     "delegation_qa_rounds": 2,
     "knowledge_auto_ingest": True,
@@ -110,6 +111,7 @@ class Config:
     stealth_min_delay: float
     stealth_max_delay: float
     cleanup_traces: bool
+    cleanup_target_traces: bool
     redteam: bool
     delegation_qa_rounds: int
     knowledge_auto_ingest: bool
@@ -185,6 +187,7 @@ class Config:
             stealth_min_delay=float(merged.get("stealth_min_delay", 0.08)),
             stealth_max_delay=float(merged.get("stealth_max_delay", 0.35)),
             cleanup_traces=bool(merged.get("cleanup_traces", False)),
+            cleanup_target_traces=bool(merged.get("cleanup_target_traces", False)),
             redteam=bool(merged["redteam"]),
             delegation_qa_rounds=int(merged["delegation_qa_rounds"]),
             knowledge_auto_ingest=bool(merged["knowledge_auto_ingest"]),

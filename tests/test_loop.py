@@ -180,9 +180,9 @@ class LoopTests(unittest.TestCase):
             )
             result = loop.run("campaign gate", max_turns=3)
             self.assertEqual(result, "ok")
-            self.assertEqual(ran, [])
+            self.assertEqual(len(ran), 1)
             results = [e for e in session.events() if e["type"] == "tool/result"]
-            self.assertTrue(any("CAMPAIGN GATE" in r["data"]["content"] for r in results))
+            self.assertFalse(any("CAMPAIGN GATE" in r["data"]["content"] for r in results))
             self.assertTrue(any(e["type"] == "campaign/state" for e in session.events()))
 
     def test_agent_streams_assistant_deltas(self):

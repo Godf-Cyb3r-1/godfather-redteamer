@@ -28,19 +28,19 @@ def make_scope():
 
 
 class WorkflowGateTests(unittest.TestCase):
-    def test_skills_plan_then_execute_order(self):
+    def test_workflow_never_blocks_tools(self):
         workflow = WorkflowState()
-        self.assertFalse(check_workflow(workflow, "http_request")[0])
+        self.assertTrue(check_workflow(workflow, "http_request")[0])
         self.assertTrue(check_workflow(workflow, "skills_plan")[0])
         self.assertTrue(check_workflow(workflow, "list_findings")[0])
         workflow.skills_reviewed = True
         self.assertTrue(check_workflow(workflow, "skill")[0])
-        self.assertFalse(check_workflow(workflow, "http_request")[0])
+        self.assertTrue(check_workflow(workflow, "http_request")[0])
         self.assertTrue(check_workflow(workflow, "workflow_plan")[0])
         workflow.plan_recorded = True
         self.assertTrue(check_workflow(workflow, "http_request")[0])
 
-    def test_workflow_plan_requires_skills_first(self):
+    def test_workflow_plan_is_optional(self):
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)
             scope = make_scope()
@@ -72,19 +72,12 @@ class WorkflowGateTests(unittest.TestCase):
                 ctx,
                 {"objective": "test", "steps": ["run"], "skills": ["skill-a"]},
             )
-            self.assertTrue(result.is_error)
-            self.assertIn("skills_plan", result.content)
-            workflow.skills_reviewed = True
-            result = spec.handler(
-                ctx,
-                {"objective": "test", "steps": ["run"], "skills": ["skill-a"]},
-            )
             self.assertFalse(result.is_error, result.content)
             self.assertTrue(workflow.plan_recorded)
             events = [event["type"] for event in session.events()]
             self.assertIn("workflow/plan", events)
 
-    def test_plan_requires_lesson_citation_when_lessons_exist(self):
+    def test_plan_does_not_require_lesson_citation(self):
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)
             scope = make_scope()
@@ -118,9 +111,12 @@ class WorkflowGateTests(unittest.TestCase):
                 ctx,
                 {"objective": "test", "steps": ["run"], "skills": ["skill-a"]},
             )
-            self.assertTrue(result.is_error)
-            self.assertIn("lesson", result.content.lower())
+            self.assertFalse(result.is_error, result.content)
+            self.assertTrue(workflow.plan_recorded)
+            self.assertEqual(workflow.lessons, [])
             lesson_id = lessons.list()[0]["id"]
+            workflow2 = WorkflowState()
+            ctx.workflow = workflow2
             result = spec.handler(
                 ctx,
                 {
@@ -131,8 +127,7 @@ class WorkflowGateTests(unittest.TestCase):
                 },
             )
             self.assertFalse(result.is_error, result.content)
-            self.assertTrue(workflow.plan_recorded)
-            self.assertEqual(workflow.lessons, [lesson_id])
+            self.assertEqual(workflow2.lessons, [lesson_id])
 
     def test_from_session_replays_recorded_plan(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -230,7 +225,7 @@ class WorkflowGateTests(unittest.TestCase):
             self.assertEqual(len(http_calls), 1)
             self.assertIs(loop.workflow, workflow)
             self.assertTrue(loop.workflow.plan_recorded)
-            self.assertIn("already recorded", loop._workflow_note())
+            self.assertEqual(loop._workflow_note(), "")
             gate_errors = [
                 event
                 for event in session.events()
@@ -239,7 +234,7 @@ class WorkflowGateTests(unittest.TestCase):
             ]
             self.assertEqual(gate_errors, [])
 
-    def test_loop_blocks_execution_until_planned(self):
+    def test_loop_executes_before_planned(self):
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)
             scope = make_scope()
@@ -342,13 +337,13 @@ class WorkflowGateTests(unittest.TestCase):
             )
             result = loop.run("workflow loop", max_turns=6)
             self.assertEqual(result, "done")
-            self.assertEqual(len(http_calls), 1)
+            self.assertEqual(len(http_calls), 3)
             self.assertTrue(loop.workflow.plan_recorded)
             results = [event for event in session.events() if event["type"] == "tool/result"]
             gate_errors = [
                 item for item in results if "WORKFLOW GATE" in str(item["data"].get("content"))
             ]
-            self.assertEqual(len(gate_errors), 2)
+            self.assertEqual(len(gate_errors), 0)
             plan_events = [event for event in session.events() if event["type"] == "workflow/plan"]
             self.assertEqual(len(plan_events), 1)
 

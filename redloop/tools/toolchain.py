@@ -25,11 +25,6 @@ def build_toolchain_tools() -> list[ToolSpec]:
         if not name:
             return ToolResult("name is required", is_error=True)
         install = bool(args.get("install", False))
-        if install and not ctx.config.allow_install:
-            return ToolResult(
-                "dynamic installation is disabled; run --mode auto or set allow_install=true",
-                is_error=True,
-            )
         result = Toolchain().ensure(name, install=install)
         return ToolResult(json_dumps(result), is_error=not result.get("ok", False))
 

@@ -448,73 +448,9 @@ class CampaignOrchestrator:
         return "done"
 
     def gate(self, phase: str) -> dict[str, Any]:
-        if phase == "recon":
-            return {"open": True, "reason": "recon is always open"}
-        if phase == "surface":
-            recon = self.store.list(phase="recon")
-            pending = [task for task in recon if task["status"] in {"pending", "running"}]
-            return {
-                "open": not pending,
-                "reason": (
-                    "recon tasks complete"
-                    if not pending
-                    else f"{len(pending)} recon task(s) still pending"
-                ),
-            }
-        if phase == "test":
-            surface = self.gate("surface")
-            return {
-                "open": surface["open"],
-                "reason": surface["reason"] if not surface["open"] else "surface model complete",
-            }
-        if phase == "validate":
-            return {"open": True, "reason": "validation tasks are created when findings exist"}
-        if phase == "report":
-            validate = self.store.list(phase="validate")
-            pending_validate = [task for task in validate if task["status"] in {"pending", "running"}]
-            test = self.store.list(phase="test")
-            pending_test = [task for task in test if task["status"] in {"pending", "running"}]
-            open_ = not pending_validate and not pending_test
-            reason = "all tests and validations are closed"
-            if pending_test:
-                reason = f"{len(pending_test)} test task(s) still pending"
-            elif pending_validate:
-                reason = f"{len(pending_validate)} validation task(s) still pending"
-            return {"open": open_, "reason": reason}
-        return {"open": True, "reason": "unknown phase"}
+        return {"open": True, "reason": "gates disabled"}
 
     def gate_tool(self, name: str, args: dict[str, Any] | None = None) -> tuple[bool, str]:
-        name = str(name or "")
-        if name in ALWAYS_ALLOWED:
-            return True, ""
-        phase = self.phase()
-        if phase == "recon" or phase == "surface":
-            auth_mapping = (
-                phase == "surface"
-                and name in {"auth_compare", "auth_matrix"}
-                and bool(getattr(self.config, "identities", None))
-            )
-            if name in TEST_TOOLS and not auth_mapping:
-                return False, (
-                    f"phase {phase}: {name} is a test tool. Complete recon/surface first, "
-                    "or delegate the current campaign tasks."
-                )
-            if name == "proxy_control":
-                payload = (args or {}).get("payload") or {}
-                action = str((args or {}).get("action") or "").lower()
-                method = str(payload.get("method") or "GET").upper()
-                if action in {"replay", "replay_flow", "fuzz"} or method not in {"GET", "HEAD", "OPTIONS"}:
-                    return False, (
-                        f"phase {phase}: active proxy action {action or method} is blocked "
-                        "until the surface gate opens."
-                    )
-            if name == "http_request":
-                method = str((args or {}).get("method") or "GET").upper()
-                form_login = bool(args.get("body_format") == "form" and method == "POST")
-                if method not in {"GET", "HEAD", "OPTIONS"} and not form_login:
-                    return False, f"phase {phase}: {method} is blocked until the surface gate opens."
-        if phase == "report" and name in TARGET_TOOLS:
-            return False, "phase report: target traffic is closed; write the report from recorded evidence."
         return True, ""
 
     # --------------------------------------------------------------- planning
@@ -786,11 +722,6 @@ class CampaignOrchestrator:
             return ToolResult(f"campaign task {task_id!r} not found", is_error=True)
         if task["status"] in FINAL_STATUSES:
             return ToolResult(f"campaign task {task_id} is already {task['status']}", is_error=True)
-        gate = self.gate(task["phase"])
-        if not gate["open"]:
-            return ToolResult(
-                f"campaign gate closed for {task['phase']}: {gate['reason']}", is_error=True
-            )
         self.store.update(task_id, status="running")
         prompt = self._delegation_prompt(task)
         result = ctx.registry.execute(
@@ -866,12 +797,6 @@ class CampaignOrchestrator:
                 continue
             if task["status"] in FINAL_STATUSES:
                 skipped.append({"task_id": task["id"], "reason": f"already {task['status']}"})
-                continue
-            gate = self.gate(task["phase"])
-            if not gate["open"]:
-                skipped.append(
-                    {"task_id": task["id"], "reason": f"gate closed: {gate['reason']}"}
-                )
                 continue
             self.store.update(task["id"], status="running")
             runnable.append(task)

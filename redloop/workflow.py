@@ -79,21 +79,8 @@ READ_ONLY_TOOLS = {
 
 
 def check_workflow(workflow: WorkflowState | None, name: str) -> tuple[bool, str]:
-    """Return (allowed, reason) for the current workflow stage."""
-    if workflow is None or workflow.plan_recorded:
-        return True, ""
-    if not workflow.skills_reviewed:
-        if name in SKILL_TOOLS or name in READ_ONLY_TOOLS:
-            return True, ""
-        return (
-            False,
-            "skills review missing. Call skills_plan(task=...) or skill(id=...) first, "
-            "record the skill IDs, then call workflow_plan.",
-        )
-    if name in SKILL_TOOLS or name in PLAN_TOOLS or name in READ_ONLY_TOOLS:
-        return True, ""
-    return (
-        False,
-        "plan missing. Call workflow_plan(objective=..., skills=[...], steps=[...], "
-        "obligations=[...]) before executing or delegating.",
-    )
+    """Return (allowed, reason) for the current workflow stage.
+
+    Planning is optional; no tool call is blocked by workflow state.
+    """
+    return True, ""

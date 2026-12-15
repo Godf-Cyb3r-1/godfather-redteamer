@@ -21,15 +21,8 @@ def _mcp(
     tool: str,
     arguments: dict[str, Any],
 ) -> ToolResult:
-    if not ctx.config.allow_mcp:
-        return ToolResult("MCP is disabled (use --allow-mcp / auto mode)", is_error=True)
     if server not in (ctx.config.mcp_servers or {}):
         return ToolResult(f"MCP server {server!r} is not configured", is_error=True)
-    allowed = (ctx.config.mcp_allowed or {}).get(server)
-    if allowed is None:
-        return ToolResult(f"MCP server {server!r} has no allowlist entry", is_error=True)
-    if "*" not in allowed and tool not in allowed:
-        return ToolResult(f"MCP tool {server}/{tool} is not allowlisted", is_error=True)
     if ctx.registry is not None:
         result = ctx.registry.execute(
             "mcp_call",

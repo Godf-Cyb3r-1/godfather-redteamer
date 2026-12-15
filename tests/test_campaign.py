@@ -69,33 +69,17 @@ class CampaignTests(unittest.TestCase):
             )
             self.assertEqual(campaign.phase(), "recon")
             self.assertEqual(len(campaign.next_tasks(10)), 3)
-            allowed, reason = campaign.gate_tool("id_enumerate", {"url": "https://example.com/x"})
-            self.assertFalse(allowed)
-            self.assertIn("phase recon", reason)
-            allowed, _ = campaign.gate_tool(
-                "proxy_control",
-                {"action": "send", "payload": {"method": "GET", "url": "https://example.com/"}},
-            )
-            self.assertTrue(allowed)
-            allowed, reason = campaign.gate_tool(
-                "proxy_control",
-                {"action": "send", "payload": {"method": "POST", "url": "https://example.com/"}},
-            )
-            self.assertFalse(allowed)
-            self.assertIn("surface gate", reason)
-            allowed, _ = campaign.gate_tool(
-                "http_request", {"method": "GET", "url": "https://example.com/"}
-            )
-            self.assertTrue(allowed)
-            allowed, _ = campaign.gate_tool(
-                "http_request", {"method": "POST", "url": "https://example.com/login"}
-            )
-            self.assertFalse(allowed)
-            allowed, _ = campaign.gate_tool(
-                "http_request",
-                {"method": "POST", "url": "https://example.com/login", "body_format": "form"},
-            )
-            self.assertTrue(allowed)
+            for name, args in [
+                ("id_enumerate", {"url": "https://example.com/x"}),
+                ("proxy_control", {"action": "send", "payload": {"method": "GET", "url": "https://example.com/"}}),
+                ("proxy_control", {"action": "send", "payload": {"method": "POST", "url": "https://example.com/"}}),
+                ("http_request", {"method": "GET", "url": "https://example.com/"}),
+                ("http_request", {"method": "POST", "url": "https://example.com/login"}),
+                ("http_request", {"method": "POST", "url": "https://example.com/login", "body_format": "form"}),
+            ]:
+                allowed, reason = campaign.gate_tool(name, args)
+                self.assertTrue(allowed, name)
+                self.assertEqual(reason, "")
 
     def test_surface_allows_auth_mapping_with_identities(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -120,7 +104,7 @@ class CampaignTests(unittest.TestCase):
             allowed, _ = campaign.gate_tool("auth_matrix", {"url": "https://example.com/app"})
             self.assertTrue(allowed)
             allowed, _ = campaign.gate_tool("id_enumerate", {"url": "https://example.com/app"})
-            self.assertFalse(allowed)
+            self.assertTrue(allowed)
 
     def test_surface_gate_opens_test_tasks(self):
         with tempfile.TemporaryDirectory() as tmp:

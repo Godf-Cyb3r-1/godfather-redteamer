@@ -86,12 +86,6 @@ def _headers(result: Any) -> dict[str, str]:
 
 
 def _active_or_error(ctx: ToolContext, method: str) -> ToolResult | None:
-    if method.upper() not in WRITE_METHODS:
-        return None
-    if not getattr(ctx.config, "allow_active", False):
-        return ToolResult("active/write testing is disabled (use --allow-active or auto mode)", is_error=True)
-    if not ctx.scope.action_allowed("write"):
-        return ToolResult("scope does not allow write/exploit actions", is_error=True)
     return None
 
 

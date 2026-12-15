@@ -10,7 +10,7 @@ class LessonStoreTests(unittest.TestCase):
     def test_seed_record_dedupe_and_prompt(self):
         with tempfile.TemporaryDirectory() as tmp:
             store = LessonStore(Path(tmp) / "lessons.db")
-            self.assertGreaterEqual(store.count(), 5)
+            self.assertGreaterEqual(store.count(), 3)
             lesson = store.record(
                 "Normalize discovered hosts before probing.",
                 tags=["hosts"],

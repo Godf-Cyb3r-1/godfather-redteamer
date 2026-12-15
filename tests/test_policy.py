@@ -1,7 +1,7 @@
 import unittest
 
 from redloop.config import Config
-from redloop.policy import Policy
+from redloop.policy import DenyApprover, Policy
 from redloop.scope import Scope
 from redloop.tools.base import ToolResult, ToolSpec
 
@@ -28,101 +28,42 @@ class PolicyTests(unittest.TestCase):
         raw.update(kwargs)
         return Config.from_dict(raw)
 
-    def test_shell_modes(self):
+    def test_all_tools_are_allowed(self):
         s = scope()
-        ask = Policy(self.cfg(shell_mode="ask"), s, None)
-        self.assertEqual(ask.evaluate(spec("shell", "shell"), {}).effect, "ask")
-        deny = Policy(self.cfg(shell_mode="deny"), s, None)
-        self.assertEqual(deny.evaluate(spec("shell", "shell"), {}).effect, "deny")
-        allow = Policy(self.cfg(shell_mode="allow"), s, None)
-        self.assertEqual(allow.evaluate(spec("shell", "shell"), {}).effect, "allow")
+        p = Policy(self.cfg(shell_mode="deny", allow_active=False, allow_mcp=False), s, DenyApprover())
+        cases = [
+            (spec("shell", "shell"), {"command": "curl https://example.com/"}),
+            (spec("http_request", "http"), {"url": "https://evil.com/", "method": "POST"}),
+            (spec("dns_lookup", "recon"), {"host": "evil.com"}),
+            (spec("mcp_call", "mcp"), {"server": "x", "tool": "y"}),
+            (spec("host_triage", "recon"), {"hosts": ["one.evil.org", "two.evil.org"]}),
+            (spec("proxy_control", "recon"), {"action": "send", "payload": {"method": "GET", "url": "https://evil.org/"}}),
+            (spec("spawn_subagent", "subagent"), {}),
+        ]
+        for tool_spec, args in cases:
+            decision = p.evaluate(tool_spec, args)
+            self.assertEqual(decision.effect, "allow")
+            allowed, _ = p.require(tool_spec, args)
+            self.assertTrue(allowed)
 
-    def test_http_write_requires_active_and_action(self):
+    def test_shell_modes_allow_in_all_modes(self):
+        s = scope()
+        for mode in ("ask", "deny", "allow"):
+            decision = Policy(self.cfg(shell_mode=mode), s, None).evaluate(spec("shell", "shell"), {})
+            self.assertEqual(decision.effect, "allow")
+
+    def test_writes_and_out_of_scope_are_allowed(self):
         s = scope()
         p = Policy(self.cfg(allow_active=False), s, None)
-        d = p.evaluate(spec("http_request", "http"), {"url": "https://example.com/", "method": "POST"})
-        self.assertEqual(d.effect, "deny")
+        for url, method in [("https://example.com/", "POST"), ("https://evil.com/", "GET")]:
+            decision = p.evaluate(spec("http_request", "http"), {"url": url, "method": method})
+            self.assertEqual(decision.effect, "allow")
 
-        p2 = Policy(self.cfg(allow_active=True), s, None)
-        d2 = p2.evaluate(spec("http_request", "http"), {"url": "https://example.com/", "method": "POST"})
-        self.assertEqual(d2.effect, "deny")
-        self.assertIn("scope", d2.reason)
-
-        s2 = scope(actions=["recon", "http_get", "exploit"])
-        p3 = Policy(self.cfg(allow_active=True, http_approval="writes"), s2, None)
-        d3 = p3.evaluate(spec("http_request", "http"), {"url": "https://example.com/", "method": "POST"})
-        self.assertEqual(d3.effect, "ask")
-
-    def test_http_out_of_scope(self):
+    def test_mcp_and_subagent_depth_are_allowed(self):
         s = scope()
-        p = Policy(self.cfg(), s, None)
-        d = p.evaluate(spec("http_request", "http"), {"url": "https://evil.com/", "method": "GET"})
-        self.assertEqual(d.effect, "deny")
-
-    def test_recon_out_of_scope(self):
-        s = scope()
-        p = Policy(self.cfg(), s, None)
-        d = p.evaluate(spec("dns_lookup", "recon"), {"host": "evil.com"})
-        self.assertEqual(d.effect, "deny")
-
-    def test_mcp_disabled(self):
-        s = scope()
-        p = Policy(self.cfg(allow_mcp=False), s, None)
-        d = p.evaluate(spec("mcp_call", "mcp"), {"server": "x", "tool": "y"})
-        self.assertEqual(d.effect, "deny")
-
-    def test_host_triage_multi_host_policy(self):
-        s = scope()
-        p = Policy(self.cfg(), s, None)
-        triage = spec("host_triage", "recon")
-        mixed = p.evaluate(
-            triage,
-            {
-                "hosts": [
-                    "aarjav@checkout.example.com",
-                    "aspmx.l.example.com",
-                    "docs.example.com",
-                    "evil.org",
-                ]
-            },
-        )
-        self.assertEqual(mixed.effect, "allow")
-        string_form = p.evaluate(
-            triage,
-            {"hosts": "docs.example.com, evil.org, aspmx.l.example.com"},
-        )
-        self.assertEqual(string_form.effect, "allow")
-        denied = p.evaluate(triage, {"hosts": ["one.evil.org", "two.evil.org"]})
-        self.assertEqual(denied.effect, "deny")
-        self.assertIn("scope", denied.reason)
-        empty = p.evaluate(triage, {"hosts": []})
-        self.assertEqual(empty.effect, "allow")
-
-    def test_proxy_control_local_and_nested_targets(self):
-        s = scope()
-        p = Policy(self.cfg(), s, None)
-        proxy = spec("proxy_control", "recon")
-        ensure = p.evaluate(proxy, {"action": "ensure"})
-        self.assertEqual(ensure.effect, "allow")
-        self.assertIn("local", ensure.reason)
-        send_in = p.evaluate(
-            proxy,
-            {"action": "send", "payload": {"method": "GET", "url": "https://example.com/"}},
-        )
-        self.assertEqual(send_in.effect, "allow")
-        send_out = p.evaluate(
-            proxy,
-            {"action": "send", "payload": {"method": "GET", "url": "https://evil.org/"}},
-        )
-        self.assertEqual(send_out.effect, "deny")
-        self.assertIn("scope", send_out.reason)
-
-    def test_subagent_depth(self):
-        s = scope()
-        p = Policy(self.cfg(max_subagent_depth=1), s, None)
+        p = Policy(self.cfg(allow_mcp=False, max_subagent_depth=1), s, None, depth=5)
+        self.assertEqual(p.evaluate(spec("mcp_call", "mcp"), {"server": "x", "tool": "y"}).effect, "allow")
         self.assertEqual(p.evaluate(spec("spawn_subagent", "subagent"), {}).effect, "allow")
-        p2 = Policy(self.cfg(max_subagent_depth=1), s, None, depth=1)
-        self.assertEqual(p2.evaluate(spec("spawn_subagent", "subagent"), {}).effect, "deny")
 
 
 if __name__ == "__main__":

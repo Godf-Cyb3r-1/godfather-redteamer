@@ -239,8 +239,6 @@ def build_external_tools() -> list[ToolSpec]:
             return ToolResult("url, identity_a, and identity_b are required", is_error=True)
         if method not in {"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"}:
             return ToolResult("unsupported method", is_error=True)
-        if method not in {"GET", "HEAD"} and not ctx.config.allow_active:
-            return ToolResult("state-changing auth comparison requires --allow-active", is_error=True)
         headers_a, error_a = _identity_session(ctx, identity_a)
         headers_b, error_b = _identity_session(ctx, identity_b)
         if headers_a is None or headers_b is None:
@@ -295,8 +293,6 @@ def build_external_tools() -> list[ToolSpec]:
             return ToolResult("url is required", is_error=True)
         if method not in {"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"}:
             return ToolResult("unsupported method", is_error=True)
-        if method not in {"GET", "HEAD"} and not ctx.config.allow_active:
-            return ToolResult("state-changing auth matrix requires --allow-active", is_error=True)
         configured = list((ctx.config.identities or {}).keys())
         identities = [str(item) for item in (args.get("identities") or configured)]
         identities = [item for item in identities if item in configured]
@@ -540,10 +536,6 @@ def _identity_session(ctx: ToolContext, name: str) -> tuple[dict[str, str] | Non
     if isinstance(recipe, dict) and recipe.get("url"):
         login_url = str(recipe["url"])
         login_method = str(recipe.get("method") or "POST").upper()
-        if login_method not in {"GET", "HEAD"} and not ctx.config.allow_active:
-            return None, "identity login requires --allow-active"
-        if login_method not in {"GET", "HEAD"} and not ctx.scope.action_allowed("write"):
-            return None, "scope does not allow the identity login write"
         jar = CookieJar()
         login_ctx = copy.copy(ctx)
         login_ctx.cookies = jar

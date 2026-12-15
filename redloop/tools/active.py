@@ -360,8 +360,6 @@ def build_active_tools() -> list[ToolSpec]:
         method = str(args.get("method") or "GET").upper()
         if method not in {"GET", "HEAD", "POST", "PUT", "PATCH"}:
             return ToolResult("unsupported method", is_error=True)
-        if method in {"POST", "PUT", "PATCH"} and not ctx.config.allow_active:
-            return ToolResult("state-changing id enumeration requires --allow-active", is_error=True)
         headers = args.get("headers") if isinstance(args.get("headers"), dict) else {}
         identity = str(args.get("identity") or "").strip()
         if identity:

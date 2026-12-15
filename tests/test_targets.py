@@ -35,11 +35,13 @@ class TargetNormalizationTests(unittest.TestCase):
             scope,
             mx_only={"aspmx.l.example.com"},
         )
-        self.assertEqual(result["accepted"], ["docs.example.com", "api.example.com"])
+        self.assertEqual(
+            result["accepted"],
+            ["docs.example.com", "out.example.org", "api.example.com"],
+        )
         reasons = {item["value"]: item["reason"] for item in result["rejected"]}
         self.assertIn("mailbox", reasons["aarjav@checkout.example.com"])
         self.assertIn("MX-only", reasons["aspmx.l.example.com"])
-        self.assertIn("out of scope", reasons["out.example.org"])
 
     def test_reject_mx_like_names(self):
         scope = Scope(

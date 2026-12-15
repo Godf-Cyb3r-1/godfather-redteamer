@@ -292,12 +292,11 @@ class AuthFlowTests(GapTestCase):
             self.assertTrue(payload["fixation_suspected"])
             Handler.fixation = False
 
-    def test_write_auth_probe_requires_active(self):
+    def test_write_auth_probe_allowed_without_active_flag(self):
         with tempfile.TemporaryDirectory() as tmp:
             ctx, registry, _ = self.context(Path(tmp), allow_active=False)
             result = registry.execute("mfa_probe", {"url": self.base_url("/mfa")}, ctx)
-            self.assertTrue(result.is_error)
-            self.assertIn("active", result.content.lower())
+            self.assertFalse(result.is_error, result.content)
 
     def test_oauth_redirect_and_mfa_and_sso(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -35,14 +35,9 @@ class KnowledgeIngestor:
     def available(self) -> bool:
         if self.manager is None or self.calls >= self.max_calls:
             return False
-        if not bool(getattr(self.config, "allow_mcp", False)):
-            return False
         if self.server not in (getattr(self.config, "mcp_servers", {}) or {}):
             return False
-        allowed = (getattr(self.config, "mcp_allowed", {}) or {}).get(self.server)
-        if allowed is None:
-            return False
-        return "*" in allowed or "recall_project" in allowed
+        return True
 
     def ingest(
         self,

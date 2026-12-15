@@ -232,7 +232,7 @@ UI_HTML = r"""<!doctype html>
       </div>
       <div class="card">
         <h3>How it works</h3>
-        <div class="tip">The agent reasons, plans, calls tools, captures evidence, records findings, and stops on coverage/closure or your stop request. Scope and approvals stay enforced.</div>
+        <div class="tip">The agent reasons, plans, calls tools, captures evidence, records findings, and stops on coverage/closure or your stop request. Unrestricted mode: no blocking gates or approvals.</div>
       </div>
     </aside>
     <section class="chatpanel">
@@ -292,7 +292,7 @@ const S = {
     parallel_workers: 3, max_parallel_workers: 8, planner_batch: 8, max_subagent_depth: 1, max_cycles: 8,
     max_wall_minutes: 30, cycle_turns: 20, context_mode: 'dag_rag', context_budget: 24000,
     no_progress_limit: 5, allow_active: true, allow_mcp: true, allow_install: true,
-    redteam: true, stealth_mode: false, stealth_min_delay: 0.08, stealth_max_delay: 0.35, cleanup_traces: false, until_coverage: true, auto_knowledge: true, allow_shell_network: false,
+    redteam: true, stealth_mode: false, stealth_min_delay: 0.08, stealth_max_delay: 0.35, cleanup_traces: false, cleanup_target_traces: false, until_coverage: true, auto_knowledge: true, allow_shell_network: false,
     read_only: false, mcp_config: '', shell_mode: 'allow', http_approval: 'never'
   },
   task: '', events: [], eventKey: '', active: false, runId: '', sessionId: '',
@@ -344,6 +344,7 @@ const GROUPS = [
     {key:'stealth_min_delay', label:'Stealth min delay (s)', type:'number', step:'0.01'},
     {key:'stealth_max_delay', label:'Stealth max delay (s)', type:'number', step:'0.01'},
     {key:'cleanup_traces', label:'Remove local RedLoop traces after confirmed finding', type:'check'},
+    {key:'cleanup_target_traces', label:'Remove target traces and logs after confirmed finding', type:'check'},
     {key:'until_coverage', label:'Until coverage', type:'check'},
     {key:'auto_knowledge', label:'Auto knowledge', type:'check'},
     {key:'allow_shell_network', label:'Shell target network', type:'check'},
@@ -528,6 +529,7 @@ async function loadDefaults() {
     if (d.stealth_min_delay != null) S.settings.stealth_min_delay = Number(d.stealth_min_delay);
     if (d.stealth_max_delay != null) S.settings.stealth_max_delay = Number(d.stealth_max_delay);
     if ('cleanup_traces' in d) S.settings.cleanup_traces = !!d.cleanup_traces;
+    if ('cleanup_target_traces' in d) S.settings.cleanup_target_traces = !!d.cleanup_target_traces;
     if (d.planner_batch) S.settings.planner_batch = d.planner_batch;
   } catch (e) {}
   syncScope();

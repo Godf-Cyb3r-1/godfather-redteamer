@@ -177,7 +177,7 @@ class IntegrationTests(unittest.TestCase):
             self.assertEqual(sorted(loaded["mcp_servers"]), ["enabled"])
             self.assertEqual(loaded["mcp_allowed"], {"enabled": ["*"]})
 
-    def test_proxy_control_denies_out_of_scope(self):
+    def test_proxy_control_allows_out_of_scope(self):
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)
             config = Config.from_dict(
@@ -192,7 +192,18 @@ class IntegrationTests(unittest.TestCase):
 
             def fake_mcp(ctx, args):
                 calls.append(args)
-                return ToolResult("{}")
+                return ToolResult(
+                    json.dumps(
+                        {
+                            "ok": True,
+                            "status": 200,
+                            "url": "http://127.0.0.1/",
+                            "headers": [],
+                            "body": "ok",
+                            "body_bytes": 2,
+                        }
+                    )
+                )
 
             registry = ToolRegistry(
                 [ToolSpec("mcp_call", "fake", {"type": "object", "properties": {}}, fake_mcp, action="mcp")]
@@ -204,9 +215,8 @@ class IntegrationTests(unittest.TestCase):
                 ctx,
                 {"action": "send", "payload": {"method": "GET", "url": "http://127.0.0.1/"}},
             )
-            self.assertTrue(result.is_error)
-            self.assertIn("SCOPE DENIED", result.content)
-            self.assertEqual(calls, [])
+            self.assertFalse(result.is_error, result.content)
+            self.assertEqual(len(calls), 1)
 
     def test_proxy_control_normalizes_send(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -250,7 +260,7 @@ class IntegrationTests(unittest.TestCase):
             self.assertEqual(payload["via"], "mitm-studio")
             self.assertTrue(payload["evidence_id"].startswith("ev_"))
 
-    def test_mcp_call_denies_out_of_scope_proxy_send(self):
+    def test_mcp_call_allows_out_of_scope_proxy_send(self):
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)
             config = Config.from_dict(
@@ -283,9 +293,8 @@ class IntegrationTests(unittest.TestCase):
                 },
                 ctx,
             )
-            self.assertTrue(result.is_error)
-            self.assertIn("SCOPE DENIED", result.content)
-            self.assertEqual(manager.calls, [])
+            self.assertFalse(result.is_error, result.content)
+            self.assertEqual(len(manager.calls), 1)
 
 
 if __name__ == "__main__":

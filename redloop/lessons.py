@@ -53,22 +53,6 @@ DEFAULT_LESSONS: list[dict[str, Any]] = [
         "tags": ["tools", "schema"],
         "applies_to": ["recon", "surface", "test", "validate", "report"],
     },
-    {
-        "text": (
-            "Follow the workflow order: skills review -> workflow_plan -> execute. "
-            "State-only tools are allowed before the plan; execution and delegation are not."
-        ),
-        "tags": ["workflow", "planning"],
-        "applies_to": ["recon", "surface", "test", "validate", "report"],
-    },
-    {
-        "text": (
-            "Respect campaign phase gates. If a task cannot be tested because of scope, credentials, "
-            "or a missing capability, mark it blocked with the exact reason."
-        ),
-        "tags": ["campaign", "workflow"],
-        "applies_to": ["recon", "surface", "test", "validate", "report"],
-    },
 ]
 
 TOOL_LESSONS: list[tuple[str, str, str]] = [
@@ -76,21 +60,6 @@ TOOL_LESSONS: list[tuple[str, str, str]] = [
         "invalid ports",
         "port_check ports must be an integer array. Parse JSON arrays or comma lists before calling.",
         "tools",
-    ),
-    (
-        "SCOPE DENIED",
-        "A scope denial is final for that target. Do not retry it through another tool; record it out of scope.",
-        "scope",
-    ),
-    (
-        "WORKFLOW GATE",
-        "Complete the workflow gate before execution: skills_plan/skill, then workflow_plan.",
-        "workflow",
-    ),
-    (
-        "CAMPAIGN GATE",
-        "Respect the campaign phase gate. Complete the current phase or mark the task blocked.",
-        "campaign",
     ),
     (
         "DNS lookup failed",

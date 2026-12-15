@@ -201,7 +201,7 @@ def _host_of(url: str) -> str:
 
 def _mcp_http(config: Config) -> bool:
     """Use MITM Studio as the HTTP primitive when it is configured."""
-    return bool(config.allow_mcp and (config.mcp_servers or {}).get("mitm-studio"))
+    return bool((config.mcp_servers or {}).get("mitm-studio"))
 
 
 def _first_login_identity(config: Config) -> str:

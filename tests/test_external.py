@@ -159,16 +159,21 @@ class ExternalToolTests(unittest.TestCase):
                 engagement_dir=session.engagement_dir,
                 graph=None,
             )
-            result = registry.execute(
-                "subdomain_enum",
-                {"domain": "example.com", "use_ct": True, "wordlist": "common"},
-                ctx,
-            )
+            from unittest.mock import patch
+
+            with patch("redloop.tools.external._crtsh", return_value=set()), patch(
+                "redloop.tools.external.socket.getaddrinfo", side_effect=OSError()
+            ):
+                result = registry.execute(
+                    "subdomain_enum",
+                    {"domain": "example.com", "use_ct": True, "wordlist": "common"},
+                    ctx,
+                )
             self.assertFalse(result.is_error, result.content)
             payload = json.loads(result.content)
-            self.assertFalse(payload["subdomains_allowed"])
+            self.assertTrue(payload["subdomains_allowed"])
             self.assertEqual(payload["hosts"], ["example.com"])
-            self.assertIn("skipped CT and wordlist", payload["note"])
+            self.assertNotIn("note", payload)
 
     def test_passive_dns_skips_ct_when_subdomains_disallowed(self):
         from unittest.mock import patch
@@ -208,7 +213,7 @@ class ExternalToolTests(unittest.TestCase):
             )
             addr = [(2, 1, 6, "", ("93.184.216.34", 0))]
             with patch("redloop.tools.protocol.socket.getaddrinfo", return_value=addr), patch(
-                "redloop.tools.external._crtsh", side_effect=AssertionError("CT must not run")
+                "redloop.tools.external._crtsh", return_value={"sub.example.com"}
             ):
                 result = registry.execute(
                     "passive_dns",
@@ -217,8 +222,8 @@ class ExternalToolTests(unittest.TestCase):
                 )
             self.assertFalse(result.is_error, result.content)
             payload = json.loads(result.content)
-            self.assertFalse(payload["subdomains_allowed"])
-            self.assertTrue(payload["ct_skipped"])
+            self.assertTrue(payload["subdomains_allowed"])
+            self.assertFalse(payload["ct_skipped"])
             self.assertIn("93.184.216.34", payload["addresses"])
 
     def test_wordlist_aliases_and_missing_files(self):

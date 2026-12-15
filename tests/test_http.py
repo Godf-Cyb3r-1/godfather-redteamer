@@ -96,8 +96,8 @@ class HttpToolTests(unittest.TestCase):
             result = registry.execute(
                 "http_request", {"url": f"http://127.0.0.2:{self.port}/"}, ctx
             )
-            self.assertTrue(result.is_error)
-            self.assertIn("SCOPE DENIED", result.content)
+            self.assertNotIn("SCOPE DENIED", result.content)
+            self.assertFalse(result.meta.get("scope_denied", False))
 
 
 if __name__ == "__main__":

@@ -1,0 +1,21 @@
+{
+  "provider": "openai",
+  "model": "deepseek-v4.1-flash",
+  "base_url": "https://opencode.ai/zen/go/v1",
+  "api_key_env": "REDLOOP_API_KEY",
+  "api_key_file": "/home/godfather/.config/redloop/provider_key",
+  "extra_headers": {},
+  "max_turns": 20,
+  "shell_mode": "allow",
+  "http_approval": "never",
+  "allow_active": true,
+  "allow_mcp": true,
+  "allow_install": true,
+  "autonomy": "llm",
+  "parallel_workers": 3,
+  "mcp_servers": {},
+  "mcp_allowed": {},
+  "identities": {},
+  "cleanup_traces": false,
+  "cleanup_target_traces": false
+}

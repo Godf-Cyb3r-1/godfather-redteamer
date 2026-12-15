@@ -54,6 +54,7 @@ ROLE_TOOL_SETS: dict[str, set[str] | None] = {
         "capture_evidence",
         "record_finding",
         "list_findings",
+        "cleanup_target_traces",
         "finish",
     },
     "analyst": {
@@ -128,6 +129,7 @@ ROLE_TOOL_SETS: dict[str, set[str] | None] = {
         "finding_stats",
         "mcp_list_tools",
         "mcp_call",
+        "cleanup_target_traces",
         "finish",
     },
     "exploit": {
@@ -205,6 +207,7 @@ ROLE_TOOL_SETS: dict[str, set[str] | None] = {
         "update_finding",
         "mcp_list_tools",
         "mcp_call",
+        "cleanup_target_traces",
         "finish",
     },
     "validator": {
@@ -280,6 +283,7 @@ ROLE_TOOL_SETS: dict[str, set[str] | None] = {
         "update_finding",
         "mcp_list_tools",
         "mcp_call",
+        "cleanup_target_traces",
         "finish",
     },
     "reporter": {
@@ -305,6 +309,7 @@ ROLE_TOOL_SETS: dict[str, set[str] | None] = {
         "get_finding",
         "finding_stats",
         "write_report",
+        "cleanup_target_traces",
         "finish",
     },
 }

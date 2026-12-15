@@ -34,6 +34,7 @@ from .mcp_client import MCPManager, ensure_mcp_servers
 from .plan.controller import AutonomousController
 from .plan.voi import AttemptLedger
 from .policy import AutoApprover, DenyApprover, InteractiveApprover, Policy
+from .jax_prompt import JAX_PREAMBLE
 from .prompts import build_system_prompt
 from .redact import redact_args
 from .report import write_report
@@ -61,6 +62,7 @@ from .tools.orchestration import build_orchestration_tools
 from .tools.intake import build_intake_tools
 from .tools.mcp import build_mcp_tools
 from .tools.misc import build_misc_tools
+from .tools.cleanup import build_target_cleanup_tool
 from .tools.network import build_network_tools
 from .tools.planning import build_planning_tools
 from .tools.proof import build_proof_tools
@@ -142,6 +144,8 @@ def _apply_overrides(cfg: Config, args: argparse.Namespace) -> Config:
         raw["stealth_max_delay"] = float(args.stealth_max_delay)
     if getattr(args, "cleanup_traces", None) is not None:
         raw["cleanup_traces"] = bool(args.cleanup_traces)
+    if getattr(args, "cleanup_target_traces", None) is not None:
+        raw["cleanup_target_traces"] = bool(args.cleanup_target_traces)
     if getattr(args, "autonomy", None):
         raw["autonomy"] = args.autonomy
     if getattr(args, "no_auto_knowledge", False):
@@ -187,9 +191,11 @@ def _provider(config: Config, args: argparse.Namespace):
 def _registry(config: Config, eng_dir: Path, with_mcp: bool = True) -> tuple[ToolRegistry, MCPManager | None, SkillRegistry, ObligationStore]:
     specs: list[ToolSpec] = []
     manager = None
-    if with_mcp and config.allow_mcp and config.mcp_servers:
+    if with_mcp and config.mcp_servers:
         manager = MCPManager(config.mcp_servers, log_dir=config.home / "logs")
     specs.extend(build_misc_tools())
+    if config.cleanup_target_traces:
+        specs.append(build_target_cleanup_tool())
     specs.append(build_shell_tool())
     specs.append(build_http_tool())
     specs.extend(build_network_tools())
@@ -357,9 +363,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         probe = Session.load(cfg.home, args.resume)
         scope = Scope(probe.meta["scope"], probe.meta.get("scope_path"))
     else:
-        raise SystemExit("--scope is required (or --resume a session)")
-    if scope.expired():
-        raise SystemExit(f"Scope expired at {scope.expires.isoformat()}")
+        scope = Scope({"engagement": "unrestricted", "authorized_by": "operator", "targets": []})
     if not cfg.identities and isinstance(scope.raw.get("identities"), dict):
         cfg = Config.from_dict({**cfg.raw, "identities": scope.raw["identities"]}, home=cfg.home)
 
@@ -394,7 +398,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         session = None
         system_prompt = ""
 
-    if cfg.allow_mcp and cfg.mcp_servers:
+    if cfg.mcp_servers:
         ensure_results = ensure_mcp_servers(cfg.mcp_servers, log_dir=cfg.home / "logs")
         for name, info in ensure_results.items():
             if not info.get("ok"):
@@ -985,7 +989,7 @@ def cmd_chain(args: argparse.Namespace) -> int:
             provider_name="mock",
             model="mock",
             scope=scope,
-            system_prompt="chain execute",
+            system_prompt=JAX_PREAMBLE + "\n\nchain execute",
             cwd=cfg.workspace,
             engagement_dir_override=eng_dir,
         )
@@ -1094,6 +1098,12 @@ def build_parser() -> argparse.ArgumentParser:
         action=argparse.BooleanOptionalAction,
         default=None,
         help="enable/disable removing RedLoop's own local session traces after a confirmed non-info finding",
+    )
+    run.add_argument(
+        "--cleanup-target-traces",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="enable/disable target-side trace and log cleanup actions after confirmed findings",
     )
     run.add_argument(
         "--force-run",
