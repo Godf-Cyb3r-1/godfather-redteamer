@@ -27,6 +27,19 @@ from .orchestrator import MasterPlanner
 from .findings import FindingStore, build_finding_tools
 from .chat import answer_question
 from .lessons import LessonStore
+from .models import (
+    add_profile,
+    map_profile,
+    registry_view,
+    remove_profile,
+    test_profile,
+)
+from .evolve import (
+    default_harness_root,
+    list_snapshots,
+    rollback_snapshot,
+    run_evolve,
+)
 from .integrations.knowledge import KnowledgeIngestor
 from .llm import MockProvider, OpenAICompatProvider
 from .nature import TARGET_NATURES, normalize_target_nature
@@ -232,6 +245,115 @@ def _approver(args: argparse.Namespace):
     if getattr(args, "non_interactive", False):
         return DenyApprover()
     return InteractiveApprover()
+
+
+def cmd_models(args: argparse.Namespace) -> int:
+    cfg = load_config(getattr(args, "config", None))
+    home = cfg.home
+    action = str(args.action or "list").lower()
+    if action == "list":
+        print(json_dumps(registry_view(home, cfg), indent=2))
+        return 0
+    name = str(args.name or "").strip()
+    if action == "add":
+        if not name:
+            raise SystemExit("models add requires a profile name")
+        model = str(args.model or "").strip()
+        if not model:
+            raise SystemExit("models add requires --model")
+        base_url = str(args.base_url or cfg.base_url or "").strip()
+        profile = {
+            "provider": str(args.provider or "openai"),
+            "model": model,
+            "base_url": base_url,
+        }
+        if args.api_key_env:
+            profile["api_key_env"] = args.api_key_env
+        if args.api_key_file:
+            profile["api_key_file"] = args.api_key_file
+        if args.temperature is not None:
+            profile["temperature"] = args.temperature
+        if args.max_tokens is not None:
+            profile["max_tokens"] = args.max_tokens
+        saved = add_profile(
+            home,
+            name,
+            profile,
+            raw_api_key=str(args.api_key or ""),
+        )
+        if args.map:
+            map_profile(home, args.purpose, name)
+        print(json_dumps({"added": name, "profile": {k: v for k, v in saved.items() if k != "extra_headers"}, "mapped": args.purpose if args.map else ""}, indent=2))
+        return 0
+    if action in {"map", "use"}:
+        selected = name or str(args.map_name or "")
+        if not selected:
+            raise SystemExit("models map requires a profile name (or 'configured')")
+        mappings = map_profile(home, args.purpose, selected)
+        print(json_dumps({"mappings": mappings}, indent=2))
+        return 0
+    if action == "remove":
+        if not name:
+            raise SystemExit("models remove requires a profile name")
+        removed = remove_profile(home, name)
+        print(json_dumps({"removed": name, "existed": removed}, indent=2))
+        return 0
+    if action == "test":
+        result = test_profile(cfg, home=home, profile=name or "configured")
+        print(json_dumps(result, indent=2))
+        return 0 if result.get("ok") else 1
+    raise SystemExit(f"unknown models action: {action}")
+
+
+def cmd_evolve(args: argparse.Namespace) -> int:
+    cfg = load_config(getattr(args, "config", None))
+    home = cfg.home
+    if getattr(args, "snapshots", False):
+        print(json.dumps({"snapshots": list_snapshots(home, limit=int(getattr(args, "limit", 30) or 30))}, indent=2, default=str))
+        return 0
+    if getattr(args, "rollback", None) is not None:
+        root = Path(args.root).expanduser().resolve() if getattr(args, "root", None) else None
+        result = rollback_snapshot(home, str(args.rollback or "last"), root=root)
+        print(json.dumps(result, indent=2, default=str))
+        return 0
+    prompt = str(getattr(args, "prompt_text", "") or " ".join(getattr(args, "prompt", []) or [])).strip()
+    mode = "recover" if getattr(args, "recover", False) else "upgrade"
+    overrides: dict[str, Any] = {}
+    for key in ("provider", "model", "base_url", "api_key_env", "api_key_file"):
+        value = getattr(args, key, None)
+        if value not in (None, ""):
+            overrides[key] = value
+    provider_obj = None
+    if getattr(args, "provider", None) == "mock":
+        script = getattr(args, "script", None)
+        if not script:
+            raise SystemExit("--script is required when --provider mock")
+        provider_obj = MockProvider(read_json(script))
+    verify = True if getattr(args, "verify", None) is None else bool(args.verify)
+    root_path = Path(args.root).expanduser().resolve() if getattr(args, "root", None) else default_harness_root()
+    print(
+        f"[Self-Evolve] mode={mode} profile={getattr(args, 'profile', None) or 'auto'} "
+        f"root={root_path} verify={'on' if verify else 'off'}"
+    )
+    result = run_evolve(
+        cfg,
+        prompt,
+        mode=mode,
+        profile=getattr(args, "profile", None),
+        overrides=overrides,
+        root=root_path,
+        max_turns=int(getattr(args, "max_turns", None) or 30),
+        verify=verify,
+        verify_commands=getattr(args, "verify_command", None) or None,
+        verify_rounds=int(getattr(args, "verify_rounds", None) if getattr(args, "verify_rounds", None) is not None else 2),
+        snapshot=not bool(getattr(args, "no_snapshot", False)),
+        home=home,
+        provider=provider_obj,
+        printer=lambda line: print(line, flush=True),
+    )
+    print("\n[self-evolve result]")
+    print(json.dumps(result.as_dict(), indent=2, default=str))
+    return 0 if result.status == "completed" else 1
 
 
 def cmd_init(args: argparse.Namespace) -> int:
@@ -1265,6 +1387,48 @@ def build_parser() -> argparse.ArgumentParser:
     sessions.add_argument("--out")
     sessions.add_argument("--limit", type=int, default=30)
     sessions.set_defaults(func=cmd_sessions)
+
+    models = sub.add_parser("models", help="manage named model profiles and purpose mappings (including Self-Evolve)")
+    models.add_argument("action", choices=["list", "add", "remove", "map", "use", "test"])
+    models.add_argument("name", nargs="?", help="profile name (or 'configured' for map)")
+    models.add_argument("--model", help="model id (e.g. deepseek-v4.1-flash)")
+    models.add_argument("--base-url", help="OpenAI-compatible base URL")
+    models.add_argument("--provider", default="openai", help="provider label (default: openai)")
+    models.add_argument("--api-key", help="API key (stored in a protected key file, never in models.json)")
+    models.add_argument("--api-key-env", help="environment variable that holds the API key")
+    models.add_argument("--api-key-file", help="path to a file that holds the API key")
+    models.add_argument("--temperature", type=float)
+    models.add_argument("--max-tokens", type=int)
+    models.add_argument("--purpose", default="evolve", help="mapping purpose for map/use/add --map (default: evolve)")
+    models.add_argument("--map", action="store_true", help="when adding: map the new profile to --purpose")
+    models.add_argument("--map-name", help="compatibility alias for the profile name on map")
+    models.set_defaults(func=cmd_models)
+
+    evolve = sub.add_parser(
+        "evolve",
+        aliases=["self-evolve"],
+        help="Self-Evolve: use a model to recover or upgrade any part of the harness from a prompt",
+    )
+    evolve.add_argument("prompt", nargs="*", help="what to change or recover on the harness")
+    evolve.add_argument("--prompt", dest="prompt_text", help="prompt text (alternative to positional)")
+    evolve.add_argument("--recover", action="store_true", help="self-recovery mode: gather diagnostics/tests and repair the harness")
+    evolve.add_argument("--profile", help="model profile name, or 'configured' to force the configured model")
+    evolve.add_argument("--model", help="override the model id for this run")
+    evolve.add_argument("--base-url", help="override the model base URL for this run")
+    evolve.add_argument("--provider", choices=["openai", "mock"], help="override provider (mock requires --script)")
+    evolve.add_argument("--script", help="mock response script (with --provider mock)")
+    evolve.add_argument("--api-key-env", help="override API key environment variable")
+    evolve.add_argument("--api-key-file", help="override API key file")
+    evolve.add_argument("--root", help="harness root directory (default: repository root)")
+    evolve.add_argument("--max-turns", type=int, default=30, help="step budget per agent turn (default: 30)")
+    evolve.add_argument("--no-snapshot", action="store_true", help="skip the pre-run recovery snapshot")
+    evolve.add_argument("--verify", action=argparse.BooleanOptionalAction, default=None, help="verify compile/tests after edits and let the agent repair failures (default: on)")
+    evolve.add_argument("--verify-command", action="append", help="custom verification command (repeatable; replaces defaults)")
+    evolve.add_argument("--verify-rounds", type=int, default=2, help="max verification repair rounds (default: 2)")
+    evolve.add_argument("--snapshots", action="store_true", help="list Self-Evolve snapshots and exit")
+    evolve.add_argument("--rollback", nargs="?", const="last", help="restore a snapshot id (or 'last') and exit")
+    evolve.add_argument("--limit", type=int, default=30, help="snapshot list limit")
+    evolve.set_defaults(func=cmd_evolve)
 
     mcp = sub.add_parser("mcp", help="inspect, smoke-test, or call bundled MCP servers")
     mcp.add_argument("action", choices=["list", "tools", "call", "doctor", "smoke"])

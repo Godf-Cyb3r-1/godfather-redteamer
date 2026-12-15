@@ -31,6 +31,20 @@ from .coverage.obligations import ObligationStore
 from .findings import FindingStore
 from .chat import answer_question
 from .lessons import LessonStore
+from .models import (
+    add_profile,
+    map_profile,
+    registry_view,
+    remove_profile,
+    test_profile,
+)
+from .evolve import (
+    FEATURE_NAME,
+    FEATURE_SUBTITLE,
+    default_harness_root,
+    list_snapshots,
+    rollback_snapshot,
+)
 from .llm import OpenAICompatProvider
 from .nature import normalize_target_nature
 from .localstore import LocalStore
@@ -830,12 +844,211 @@ class RunManager:
             return {"stopped": True, "returncode": self.process.returncode}
 
 
+class EvolveManager:
+    """Run Self-Evolve as a managed child process for the web UI."""
+
+    def __init__(self, home: Path, base_config: Config):
+        self.home = Path(home)
+        self.base_config = base_config
+        self.root = default_harness_root()
+        self.lock = threading.Lock()
+        self.process: subprocess.Popen[str] | None = None
+        self.run_id = ""
+        self.started_at = ""
+        self.returncode: int | None = None
+        self.state = "idle"
+        self.log_lines: list[str] = []
+
+    def active(self) -> bool:
+        return self.process is not None and self.process.poll() is None
+
+    def _pump(self, process: subprocess.Popen[str]) -> None:
+        try:
+            stream = getattr(process, "stdout", None)
+            if stream is not None:
+                for line in stream:
+                    self.log_lines.append(line)
+                    if len(self.log_lines) > 4000:
+                        self.log_lines = self.log_lines[-3000:]
+        except Exception:  # noqa: BLE001
+            pass
+        finally:
+            try:
+                self.returncode = process.poll()
+                if self.returncode is None:
+                    try:
+                        self.returncode = process.wait(timeout=5)
+                    except Exception:
+                        self.returncode = process.poll()
+                self.state = "complete" if self.returncode == 0 else "failed"
+            except Exception:
+                self.state = "failed"
+
+    def start(self, payload: dict[str, Any]) -> dict[str, Any]:
+        with self.lock:
+            if self.active():
+                raise RuntimeError("Self-Evolve is already active; stop it first")
+            mode = str(payload.get("mode") or "upgrade").lower()
+            if mode not in {"upgrade", "recover"}:
+                raise ValueError("mode must be upgrade or recover")
+            prompt = str(payload.get("prompt") or "").strip()
+            if mode == "upgrade" and not prompt:
+                raise ValueError("prompt is required for Self-Evolve upgrade")
+            profile = str(payload.get("profile") or "").strip()
+            if bool(payload.get("remember_profile")):
+                map_profile(self.home, "evolve", profile or "configured")
+            run_id = "evolve-" + time.strftime("%Y%m%d-%H%M%S", time.gmtime()) + "-" + secrets.token_hex(2)
+            cmd = [sys.executable, "-m", "redloop"]
+            cfg_path = str((self.base_config.raw or {}).get("_config_path") or "")
+            if cfg_path and Path(cfg_path).is_file():
+                cmd.extend(["--config", cfg_path])
+            cmd.extend([
+                "evolve",
+                "--root",
+                str(self.root),
+                "--max-turns",
+                str(int(payload.get("max_turns") or 30)),
+            ])
+            if mode == "recover":
+                cmd.append("--recover")
+            if prompt:
+                cmd.extend(["--prompt", prompt])
+            if profile:
+                cmd.extend(["--profile", profile])
+            if payload.get("verify") is False:
+                cmd.append("--no-verify")
+            for key, flag in (
+                ("model", "--model"),
+                ("base_url", "--base-url"),
+                ("api_key_env", "--api-key-env"),
+                ("api_key_file", "--api-key-file"),
+            ):
+                value = str(payload.get(key) or "").strip()
+                if value:
+                    cmd.extend([flag, value])
+            env = dict(os.environ)
+            env["REDLOOP_HOME"] = str(self.home)
+            env["PYTHONUNBUFFERED"] = "1"
+            self.log_lines = [f"[Self-Evolve] starting {mode} on {self.root}\n"]
+            try:
+                process = subprocess.Popen(
+                    cmd,
+                    cwd=str(self.root),
+                    env=env,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                    bufsize=1,
+                    start_new_session=True,
+                )
+            except Exception as exc:  # noqa: BLE001
+                self.state = "failed"
+                raise RuntimeError(f"could not start Self-Evolve: {exc}") from exc
+            self.process = process
+            self.run_id = run_id
+            self.started_at = iso_ts()
+            self.returncode = None
+            self.state = "running"
+            threading.Thread(target=self._pump, args=(process,), daemon=True).start()
+            return {"run_id": run_id, "pid": process.pid, "root": str(self.root), "mode": mode}
+
+    def stop(self) -> dict[str, Any]:
+        with self.lock:
+            if self.process is None or self.process.poll() is not None:
+                return {"stopped": False, "reason": "no active Self-Evolve process"}
+            try:
+                self.process.terminate()
+                self.process.wait(timeout=10)
+            except Exception:
+                try:
+                    self.process.kill()
+                except Exception:
+                    pass
+            self.state = "stopped"
+            self.returncode = self.process.returncode
+            return {"stopped": True, "returncode": self.returncode}
+
+    def rollback(self, snapshot_id: str = "last") -> dict[str, Any]:
+        with self.lock:
+            if self.active():
+                raise RuntimeError("stop the active Self-Evolve run before rolling back")
+        result = rollback_snapshot(self.home, snapshot_id or "last", root=self.root)
+        self.log_lines.append(f"[Self-Evolve] rolled back snapshot {result.get('snapshot_id')}\n")
+        return result
+
+    def models(self) -> dict[str, Any]:
+        return registry_view(self.home, self.base_config)
+
+    def models_action(self, payload: dict[str, Any]) -> dict[str, Any]:
+        action = str(payload.get("action") or "list").lower()
+        if action == "list":
+            return self.models()
+        if action == "add":
+            name = str(payload.get("name") or "").strip()
+            if not name:
+                raise ValueError("profile name is required")
+            model = str(payload.get("model") or "").strip()
+            if not model:
+                raise ValueError("model is required")
+            base_url = str(payload.get("base_url") or self.base_config.base_url or "").strip()
+            profile: dict[str, Any] = {
+                "provider": str(payload.get("provider") or "openai"),
+                "model": model,
+                "base_url": base_url,
+            }
+            for key in ("api_key_env", "api_key_file"):
+                value = str(payload.get(key) or "").strip()
+                if value:
+                    profile[key] = value
+            if payload.get("temperature") not in (None, ""):
+                profile["temperature"] = float(payload["temperature"])
+            if payload.get("max_tokens") not in (None, ""):
+                profile["max_tokens"] = int(payload["max_tokens"])
+            add_profile(self.home, name, profile, raw_api_key=str(payload.get("api_key") or ""))
+            if bool(payload.get("map_evolve")):
+                map_profile(self.home, "evolve", name)
+            return {"ok": True, "added": name, "registry": self.models()}
+        if action == "remove":
+            name = str(payload.get("name") or "").strip()
+            if not name:
+                raise ValueError("profile name is required")
+            removed = remove_profile(self.home, name)
+            return {"ok": True, "removed": name, "existed": removed, "registry": self.models()}
+        if action == "map":
+            name = str(payload.get("name") or payload.get("profile") or "configured").strip() or "configured"
+            purpose = str(payload.get("purpose") or "evolve")
+            mappings = map_profile(self.home, purpose, name)
+            return {"ok": True, "mappings": mappings, "registry": self.models()}
+        if action == "test":
+            name = str(payload.get("name") or payload.get("profile") or "configured").strip() or "configured"
+            result = test_profile(self.base_config, home=self.home, profile=name)
+            return result
+        raise ValueError(f"unknown models action: {action}")
+
+    def status(self) -> dict[str, Any]:
+        snapshots = list_snapshots(self.home, limit=20)
+        return {
+            "feature": FEATURE_NAME,
+            "subtitle": FEATURE_SUBTITLE,
+            "active": self.active(),
+            "run_id": self.run_id,
+            "state": self.state if self.active() or self.state != "idle" else ("running" if self.active() else self.state),
+            "started_at": self.started_at,
+            "returncode": self.process.poll() if self.process is not None else self.returncode,
+            "log": "".join(self.log_lines[-500:]),
+            "root": str(self.root),
+            "snapshots": snapshots,
+            "models": self.models(),
+        }
+
+
 def _ui_html() -> str:
     return UI_HTML
 
 
 def make_handler(home: Path, base_config: Config):
     manager = RunManager(home, base_config)
+    evolve_manager = EvolveManager(home, base_config)
 
     class Handler(BaseHTTPRequestHandler):
         server_version = "RedLoopUI/0.1"
@@ -900,6 +1113,12 @@ def make_handler(home: Path, base_config: Config):
                     return
                 if path == "/api/status":
                     self._json(200, manager.status())
+                    return
+                if path == "/api/models":
+                    self._json(200, evolve_manager.models())
+                    return
+                if path == "/api/evolve":
+                    self._json(200, evolve_manager.status())
                     return
                 if path == "/api/chat":
                     query = urlsplit(self.path).query
@@ -1006,6 +1225,34 @@ def make_handler(home: Path, base_config: Config):
                             str(payload.get("session_id") or ""),
                         ),
                     )
+                except OSError:
+                    self.close_connection = True
+                except Exception as exc:  # noqa: BLE001
+                    self._json(400, {"error": str(exc)})
+                return
+            if path in {
+                "/api/models",
+                "/api/evolve/start",
+                "/api/evolve/stop",
+                "/api/evolve/rollback",
+            }:
+                try:
+                    length = int(self.headers.get("Content-Length") or 0)
+                    if length > 1_000_000:
+                        raise ValueError("body too large")
+                    raw_body = self.rfile.read(length).decode("utf-8") if length else "{}"
+                    payload = json.loads(raw_body or "{}")
+                    if not isinstance(payload, dict):
+                        raise ValueError("JSON object required")
+                    if path == "/api/models":
+                        result = evolve_manager.models_action(payload)
+                    elif path == "/api/evolve/start":
+                        result = evolve_manager.start(payload)
+                    elif path == "/api/evolve/stop":
+                        result = evolve_manager.stop()
+                    else:
+                        result = evolve_manager.rollback(str(payload.get("snapshot_id") or "last"))
+                    self._json(200, result)
                 except OSError:
                     self.close_connection = True
                 except Exception as exc:  # noqa: BLE001

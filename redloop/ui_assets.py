@@ -160,8 +160,9 @@ UI_HTML = r"""<!doctype html>
   .ghost.danger { color:#ffb4ab; border-color:#5c2f2a; background:#1a1010; }
   .ghost:disabled { opacity:.5; cursor:not-allowed; }
   .hint { color:var(--muted); font-size:11px; padding:7px 2px 0; }
-  dialog#settings { border:0; padding:0; background:transparent; color:var(--text); width:min(780px, calc(100vw - 28px)); max-height:min(760px, calc(100vh - 30px)); }
-  dialog#settings::backdrop { background:rgba(3,7,11,.72); backdrop-filter:blur(5px); }
+  dialog#settings, dialog#evolveDialog { border:0; padding:0; background:transparent; color:var(--text); width:min(780px, calc(100vw - 28px)); max-height:min(780px, calc(100vh - 30px)); }
+  dialog#evolveDialog { width:min(900px, calc(100vw - 28px)); }
+  dialog#settings::backdrop, dialog#evolveDialog::backdrop { background:rgba(3,7,11,.72); backdrop-filter:blur(5px); }
   .sheet { border:1px solid #263746; border-radius:16px; background:linear-gradient(180deg,#111b25,#0b1219); box-shadow:0 30px 90px rgba(0,0,0,.55); overflow:hidden; display:grid; grid-template-rows:auto auto 1fr auto; max-height:inherit; animation:pop .22s ease both; }
   .sheet header { padding:15px 17px; border-bottom:1px solid var(--line); display:flex; align-items:center; gap:10px; }
   .sheet header h2 { margin:0; font-size:15px; }
@@ -187,6 +188,13 @@ UI_HTML = r"""<!doctype html>
   .sheet footer .muted { color:var(--muted); font-size:11px; }
   .toast { position:fixed; bottom:18px; left:50%; transform:translateX(-50%) translateY(14px); background:#101c26; border:1px solid #2b4053; color:var(--text); border-radius:10px; padding:9px 13px; font-size:12px; opacity:0; pointer-events:none; transition:.25s; z-index:9; }
   .toast.show { opacity:1; transform:translateX(-50%) translateY(0); }
+  .iconbtn.evolve { color:var(--accent2); border-color:#4a3b2b; background:linear-gradient(145deg,#1b1611,#101821); font-weight:800; font-size:11px; }
+  .evolve-log { margin-top:12px; border:1px solid #20313f; border-radius:10px; background:#060b10; }
+  .evolve-log pre { margin:0; padding:11px; max-height:300px; overflow:auto; white-space:pre-wrap; word-break:break-word; font:11px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; color:#c6d4e1; }
+  .snap-row { display:flex; align-items:flex-start; gap:8px; border:1px solid #1e2d3a; border-radius:8px; padding:8px; margin:6px 0; background:#081018; }
+  .snap-row .snap-meta { flex:1; min-width:0; font-size:11px; color:var(--muted); }
+  .snap-row .snap-meta b { color:#dbe7f2; display:block; font-size:11px; margin-bottom:2px; }
+  .snap-row .snap-meta span { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   @keyframes rise { from { opacity:0; transform:translateY(7px); } to { opacity:1; transform:none; } }
   @keyframes pop { from { opacity:0; transform:scale(.98) translateY(5px); } to { opacity:1; transform:none; } }
   @keyframes pulse { 0%,100% { opacity:1; } 50% { opacity:.35; } }
@@ -208,6 +216,7 @@ UI_HTML = r"""<!doctype html>
       <button class="iconbtn" id="sessionsBtn" title="Sessions" aria-label="Sessions">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
       </button>
+      <button class="iconbtn evolve" id="evolveBtn" title="Self-Evolve — self-recovery &amp; self-upgrade" aria-label="Self-Evolve">SE</button>
       <button class="iconbtn" id="settingsBtn" title="Settings" aria-label="Settings">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M12 15.2a3.2 3.2 0 1 0 0-6.4 3.2 3.2 0 0 0 0 6.4Z"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.88l.05.05-2.12 2.12-.05-.05a1.7 1.7 0 0 0-1.88-.34 1.7 1.7 0 0 0-1.03 1.56V20h-3v-.08a1.7 1.7 0 0 0-1.03-1.56 1.7 1.7 0 0 0-1.88.34l-.05.05-2.12-2.12.05-.05A1.7 1.7 0 0 0 5.2 15a1.7 1.7 0 0 0-1.56-1.03H3.5v-3h.14A1.7 1.7 0 0 0 5.2 9.94a1.7 1.7 0 0 0-.34-1.88l-.05-.05 2.12-2.12.05.05a1.7 1.7 0 0 0 1.88.34A1.7 1.7 0 0 0 9.9 4.72V4.5h3v.22a1.7 1.7 0 0 0 1.03 1.56 1.7 1.7 0 0 0 1.88-.34l.05-.05 2.12 2.12-.05.05a1.7 1.7 0 0 0-.34 1.88A1.7 1.7 0 0 0 19.15 11h.35v3h-.35A1.7 1.7 0 0 0 19.4 15Z"/></svg>
       </button>
@@ -243,6 +252,11 @@ UI_HTML = r"""<!doctype html>
       <div class="card">
         <h3>Confirmed Impact Findings <span id="impactFindingCount">0</span></h3>
         <div id="impactFindings"><div class="tip">No confirmed impact findings yet.</div></div>
+      </div>
+      <div class="card">
+        <h3>Self-Evolve</h3>
+        <div class="tip">Self-recovery &amp; self-upgrade: let a model change any part of the harness from your prompt using the configured model or a mapped model profile.</div>
+        <button class="ghost" id="openEvolveRail" style="width:100%;margin-top:9px">Open Self-Evolve</button>
       </div>
       <div class="card">
         <h3>How it works</h3>
@@ -291,6 +305,53 @@ UI_HTML = r"""<!doctype html>
     <div class="tabs" id="settingsTabs"></div>
     <div class="body" id="settingsBody"></div>
     <footer><button class="ghost" id="testProvider">Test connection</button><span class="muted" id="testResult"></span><span style="flex:1"></span><button class="primary" id="saveSettings">Done</button></footer>
+  </div>
+</dialog>
+<dialog id="evolveDialog">
+  <div class="sheet" style="width:min(860px,calc(100vw - 28px))">
+    <header><h2>Self-Evolve <span class="pill">self-recovery &amp; self-upgrade</span></h2><button class="iconbtn close" id="closeEvolve" aria-label="Close">✕</button></header>
+    <div class="body" id="evolveBody">
+      <div class="field"><label>Prompt — what should the harness change or recover?</label><textarea id="evolvePrompt" rows="4" placeholder="Example: add a plugin system / redesign the UI / repair the failing checks / remove X and replace it with Y…"></textarea></div>
+      <div class="grid2">
+        <div class="field"><label>Mode</label><select id="evolveMode"><option value="upgrade">Upgrade / change harness</option><option value="recover">Recover / repair harness</option></select></div>
+        <div class="field"><label>Model profile</label><select id="evolveProfile"></select><div class="small" id="evolveModelInfo">Choose the configured model or any saved profile.</div></div>
+      </div>
+      <div class="checks">
+        <label class="check"><input type="checkbox" id="evolveVerify" checked><span>Verify compile/tests and auto-repair failures</span></label>
+        <label class="check"><input type="checkbox" id="evolveRemember"><span>Map selected profile as Self-Evolve default</span></label>
+      </div>
+      <div class="card" style="margin-top:12px">
+        <h3>Model Profiles &amp; Mapping</h3>
+        <div class="grid3">
+          <div class="field"><label>Profile name</label><input id="mpName" placeholder="deepseek-alt"></div>
+          <div class="field"><label>Model</label><input id="mpModel" placeholder="deepseek-v4.1-flash"></div>
+          <div class="field"><label>Base URL</label><input id="mpBaseUrl" placeholder="https://api.example.com/v1"></div>
+          <div class="field"><label>API key (write-only)</label><input id="mpKey" type="password" placeholder="optional"></div>
+          <div class="field"><label>API key file</label><input id="mpKeyFile" placeholder="~/.config/redloop/provider_key"></div>
+          <div class="field"><label>API key env</label><input id="mpKeyEnv" placeholder="REDLOOP_API_KEY"></div>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px">
+          <button class="ghost" id="mpSave" type="button">Save profile</button>
+          <button class="ghost" id="mpTest" type="button">Test selected profile</button>
+          <button class="ghost" id="mpMap" type="button">Map selected as Self-Evolve default</button>
+          <button class="ghost danger" id="mpRemove" type="button">Remove selected profile</button>
+        </div>
+        <div class="tip" id="mpStatus" style="margin-top:7px"></div>
+        <div class="tip" id="mpList" style="margin-top:5px"></div>
+      </div>
+      <div style="display:flex;gap:8px;align-items:center;margin-top:12px;flex-wrap:wrap">
+        <button class="primary" id="evolveStart" type="button">Start Self-Evolve</button>
+        <button class="ghost danger" id="evolveStop" type="button" style="display:none">Stop</button>
+        <button class="ghost" id="evolveRefresh" type="button">Refresh</button>
+        <span class="pill" id="evolveStatusPill">idle</span>
+        <span class="tip" id="evolveRootTip"></span>
+      </div>
+      <div class="evolve-log"><pre id="evolveLog">No Self-Evolve run yet.</pre></div>
+      <div class="card" style="margin-top:12px">
+        <h3>Recovery Snapshots</h3>
+        <div id="evolveSnapshots"><div class="tip">No snapshots yet.</div></div>
+      </div>
+    </div>
   </div>
 </dialog>
 <div id="railBackdrop"></div>
@@ -538,6 +599,138 @@ function scopeChanged() {
   return !!(S.selectedSession && !S.newDraft && scopeSignature() !== S.appliedScopeSig);
 }
 function payload(task) { return {...S.settings, task, resume_session: S.selectedSession || ''}; }
+async function loadEvolveModels() {
+  const r = await fetch('/api/models'); const d = await r.json();
+  if (!r.ok) throw new Error(d.error || ('HTTP ' + r.status));
+  const sel = $('evolveProfile');
+  const configured = d.configured || {};
+  const opts = [{value:'configured', label:'Configured model — ' + (configured.model || 'current') + (configured.base_url ? ' @ ' + configured.base_url : '')}];
+  (d.profiles || []).forEach(p => opts.push({value:p.name, label:p.name + ' — ' + p.model + ' @ ' + p.base_url}));
+  sel.innerHTML = opts.map(o => `<option value="${esc(o.value)}">${esc(o.label)}</option>`).join('');
+  const desired = d.evolve_profile || 'configured';
+  sel.value = desired;
+  if (!sel.value) sel.value = 'configured';
+  $('mpList').textContent = (d.profiles || []).length
+    ? 'Saved profiles: ' + d.profiles.map(p => p.name + ' (' + p.model + ')').join(', ') + ' · mapped evolve profile: ' + desired
+    : 'No custom profiles yet. The configured model is available; add a profile above to map a new model.';
+  return d;
+}
+async function modelsAction(payload) {
+  const r = await fetch('/api/models', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(payload)});
+  const d = await r.json();
+  if (!r.ok) throw new Error(d.error || ('HTTP ' + r.status));
+  return d;
+}
+async function saveModelProfile() {
+  const name = $('mpName').value.trim();
+  const model = $('mpModel').value.trim();
+  if (!name || !model) { toast('Profile name and model are required'); return; }
+  try {
+    await modelsAction({
+      action:'add', name, model,
+      base_url: $('mpBaseUrl').value.trim(),
+      api_key: $('mpKey').value,
+      api_key_file: $('mpKeyFile').value.trim(),
+      api_key_env: $('mpKeyEnv').value.trim(),
+      map_evolve: false
+    });
+    $('mpKey').value = '';
+    toast('Model profile saved');
+    $('mpStatus').textContent = 'Profile ' + name + ' saved.';
+    await loadEvolveModels();
+  } catch (e) { toast('Save profile failed: ' + e); }
+}
+async function testModelProfile() {
+  const profile = $('evolveProfile').value || 'configured';
+  $('mpStatus').textContent = 'Testing ' + profile + '…';
+  try {
+    const d = await modelsAction({action:'test', profile});
+    if (d.ok) {
+      $('mpStatus').textContent = 'Connection ok · ' + (d.model || profile);
+      $('mpStatus').style.color = 'var(--good)';
+    } else {
+      $('mpStatus').textContent = 'Test failed: ' + String(d.error || '').slice(0, 220);
+      $('mpStatus').style.color = '#ffb4ab';
+    }
+  } catch (e) { $('mpStatus').textContent = 'Test failed: ' + e; $('mpStatus').style.color = '#ffb4ab'; }
+}
+async function mapModelProfile() {
+  const profile = $('evolveProfile').value || 'configured';
+  try {
+    await modelsAction({action:'map', purpose:'evolve', name:profile});
+    toast('Mapped ' + profile + ' for Self-Evolve');
+    await loadEvolveModels();
+  } catch (e) { toast('Map failed: ' + e); }
+}
+async function removeModelProfile() {
+  const profile = $('evolveProfile').value || 'configured';
+  if (profile === 'configured') { toast('The configured model cannot be removed'); return; }
+  if (!confirm('Remove model profile "' + profile + '"?')) return;
+  try {
+    await modelsAction({action:'remove', name:profile});
+    toast('Profile removed');
+    await loadEvolveModels();
+  } catch (e) { toast('Remove failed: ' + e); }
+}
+function renderEvolveSnapshots(rows) {
+  const el = $('evolveSnapshots');
+  if (!rows || !rows.length) { el.innerHTML = '<div class="tip">No snapshots yet. Every Self-Evolve run creates one automatically.</div>'; return; }
+  el.innerHTML = rows.map(s => `<div class="snap-row"><div class="snap-meta"><b>${esc(s.id)} · ${esc(s.status || '')} ${s.verification_ok === false ? '· verification failed' : ''}</b><span>${esc(s.mode || '')} · ${esc(s.model || '')} · ${esc(s.created_at || '')}</span><span title="${esc(s.prompt || '')}">${esc(String(s.prompt || '').slice(0, 160))}</span><span>${(s.files_changed || []).length} changed file(s)</span></div><button class="ghost" data-rollback="${esc(s.id)}" type="button">Rollback</button></div>`).join('');
+  el.querySelectorAll('[data-rollback]').forEach(b => b.onclick = () => rollbackEvolveSnapshot(b.dataset.rollback));
+}
+async function refreshEvolve() {
+  try {
+    const r = await fetch('/api/evolve'); const d = await r.json();
+    if (!r.ok) throw new Error(d.error || ('HTTP ' + r.status));
+    $('evolveStatusPill').textContent = d.active ? 'running' : (d.state || 'idle');
+    $('evolveStatusPill').className = 'pill ' + (d.active ? 'live' : (d.state === 'failed' ? 'error' : ''));
+    $('evolveStop').style.display = d.active ? 'inline-block' : 'none';
+    $('evolveStart').disabled = !!d.active;
+    $('evolveRootTip').textContent = d.root ? 'root: ' + d.root : '';
+    const logEl = $('evolveLog');
+    const text = d.log || '';
+    if (logEl.textContent !== text) { logEl.textContent = text || 'No Self-Evolve run yet.'; logEl.parentElement.scrollTop = logEl.parentElement.scrollHeight; }
+    renderEvolveSnapshots(d.snapshots || []);
+  } catch (e) { $('evolveStatusPill').textContent = 'offline'; }
+}
+async function openEvolve() {
+  $('evolveDialog').showModal();
+  try { await loadEvolveModels(); } catch (e) { $('mpStatus').textContent = 'Models unavailable: ' + e; }
+  await refreshEvolve();
+}
+async function startEvolve() {
+  const mode = $('evolveMode').value;
+  const prompt = $('evolvePrompt').value.trim();
+  if (mode === 'upgrade' && !prompt) { $('evolvePrompt').focus(); toast('Describe the harness change first'); return; }
+  $('evolveStart').disabled = true;
+  try {
+    const r = await fetch('/api/evolve/start', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({
+      prompt, mode,
+      profile: $('evolveProfile').value || 'configured',
+      verify: $('evolveVerify').checked,
+      remember_profile: $('evolveRemember').checked,
+      max_turns: 30
+    })});
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.error || ('HTTP ' + r.status));
+    toast('Self-Evolve started');
+    await refreshEvolve();
+  } catch (e) { toast('Start failed: ' + e); $('evolveStart').disabled = false; }
+}
+async function stopEvolve() {
+  try { const r = await fetch('/api/evolve/stop', {method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'}); const d = await r.json(); if (!r.ok) throw new Error(d.error); toast('Stop requested'); await refreshEvolve(); }
+  catch (e) { toast('Stop failed: ' + e); }
+}
+async function rollbackEvolveSnapshot(id) {
+  if (!confirm('Rollback harness files to snapshot ' + id + '? Current uncommitted changes since that snapshot inside the harness root will be overwritten.')) return;
+  try {
+    const r = await fetch('/api/evolve/rollback', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({snapshot_id: id})});
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.error || ('HTTP ' + r.status));
+    toast('Rolled back to ' + d.snapshot_id);
+    await refreshEvolve();
+  } catch (e) { toast('Rollback failed: ' + e); }
+}
 async function loadDefaults() {
   try {
     const r = await fetch('/api/defaults'); const d = await r.json();
@@ -854,7 +1047,19 @@ $('newScanBtn').onclick = startNewScan;
 $('stopBtn').onclick = stop;
 $('task').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); start(); } });
 document.querySelectorAll('[data-prompt]').forEach(b => b.onclick = () => { $('task').value = b.dataset.prompt; $('task').focus(); });
+$('evolveBtn').onclick = openEvolve;
+$('openEvolveRail').onclick = openEvolve;
+$('closeEvolve').onclick = () => $('evolveDialog').close();
+$('evolveStart').onclick = startEvolve;
+$('evolveStop').onclick = stopEvolve;
+$('evolveRefresh').onclick = refreshEvolve;
+$('mpSave').onclick = saveModelProfile;
+$('mpTest').onclick = testModelProfile;
+$('mpMap').onclick = mapModelProfile;
+$('mpRemove').onclick = removeModelProfile;
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && $('evolveDialog').open) $('evolveDialog').close(); });
 loadDefaults().then(refresh); setInterval(refresh, 1300);
+setInterval(() => { if ($('evolveDialog').open) refreshEvolve(); }, 1500);
 </script>
 </body>
 </html>"""

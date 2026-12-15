@@ -366,7 +366,21 @@ The UI does not pre-classify messages: `RunManager.start` is invoked for every m
 ## 7.18 Scope and approvals remain mandatory
 
 
-## 8. Findings and evidence
+## 7.19 Self-Evolve (self-recovery & self-upgrade)
+
+**Self-Evolve** is a dedicated model-driven mode for changing the harness itself from an operator prompt (`redloop evolve`, alias `self-evolve`). It is intentionally unrestricted: the operator prompt is the spec, and the evolver agent may edit any component — code, prompts, roles, tools, UI, MCP config, model profiles/mappings, skills, docs, tests, config, dependencies, scripts, or host setup.
+
+Components:
+
+- `redloop/evolve.py` — construct the evolver prompt, collect diagnostics, snapshot the harness, resolve the model, run the `AgentLoop` with role `evolver`, verify and repair, write run metadata, and roll back snapshots.
+- `redloop/tools/evolve.py` — unrestricted Self-Evolve tools: `evolve_list_files`, `evolve_search`, `evolve_read_file`, `evolve_write_file`, `evolve_patch_file`, `evolve_delete_path`, `evolve_run_command` (full host shell), `evolve_diagnostics`, plus `finish`.
+- `redloop/models.py` — named model profiles and purpose mappings in `<REDLOOP_HOME>/models.json`; raw keys supplied via CLI/UI are stored in protected files under `<REDLOOP_HOME>/keys/`. `resolve_evolve_config()` chooses the configured model (`configured`), a mapped profile (purpose `evolve`), or an explicitly named profile, with per-run CLI overrides. `test_profile()` checks a profile/model connection.
+- CLI: `redloop models list|add|remove|map|test` manages profiles/mapping; `redloop evolve` supports `--prompt`, `--recover`, `--profile`, `--model`/`--base-url`/`--api-key-*` overrides, `--root`, `--max-turns`, `--verify/--no-verify`, `--verify-command`, `--verify-rounds`, `--snapshots`, and `--rollback [id|last]`.
+- Web UI: header **SE** button and **Self-Evolve** rail card open a panel for prompt/mode, model profile selection/creation/test/mapping/removal, verify toggle, live log, and snapshot rollback. `EvolveManager` runs the CLI as a managed child process; endpoints are `GET/POST /api/models`, `GET /api/evolve`, `POST /api/evolve/start|stop|rollback`.
+
+Lifecycle: each run creates a pre-run snapshot under `<REDLOOP_HOME>/evolve/snapshots/<run-id>/` (tree copy + manifest hashes, excluding `.git`, caches, and large bundle archives) and an `EvolveRecorder` backs up any touched files outside the harness root. `--recover` collects diagnostics (git state, compile check, full unit tests) and defaults to a repair prompt. After the agent finishes, `run_verification()` runs `compileall` and `unittest discover` (or custom commands); failures are fed back to the agent for up to `--verify-rounds` repair turns. The result records status, summary, files changed (snapshot diff), verification steps, and snapshot id; rollback restores deleted/modified files, removes files created since the snapshot, and restores external edits recorded by the recorder.
+
+
 
 Findings are SQLite rows, keyed by `id`, deduplicated by `(title, target)` while not fixed. Fields: severity, status, confidence, target, CWE, CVSS, description, impact, reproduction, evidence IDs, remediation, references, session, author.
 
@@ -468,6 +482,10 @@ Skills are guidance, not authorization. The scope gate, policy, and approvals st
     evidence/
   runtime/ui-runs/<id>/   # transient launch files, removed after run exit
   mcp-runtime/            # local extracted bundled MCP runtimes
+  models.json             # named model profiles + purpose mappings (Self-Evolve)
+  keys/                   # protected API key files added through CLI/UI
+  evolve/snapshots/<id>/  # Self-Evolve recovery snapshots + manifests
+  evolve/runs/<id>/       # Self-Evolve run metadata/backups
   logs/
 ```
 

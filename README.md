@@ -222,6 +222,8 @@ python3 -m redloop serve --scope <file> [--host 127.0.0.1] [--port 8787]
 python3 -m redloop sessions list
 python3 -m redloop sessions replay <id>
 python3 -m redloop sessions export <id> --out session.json
+python3 -m redloop models list|add|remove|map|test
+python3 -m redloop evolve "<prompt>" [--recover] [--profile ...]
 python3 -m redloop mcp list
 python3 -m redloop mcp tools <server>
 python3 -m redloop mcp call <server> <tool> --args '{"key":"value"}'
@@ -842,6 +844,62 @@ Depth is limited by `max_subagent_depth` (default 1).
 
 ---
 
+## Self-Evolve — self-recovery & self-upgrade
+
+**Self-Evolve** lets a model recover or upgrade any part of RedLoop from an operator prompt. It runs a dedicated unrestricted evolver agent against the harness root: source code, prompts, roles, tools, UI, MCP configuration, model profiles/mappings, skills, docs, tests, configuration, dependencies, scripts, or host setup. It is intentionally not limited to safe/cosmetic edits — the operator's prompt is the specification.
+
+It supports both **self-upgrade** (change/extend/redesign the harness) and **self-recovery** (collect diagnostics, including compile checks and the unit suite, then repair the harness). Every run takes a pre-run snapshot so changes can be rolled back; verification runs compile/tests and can feed failures back to the agent for repair rounds.
+
+### Use the configured model
+
+```bash
+python3 -m redloop evolve "Add a scheduled task scheduler to the harness and wire it into the CLI and UI"
+python3 -m redloop evolve --recover
+python3 -m redloop evolve --recover --prompt "Repair whatever broke the UI chat endpoint"
+```
+
+### Add and map a new model for Self-Evolve
+
+```bash
+python3 -m redloop models add deepseek-alt \
+  --model deepseek-v4.1-flash \
+  --base-url https://opencode.ai/zen/go/v1 \
+  --api-key-file ~/.config/redloop/provider_key \
+  --map
+
+python3 -m redloop models list
+python3 -m redloop models test deepseek-alt
+python3 -m redloop evolve --profile deepseek-alt "Redesign the settings dialog"
+```
+
+- `--profile configured` forces the configured main model.
+- `--profile <name>` uses a saved profile; omitting `--profile` uses the mapped `evolve` profile or the configured model when unmapped.
+- Raw keys passed to `models add --api-key` / the UI are written to `<REDLOOP_HOME>/keys/` with mode 600; `models.json` stores only the key path. Profiles can also reference `--api-key-env` or config `model_profiles` / `evolve_model`.
+- Switch the mapping back with `python3 -m redloop models map configured`; remove a profile with `models remove <name>`.
+
+### Recovery snapshots
+
+```bash
+python3 -m redloop evolve --snapshots
+python3 -m redloop evolve --rollback last
+python3 -m redloop evolve --rollback <snapshot-id>
+```
+
+Snapshots live under `<REDLOOP_HOME>/evolve/snapshots/`; rollback restores the harness tree and external files touched through the Self-Evolve file tools. Verification can be disabled with `--no-verify`, customised with repeatable `--verify-command` flags, and repair rounds controlled with `--verify-rounds`.
+
+### Self-Evolve in the Web UI
+
+The header **SE** button (and the **Self-Evolve** rail card) opens the Self-Evolve panel:
+
+- prompt + mode (`Upgrade / change harness` or `Recover / repair harness`)
+- model profile selector (configured model or any saved profile), profile manager (save, test connection, map as Self-Evolve default, remove)
+- verify + auto-repair toggle and map-default toggle
+- live output log and **Recovery Snapshots** list with one-click rollback
+
+The evolver has `evolve_list_files`, `evolve_search`, `evolve_read_file`, `evolve_write_file`, `evolve_patch_file`, `evolve_delete_path`, `evolve_run_command` (unrestricted host shell), `evolve_diagnostics`, and `finish`. Backend endpoints: `GET/POST /api/models`, `GET /api/evolve`, `POST /api/evolve/start|stop|rollback`. Restart any long-lived process (for example `redloop ui`) after a Self-Evolve run that changes code so it loads the upgraded code.
+
+---
+
 ## MCP
 
 Add servers to `redloop.json`:
@@ -1018,6 +1076,7 @@ RedLoop borrows the harness shape, not the code. External security CLI tools run
 - [x] Automatic graphicle ingestion with per-run budget
 - [x] Tool-sourcing prompt, role scoping, and Docker-first CLI execution
 - [x] Continuous coverage driver with closure and no-progress stop conditions
+- [x] Self-Evolve: model-driven self-recovery/self-upgrade, model profiles/mapping, snapshots/rollback, UI panel
 - [x] Identity profiles, objective signals, coverage hygiene, explicit coverage updates
 - [x] Tool sourcing prompt/workflow and InstaBox remote sandbox backend
 - [x] Local chat web workspace with dynamic settings, session resume, `/btw` side notes, provider presets, and launch preflight
@@ -1058,11 +1117,13 @@ redloop/
     context/          # BM25 retrieval, context DAG, compiler
     plan/             # capabilities, VOI, planner, controller
     exec/             # health-aware scheduler, sandbox
+    evolve.py         # Self-Evolve: snapshots, diagnostics, verification, unrestricted agent
+    models.py         # named model profiles, mappings, key-file storage, provider test
     integrations/     # automatic graphicle knowledge ingestion
     intake/           # OpenAPI/GraphQL schema helper libraries
     mcp_bundle/       # bundled MCP servers, launchers, fallbacks
     reason/           # chain A* and evidence-backed composition
-    tools/            # harness tool specs and handlers
+    tools/            # harness tool specs and handlers (evolve.py = Self-Evolve tools)
   skills/             # built-in skill library
   tests/
   demo/
