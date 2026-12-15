@@ -156,11 +156,7 @@ class AgentLoop:
 
         for step in range(1, budget + 1):
             self._drain_inbox()
-            if (
-                self.master is not None
-                and self.config.autonomy == "planner"
-                and (self.workflow is None or self.workflow.plan_recorded)
-            ):
+            if self.master is not None and self.config.autonomy == "planner":
                 master_plan = self.master.plan(limit=self.config.planner_batch)
                 self.master.record(self.session, master_plan)
                 if master_plan.decision == "delegate":
@@ -179,20 +175,12 @@ class AgentLoop:
                     if self._planner_ran and self.config.planner_auto_finish:
                         return self._auto_finish(turn, step, [])
                 # decision "plan": fall through to the model step.
-            elif (
-                self.campaign is not None
-                and self.config.autonomy == "planner"
-                and (self.workflow is None or self.workflow.plan_recorded)
-            ):
+            elif self.campaign is not None and self.config.autonomy == "planner":
                 campaign_batch = self.campaign.next_batch(limit=self.config.planner_batch)
                 if campaign_batch:
                     self._run_plan_batch(campaign_batch, turn, step)
                     continue
-            elif (
-                self.controller is not None
-                and self.config.autonomy == "planner"
-                and (self.workflow is None or self.workflow.plan_recorded)
-            ):
+            elif self.controller is not None and self.config.autonomy == "planner":
                 batch, deferred = self.controller.next_batch()
                 if batch:
                     self._run_plan_batch(batch, turn, step)
@@ -326,6 +314,25 @@ class AgentLoop:
                     try:
                         self.campaign.refresh()
                     except Exception:
+                        pass
+                if call.name in {"record_finding", "update_finding"} and not result.is_error:
+                    try:
+                        payload = json.loads(result.content)
+                        finding = (
+                            payload.get("finding")
+                            if isinstance(payload, dict) and isinstance(payload.get("finding"), dict)
+                            else payload
+                        )
+                        if (
+                            isinstance(finding, dict)
+                            and str(finding.get("status") or "").lower() == "confirmed"
+                            and str(finding.get("severity") or "").lower() != "info"
+                        ):
+                            self.session.append(
+                                "finding/confirmed",
+                                {"finding": finding, "tool": call.name},
+                            )
+                    except Exception:  # noqa: BLE001 - UI emission must not break the loop
                         pass
                 if self.signals is not None:
                     try:

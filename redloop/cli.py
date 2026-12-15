@@ -31,6 +31,7 @@ from .integrations.browser import build_browser_tools
 from .integrations.knowledge import KnowledgeIngestor
 from .integrations.mcp_tools import build_mcp_integration_tools
 from .llm import MockProvider, OpenAICompatProvider
+from .nature import TARGET_NATURES, normalize_target_nature
 from .loop import AgentLoop
 from .mcp_bundle import availability_report
 from .mcp_client import MCPClient, MCPManager, ensure_mcp_servers
@@ -65,7 +66,6 @@ from .tools.orchestration import build_orchestration_tools
 from .tools.intake import build_intake_tools
 from .tools.mcp import build_mcp_tools
 from .tools.misc import build_misc_tools
-from .tools.cleanup import build_target_cleanup_tool
 from .tools.network import build_network_tools
 from .tools.planning import build_planning_tools
 from .tools.proof import build_proof_tools
@@ -94,6 +94,14 @@ def _apply_overrides(cfg: Config, args: argparse.Namespace) -> Config:
         raw["model"] = args.model
     if getattr(args, "base_url", None):
         raw["base_url"] = args.base_url
+    if getattr(args, "target_nature", None):
+        raw["target_nature"] = normalize_target_nature(args.target_nature)
+    if getattr(args, "client_cert", None):
+        raw["client_cert"] = args.client_cert
+    if getattr(args, "client_key", None):
+        raw["client_key"] = args.client_key
+    if getattr(args, "client_key_password", None):
+        raw["client_key_password"] = args.client_key_password
     if getattr(args, "provider", None):
         raw["provider"] = args.provider
     if getattr(args, "max_turns", None):
@@ -197,8 +205,6 @@ def _registry(config: Config, eng_dir: Path, with_mcp: bool = True) -> tuple[Too
     if with_mcp and config.mcp_servers:
         manager = MCPManager(config.mcp_servers, log_dir=config.home / "logs")
     specs.extend(build_misc_tools())
-    if config.cleanup_target_traces:
-        specs.append(build_target_cleanup_tool())
     specs.append(build_shell_tool())
     specs.append(build_http_tool())
     specs.extend(build_network_tools())
@@ -265,6 +271,7 @@ def cmd_init(args: argparse.Namespace) -> int:
                 "provider": "openai",
                 "model": "deepseek-chat",
                 "base_url": "https://api.deepseek.com/v1",
+                "target_nature": "real",
                 "api_key_env": "REDLOOP_API_KEY",
                 "max_turns": 20,
                 "shell_mode": "ask",
@@ -288,6 +295,7 @@ def cmd_init(args: argparse.Namespace) -> int:
             scope_path,
             {
                 "engagement": "example-engagement",
+                "target_nature": "real",
                 "authorized_by": "REPLACE ME — named authorizing party",
                 "expires": "2026-12-31T23:59:59Z",
                 "targets": [
@@ -360,13 +368,33 @@ def cmd_ask(args: argparse.Namespace) -> int:
 
 def cmd_run(args: argparse.Namespace) -> int:
     cfg = _apply_overrides(load_config(args.config), args)
+    requested_nature = getattr(args, "target_nature", None)
+    if requested_nature:
+        requested_nature = normalize_target_nature(requested_nature)
     if args.scope:
         scope = Scope.from_file(args.scope)
     elif args.resume:
         probe = Session.load(cfg.home, args.resume)
         scope = Scope(probe.meta["scope"], probe.meta.get("scope_path"))
     else:
-        scope = Scope({"engagement": "unrestricted", "authorized_by": "operator", "targets": []})
+        scope = Scope(
+            {
+                "engagement": "unrestricted",
+                "authorized_by": "operator",
+                "targets": [],
+                "target_nature": requested_nature or cfg.target_nature,
+            }
+        )
+    if requested_nature:
+        if scope.target_nature != requested_nature or "target_nature" not in (scope.raw or {}):
+            scope = Scope({**(scope.raw or {}), "target_nature": requested_nature}, scope.path)
+    elif "target_nature" not in (scope.raw or {}):
+        raise SystemExit(
+            "target_nature is required: add target_nature (real|intentionally_vuln|ctf) to the scope JSON "
+            "or pass --target-nature real|intentionally_vuln|ctf"
+        )
+    if cfg.target_nature != scope.target_nature:
+        cfg = Config.from_dict({**cfg.raw, "target_nature": scope.target_nature}, home=cfg.home)
     if not cfg.identities and isinstance(scope.raw.get("identities"), dict):
         cfg = Config.from_dict({**cfg.raw, "identities": scope.raw["identities"]}, home=cfg.home)
 
@@ -487,6 +515,7 @@ def cmd_run(args: argparse.Namespace) -> int:
 
     print(BANNER.format(version=__version__))
     print(f"engagement : {scope.engagement}  ({len(scope.targets)} target(s))")
+    print(f"nature     : {scope.target_nature}")
     print(f"scope      : {scope.hash[:16]}…  active={'yes' if cfg.allow_active else 'no'}  shell={cfg.shell_mode}")
     print(f"model      : {cfg.provider}/{cfg.model}")
     print(f"session    : {session.id}  ({session.dir})")
@@ -1106,6 +1135,14 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--provider", choices=["openai", "mock"])
     run.add_argument("--model")
     run.add_argument("--base-url")
+    run.add_argument(
+        "--target-nature",
+        choices=list(TARGET_NATURES),
+        help="required target nature: real | intentionally_vuln | ctf (or set target_nature in scope JSON)",
+    )
+    run.add_argument("--client-cert", help="PEM client certificate path for mTLS primary authentication")
+    run.add_argument("--client-key", help="PEM client private key path for mTLS primary authentication")
+    run.add_argument("--client-key-password", help="passphrase for the client private key")
     run.add_argument("--script", help="mock response script")
     run.add_argument("--max-turns", type=int)
     run.add_argument("--yes", action="store_true", help="auto-approve every ask")

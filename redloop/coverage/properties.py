@@ -66,6 +66,22 @@ PROPERTIES: dict[str, Property] = {
         base_priority=6,
         test_hint="Fuzz the parameter in its actual context and compare responses.",
     ),
+    "input.ssti": Property(
+        key="input.ssti",
+        description="Template expressions in user-controlled values must not be evaluated server-side.",
+        applies_to=(schema.PARAMETER,),
+        dimensions=("location", "encoding"),
+        base_priority=7,
+        test_hint="Send template arithmetic/error polyglots and look for evaluated results or engine errors.",
+    ),
+    "data.orm_leak": Property(
+        key="data.orm_leak",
+        description="Filter/search/sort parameters must not expose ORM model fields or hidden data through errors or response differences.",
+        applies_to=(schema.PARAMETER,),
+        dimensions=("field",),
+        base_priority=6,
+        test_hint="Send candidate field names to filter/sort/search parameters and compare status, length, errors, and JSON keys.",
+    ),
     "input.ssrf": Property(
         key="input.ssrf",
         description="URL-like parameters must not fetch localhost, metadata, or file resources.",

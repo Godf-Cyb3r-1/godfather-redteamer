@@ -113,6 +113,7 @@ The `--provider mock` path exists only for deterministic tests and offline smoke
 ```json
 {
   "engagement": "ACME-Q4",
+  "target_nature": "real",
   "authorized_by": "Jane Doe, CISO (ticket SEC-1234)",
   "expires": "2026-12-31T23:59:59Z",
   "targets": [
@@ -257,6 +258,8 @@ Useful `run` flags:
 | `--context-budget <tokens>` | Per-step context budget |
 | `--autonomy llm\|hybrid\|planner` | Who chooses the next tool; `auto` defaults to `planner`, `lab` respects config |
 
+`target_nature` is required and must be one of `real`, `intentionally_vuln`, or `ctf`. It drives target-specific testing paths: conservative/high-signal for real apps, broad active coverage for intentionally vulnerable labs, and objective/flag-first chains for CTFs. On the CLI you can pass `--target-nature real|intentionally_vuln|ctf`; the Web UI requires the same selection.
+
 `--yes` is convenient in a disposable lab. It is a bad default on a production engagement.
 
 ---
@@ -273,6 +276,8 @@ Useful `run` flags:
 - max cycles, wall-clock minutes, cycle turns, MCP config path, identities JSON
 
 It stores the run's scope, config, status, and log in the local SQLite run store (`REDLOOP_HOME/redloop.db`), launches the normal `redloop run` process, and streams its session events. Short-lived launch files are written under `REDLOOP_HOME/runtime/ui-runs/<id>/` and removed when the run exits; no run details are stored in the repository. Settings live in the gear sheet (Engagement, Model, Execution, Permissions tabs); the chat keeps the task/composer. The sidebar lists sessions with a filter box (task text, role, or session ID): click one to read its history, then **Continue session** to resume it, or **+ new** to start clean. Selecting a session hydrates its stored scope/authorization into the composer and settings, so continuing does not ask for the target again. `redloop sessions show <id>` now prints the stored scope summary too.
+
+Confirmed impact findings (status `confirmed`, severity not `info`) are exposed by `/api/chat` as `findings` and rendered in the UI sidebar **Confirmed Impact Findings** panel and as event cards.
 
 **Everything goes to the agent — there is no intent classifier and no canned reply layer.** The UI sends the composer message straight to `/api/run`, where the lead agent receives the raw text with its normal tools, campaign, and context and decides what to do. A greeting, a question, a request to start or stop, or a detailed objective is not routed by keyword lists. Explicit slash commands are the only direct commands: `/btw <note>`, `/learn <lesson>`, and `/stop`.
 
@@ -313,13 +318,19 @@ It keeps the session metadata row, findings, evidence, reports, and every target
 
 ### Target trace and log cleanup (opt-in)
 
-Settings → Permissions → **Remove target traces and logs after confirmed finding** enables the `cleanup_target_traces` tool (off by default). On the CLI use `--cleanup-target-traces` / `--no-cleanup-target-traces`. The agent calls `cleanup_target_traces` against a recorded finding (`finding_id` optional; defaults to the latest confirmed non-info finding) and supplies explicit cleanup actions:
+Settings → Permissions → **Remove target traces and logs after confirmed finding** (off by default) adds cleanup guidance to the system prompt. On the CLI use `--cleanup-target-traces` / `--no-cleanup-target-traces`. There is no dedicated cleanup tool: the agent inspects the target and its recorded findings, then uses its existing tools intelligently — `http_request` / `proxy_control` for log-clearing endpoints or uploaded artifacts, and `shell` / `instabox_shell` for target-side log truncation, temp files, webshells, or test accounts. The agent adapts the cleanup to the target and verifies each action.
 
-- `http` / `request` — send an HTTP cleanup request through `http_request` (clear-log endpoint, webshell command, delete uploaded artifact)
-- `shell` / `command` — run a cleanup command on the local target host or via `instabox` transport
-- `remove_logs` — truncate (`mode: "truncate"`, default) or delete (`mode: "delete"`) listed target log paths in place
+### Client certificate / mTLS primary authentication
 
-Every action is executed through the existing `http_request` / `shell` / `instabox_shell` tools, recorded in the session as a `target/cleanup` event, and the tool fails if no finding is recorded or the toggle is off.
+Applications that authenticate primarily with a client certificate are supported by `http_request` and active probes that route through it. Configure in `redloop.json`:
+
+```json
+"client_cert": "/path/to/client.pem",
+"client_key": "/path/to/client.key",
+"client_key_password": ""
+```
+
+Or pass `--client-cert`, `--client-key`, `--client-key-password` to `redloop run`, or fill the **TLS / Cert Auth** tab in the Web UI. The certificate/key are presented on HTTPS connections (`verify_tls` still controls server-certificate verification). `http_request` also accepts per-request `client_cert` / `client_key` / `client_key_password` overrides.
 
 ## Tools
 
@@ -328,7 +339,7 @@ Every action is executed through the existing `http_request` / `shell` / `instab
 | `scope_status` | local | Authorization boundary, allowed actions, request budget |
 | `session_info` | local | Session id, role, parent, engagement dir |
 | `list_tools` | local | Tools available to this agent |
-| `http_request` | http | Scope-checked HTTP(S), redirect re-checks, rate limit, evidence capture |
+| `http_request` | http | Scope-checked HTTP(S), mTLS client-certificate auth, redirect re-checks, rate limit, evidence capture |
 | `dns_lookup` | recon | Resolve a host; scope re-checked after resolution |
 | `port_check` | recon | Bounded TCP connect scan (max 200 ports) |
 | `tls_info` | recon | Certificate, issuer, SAN, cipher, validity |
@@ -338,6 +349,7 @@ Every action is executed through the existing `http_request` / `shell` / `instab
 | `auth_compare` | recon | Same request as two configured identities; diff status/length/JSON keys |
 | `auth_matrix` | recon | All configured identity pairs on one URL; authorization matrix |
 | `input_probe` / `mass_assignment_probe` | http | Marker payload and privilege-field differentials with evidence |
+| `ssti_probe` / `orm_probe` | http | Template-evaluation and ORM/model-field side-channel probes with evidence |
 | `id_enumerate` | http | Fetch a URL template across an ID range, compare responses, and surface objective/flag-like hits |
 | `state_probe` / `ssrf_probe` / `xxe_probe` / `upload_probe` / `deserialization_probe` | http | Replay/race, SSRF, XXE, upload, and serialized-marker differentials |
 | `openapi_ingest` / `graphql_introspect` / `websocket_probe` | recon | Schema/state/type intake and WebSocket handshake |
@@ -510,10 +522,10 @@ python3 -m redloop context show --scope <file> --id <bundle-id>
 
 ## Campaign orchestration
 
-The top-level role is **`lead`**. The lead owns a persisted campaign plan; specialists are children, not the top-level agent. The order is fixed:
+The top-level role is **`lead`**. The lead owns a persisted campaign plan; specialists are children, not the top-level agent. Tasks carry phase labels for organization only — there is no ordering gate, and open tasks from every phase are available at any time:
 
 ```text
-recon -> surface -> test -> validate -> report
+recon · surface · test · validate · report   (labels, not gates)
 ```
 
 - **recon**: passive DNS/subdomains, host resolution, root crawl, TLS/ports.
@@ -521,6 +533,8 @@ recon -> surface -> test -> validate -> report
 - **test**: hypothesis-driven probes and exploitation with evidence.
 - **validate**: independent reproduction of every non-info finding.
 - **report**: write from validated findings and documented blockers only.
+
+Recon and testing can be interleaved: the planner/campaign queue returns open tasks across all phases (`next_tasks`), and coverage-generated test tasks are selectable while recon is still running.
 
 The campaign is stored in `<engagement>/campaign.db`. The lead uses:
 
@@ -533,7 +547,7 @@ campaign_update {"task_id": "...", "status": "done|blocked|skipped|pending", "re
 campaign_plan
 ```
 
-A phase gate blocks test/probe tools during recon/surface. Before any delegation or active/test tool, every lead and child agent must follow the workflow order: `skills_plan`/`skill` → `workflow_plan` → execute. The workflow gate blocks `campaign_delegate`, `spawn_subagent`, and active/test tools until the plan is recorded; state-only tools remain allowed. `workflow_plan` writes a `workflow/plan` event with the objective, skills used, ordered steps, and obligations. `finish` is blocked while campaign tasks remain unless called with `force=true` and a reason. Each delegated task includes an objective, target, acceptance criteria, and a required WHAT/HOW/WHY/EVIDENCE/GAPS return. The lead can mark a task blocked with the exact missing capability and continue.
+No phase gate or workflow gate blocks execution. `skills_plan`/`skill` and `workflow_plan` are optional planning helpers; `workflow_plan` records a `workflow/plan` event when used. `finish` is never blocked by remaining campaign tasks. Each delegated task includes an objective, target, acceptance criteria, and a required WHAT/HOW/WHY/EVIDENCE/GAPS return. The lead can mark a task blocked with the exact missing capability and continue.
 
 The reporter task calls `write_report` (`md`, `html`, or `latex`) and writes to `<engagement>/reports/` by default. Continuous mode stops on `campaign_complete` when all phases and the report are done, or on the usual wall-clock/cycle/no-progress limits.
 
@@ -550,7 +564,7 @@ master_plan   -> decision: execute | delegate | plan | wait | finish
 
 - `execute` returns the highest-VOI direct tool actions, capped by current worker capacity.
 - `delegate` returns the next campaign tasks, capped by current capacity; pass them as `campaign_delegate(task_ids=[...])` or `spawn_workers(tasks=[...])`.
-- `plan` means no executable action remains (closed gate or needs judgment); `wait` means capacity is saturated/critical; `finish` closes the campaign.
+- `plan` means no executable action remains (needs planning/judgment); `wait` means capacity is saturated/critical; `finish` closes the campaign.
 - In `autonomy=planner`, the loop runs `master_plan` automatically each step and executes the decision through the scheduler instead of a fixed batch.
 
 **Resource checks decide worker additions.** `exec/resources.py` samples CPU load per core, available memory (`/proc/meminfo`), free disk, and active workers. Capacity is recomputed before every Scheduler submission and every worker wave:
@@ -702,7 +716,7 @@ After each cycle it regenerates obligations from the graph, compares the frontie
 - `no_progress` — two cycles without closing a gap or advancing a campaign task
 - `scope_expired`, `max_wall_time`, `max_cycles`, `provider_error`
 
-In a lead campaign, each cycle prompts with `campaign.continuation_prompt()` (phase, gate, next tasks), and cycle events include `phase`, `tasks_done`, and `tasks_open`. Coverage stop checks are deferred to the campaign so a closed coverage frontier cannot end the run before recon/surface/validation/report tasks are done. The report is written as `continuous/cycle`, `campaign/state`, and `continuous/end` session events. Use `--cycle-sleep` to be gentle on the target.
+In a lead campaign, each cycle prompts with `campaign.continuation_prompt()` (phase label, open tasks), and cycle events include `phase`, `tasks_done`, and `tasks_open`. Coverage stop checks are deferred to the campaign so a closed coverage frontier cannot end the run before recon/surface/validation/report tasks are done. The report is written as `continuous/cycle`, `campaign/state`, and `continuous/end` session events. Use `--cycle-sleep` to be gentle on the target.
 
 ### State machines and auth flows
 

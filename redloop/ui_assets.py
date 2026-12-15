@@ -127,6 +127,15 @@ UI_HTML = r"""<!doctype html>
   .finding { border:1px solid #5b3a1f; border-radius:11px; background:linear-gradient(180deg,#1e140d,#140f0b); padding:12px 14px; margin-left:38px; animation:rise .3s ease both; }
   .finding h4 { margin:0 0 5px; color:#ffd8a8; font-size:13px; }
   .finding p { margin:0; color:#d8b892; font-size:12px; }
+  .ifinding { border:1px solid #5b3a1f; border-radius:9px; background:#1a130d; padding:8px; margin:6px 0; }
+  .ifinding.critical { border-color:#7a2f2a; background:#1d1010; }
+  .ifinding.high { border-color:#7b4b1f; }
+  .ifinding.medium { border-color:#6b5b24; }
+  .ifinding.low { border-color:#2e4f4a; }
+  .ifinding .ititle { font-size:11px; font-weight:700; color:#ffd8a8; word-break:break-word; }
+  .ifinding.critical .ititle { color:#ffb4ab; }
+  .ifinding .imeta { font-size:10px; color:#b89c7f; margin-top:3px; word-break:break-all; }
+  .ifinding .itext { font-size:10px; color:#cdbdab; margin-top:4px; line-height:1.45; word-break:break-word; }
   .typing { max-width:900px; margin:0 auto; padding:0 0 2px; }
   .typing .inner { display:none; align-items:center; gap:9px; color:var(--muted); font-size:12px; padding:2px 4px 8px; }
   .typing.on .inner { display:flex; }
@@ -209,6 +218,7 @@ UI_HTML = r"""<!doctype html>
       <div class="card">
         <h3>Scope</h3>
         <div class="kv"><span class="k">Targets</span><span class="v" id="sideTargets">0</span></div>
+        <div class="kv"><span class="k">Nature</span><span class="v" id="sideNature">—</span></div>
         <div class="kv"><span class="k">Authorized</span><span class="v" id="sideAuth">—</span></div>
         <div class="kv"><span class="k">Engagement</span><span class="v" id="sideEng">—</span></div>
         <div class="kv"><span class="k">Model</span><span class="v" id="sideModel">—</span></div>
@@ -229,6 +239,10 @@ UI_HTML = r"""<!doctype html>
           <div class="stat"><b id="statFindings">0</b><span>findings</span></div>
         </div>
         <div class="tip" id="progressTip" style="margin-top:9px">Configure a scope, then start the agent.</div>
+      </div>
+      <div class="card">
+        <h3>Confirmed Impact Findings <span id="impactFindingCount">0</span></h3>
+        <div id="impactFindings"><div class="tip">No confirmed impact findings yet.</div></div>
       </div>
       <div class="card">
         <h3>How it works</h3>
@@ -285,8 +299,9 @@ UI_HTML = r"""<!doctype html>
 const $ = (id) => document.getElementById(id);
 const S = {
   settings: {
-    engagement: 'web-ui-engagement', targets: '', authorized_by: '', expires: '',
+    engagement: 'web-ui-engagement', target_nature: 'real', targets: '', authorized_by: '', expires: '',
     include_subdomains: true, allow_private_networks: false, identities: '',
+    client_cert: '', client_key: '', client_key_password: '',
     model: '', base_url: '', api_key: '', api_key_file: '', preset: 'Custom', temperature: 0.2,
     max_tokens: 8192, max_turns: 25, mode: 'auto', autonomy: 'hybrid', role: 'lead',
     parallel_workers: 3, max_parallel_workers: 8, planner_batch: 8, max_subagent_depth: 1, max_cycles: 8,
@@ -302,6 +317,7 @@ const S = {
 };
 const GROUPS = [
   {id:'engagement', label:'Engagement', fields:[
+    {key:'target_nature', label:'Target nature (required)', type:'select', options:['real','intentionally_vuln','ctf']},
     {key:'targets', label:'Targets', type:'textarea', hint:'One per line: domain, IP, CIDR, or URL'},
     {key:'authorized_by', label:'Authorized by', type:'text', hint:'Named authorizing party'},
     {key:'engagement', label:'Engagement name', type:'text'},
@@ -309,6 +325,11 @@ const GROUPS = [
     {key:'include_subdomains', label:'Include subdomains', type:'check'},
     {key:'allow_private_networks', label:'Allow private/loopback targets', type:'check'},
     {key:'identities', label:'Identities JSON', type:'textarea', hint:'Optional login recipes bootstrapped by auth_compare/auth_matrix/id_enumerate'}
+  ]},
+  {id:'tls', label:'TLS / Cert Auth', fields:[
+    {key:'client_cert', label:'Client certificate (PEM path)', type:'text', hint:'For applications using certificate-based (mTLS) primary authentication'},
+    {key:'client_key', label:'Client private key (PEM path)', type:'text'},
+    {key:'client_key_password', label:'Client key password (write-only)', type:'password'}
   ]},
   {id:'model', label:'Model', fields:[
     {key:'preset', label:'Provider preset', type:'select', options:['Custom','OpenCode Go — DeepSeek V4.1 Flash','DeepSeek']},
@@ -483,6 +504,7 @@ function applySessionScope(scope) {
   if (targets.length) S.settings.targets = targets.join('\n');
   if (scope.authorized_by) S.settings.authorized_by = scope.authorized_by;
   if (scope.engagement) S.settings.engagement = scope.engagement;
+  if (scope.target_nature) S.settings.target_nature = scope.target_nature;
   if (scope.expires) S.settings.expires = scope.expires;
   S.settings.include_subdomains = scope.targets.some(t => t.include_subdomains !== false);
   S.settings.allow_private_networks = !!scope.allow_private_networks;
@@ -494,6 +516,7 @@ function scopeSignature() {
   const targets = String(S.settings.targets || '').split('\n').map(x => x.trim()).filter(Boolean).sort();
   return JSON.stringify({
     targets,
+    target_nature: String(S.settings.target_nature || ''),
     authorized_by: String(S.settings.authorized_by || '').trim(),
     engagement: String(S.settings.engagement || '').trim(),
     expires: String(S.settings.expires || '').trim(),
@@ -504,6 +527,7 @@ function scopeSignature() {
 function syncScope() {
   const targets = String(S.settings.targets || '').split('\n').map(x=>x.trim()).filter(Boolean);
   $('sideTargets').textContent = targets.length;
+  $('sideNature').textContent = S.settings.target_nature || '—';
   $('sideAuth').textContent = S.settings.authorized_by || '—';
   $('sideEng').textContent = S.settings.engagement || '—';
   $('sideModel').textContent = S.settings.model || '—';
@@ -530,6 +554,9 @@ async function loadDefaults() {
     if (d.stealth_max_delay != null) S.settings.stealth_max_delay = Number(d.stealth_max_delay);
     if ('cleanup_traces' in d) S.settings.cleanup_traces = !!d.cleanup_traces;
     if ('cleanup_target_traces' in d) S.settings.cleanup_target_traces = !!d.cleanup_target_traces;
+    if ('target_nature' in d && d.target_nature) S.settings.target_nature = d.target_nature;
+    if ('client_cert' in d) S.settings.client_cert = d.client_cert || '';
+    if ('client_key' in d) S.settings.client_key = d.client_key || '';
     if (d.planner_batch) S.settings.planner_batch = d.planner_batch;
   } catch (e) {}
   syncScope();
@@ -613,6 +640,7 @@ async function start() {
     // by a parallel read-only model call; they never queue behind the run.
     if (slash || S.active) { await parallelAsk(task, sessionId); return; }
     if (!S.selectedSession && (!S.settings.targets.trim() || !S.settings.authorized_by.trim())) { openSettings('engagement'); toast('Add targets and the authorizing party'); return; }
+    if (!S.selectedSession && !S.settings.target_nature) { openSettings('engagement'); toast('Register the target nature (real, intentionally_vuln, or ctf)'); return; }
     $('startBtn').textContent = 'Starting…';
     const r = await fetch('/api/run', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(payload(task))});
     const d = await r.json();
@@ -698,13 +726,14 @@ function renderEvents(data) {
       const content = String(d.content || '');
       const workerBadge = ev.is_child ? `<span class="badge worker">${esc(ev.session_role || 'worker')}</span>` : '';
       html.push(`<details class="tool ${d.is_error?'error':''}"><summary><span class="name">${esc(d.name||call.name||'tool')}</span>${workerBadge}<span class="badge">${d.is_error?'error':'ok'}</span></summary><div class="args">${esc(argText)}</div><pre>${esc(content.slice(0,12000))}${content.length>12000?'\\n…':''}</pre></details>`);
-    } else if (ev.type === 'finding/auto') {
+    } else if (ev.type === 'finding/auto' || ev.type === 'finding/confirmed') {
       const f = d.finding || {};
-      html.push(`<div class="finding"><h4>${esc(f.title||'Finding')} · ${esc(f.severity||'')}</h4><p>${esc(f.description||f.target||'')}</p></div>`);
+      if (String(f.severity || '').toLowerCase() !== 'info') {
+        html.push(`<div class="finding"><h4>${esc(f.title||'Finding')} · ${esc(f.severity||'')}</h4><p>${esc(f.impact||f.description||f.target||'')}</p></div>`);
+      }
     } else if (ev.type === 'campaign/state') {
-      const gate = d.gate || {};
       const counts = (d.counts && d.counts.by_status) || {};
-      html.push(`<div class="sys">campaign · phase <b>${esc(d.phase || '')}</b> · gate ${gate.open ? 'open' : 'closed'} · done ${esc(counts.done || 0)} · open ${esc((counts.pending || 0) + (counts.running || 0))} · blocked ${esc(counts.blocked || 0)}</div>`);
+      html.push(`<div class="sys">campaign · phase label <b>${esc(d.phase || '')}</b> · done ${esc(counts.done || 0)} · open ${esc((counts.pending || 0) + (counts.running || 0))} · blocked ${esc(counts.blocked || 0)}</div>`);
     } else if (ev.type === 'continuous/cycle') {
       html.push(`<div class="sys">cycle <b>${esc(d.index)}</b>${d.phase ? ' · phase '+esc(d.phase) : ''} · gaps ${esc(d.gaps_before)}→${esc(d.gaps_after)} · covered ${esc(d.covered_before)}→${esc(d.covered_after)}</div>`);
     } else if (ev.type === 'turn/end') {
@@ -737,6 +766,17 @@ function renderEvents(data) {
   }
   const near = $('chat').scrollHeight - $('chat').scrollTop - $('chat').clientHeight < 140;
   if (near) $('chat').scrollTop = $('chat').scrollHeight;
+}
+function renderFindings(findings) {
+  const el = $('impactFindings'); if (!el) return;
+  const rows = (findings || []).filter(f => String(f.status || '').toLowerCase() === 'confirmed' && String(f.severity || '').toLowerCase() !== 'info');
+  const count = $('impactFindingCount'); if (count) count.textContent = String(rows.length);
+  if (!rows.length) { el.innerHTML = '<div class="tip">No confirmed impact findings yet.</div>'; return; }
+  el.innerHTML = rows.map(f => {
+    const sev = String(f.severity || 'low').toLowerCase();
+    const text = String(f.impact || f.description || '').replace(/\s+/g, ' ').slice(0, 280);
+    return `<div class="ifinding ${esc(sev)}"><div class="ititle">${esc(sev)} · ${esc(f.title || 'Finding')}</div><div class="imeta">${esc(f.target || '')}${f.evidence_ids && f.evidence_ids.length ? ' · evidence ' + esc(f.evidence_ids.slice(0, 3).join(', ')) : ''}</div>${text ? `<div class="itext">${esc(text)}</div>` : ''}</div>`;
+  }).join('');
 }
 function renderSessions(sessions) {
   S.sessions = sessions || [];
@@ -790,6 +830,7 @@ async function refresh() {
     $('statCovered').textContent = p.covered || 0;
     $('statGaps').textContent = p.gaps || 0;
     $('statFindings').textContent = p.findings || 0;
+    renderFindings(d.findings || []);
     $('progressTip').textContent = p.total ? `${pct}% closed · ${p.blocked||0} blocked` : 'No coverage obligations yet.';
     $('sideSession').textContent = S.sessionId || '—';
     if (S.sessionId) $('sideSession').innerHTML = `<a href="/session/${encodeURIComponent(S.sessionId)}" style="color:#79c0ff">${esc(S.sessionId.slice(0,18))}…</a>`;

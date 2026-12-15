@@ -8,6 +8,7 @@ import json
 import socket
 import ssl
 import time
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlencode, urljoin, urlsplit
 
@@ -101,11 +102,41 @@ def build_http_tool() -> ToolSpec:
             headers.setdefault("User-Agent", "redloop/0.1 (authorized-assessment)")
             headers.setdefault("Accept", "*/*")
 
-        ssl_ctx = None
-        if not verify_tls:
+        if verify_tls:
+            ssl_ctx = ssl.create_default_context()
+        else:
             ssl_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
             ssl_ctx.check_hostname = False
             ssl_ctx.verify_mode = ssl.CERT_NONE
+        client_cert = str(
+            args.get("client_cert") or getattr(ctx.config, "client_cert", "") or ""
+        ).strip()
+        client_key = str(
+            args.get("client_key") or getattr(ctx.config, "client_key", "") or ""
+        ).strip()
+        client_key_password = args.get("client_key_password")
+        if client_key_password in (None, ""):
+            client_key_password = getattr(ctx.config, "client_key_password", "") or None
+        if client_cert:
+            cert_path = Path(client_cert).expanduser()
+            key_path = Path(client_key).expanduser() if client_key else None
+            if not cert_path.is_file():
+                return ToolResult(f"client certificate file not found: {cert_path}", is_error=True)
+            if key_path is not None and not key_path.is_file():
+                return ToolResult(f"client key file not found: {key_path}", is_error=True)
+            try:
+                ssl_ctx.load_cert_chain(
+                    certfile=str(cert_path),
+                    keyfile=str(key_path) if key_path else None,
+                    password=str(client_key_password) if client_key_password else None,
+                )
+            except Exception as exc:  # noqa: BLE001 - surface cert errors clearly
+                return ToolResult(
+                    f"client certificate failed to load: {type(exc).__name__}: {exc}",
+                    is_error=True,
+                )
+        elif client_key:
+            return ToolResult("client_key requires client_cert", is_error=True)
 
         redirects: list[dict[str, Any]] = []
         current_url = url
@@ -148,7 +179,7 @@ def build_http_tool() -> ToolSpec:
             conn: http.client.HTTPConnection | http.client.HTTPSConnection
             if parts.scheme == "https":
                 conn = http.client.HTTPSConnection(
-                    host, port, timeout=timeout, context=ssl_ctx or ssl.create_default_context()
+                    host, port, timeout=timeout, context=ssl_ctx
                 )
             else:
                 conn = http.client.HTTPConnection(host, port, timeout=timeout)
@@ -237,6 +268,7 @@ def build_http_tool() -> ToolSpec:
                 "evidence_id": evidence["id"],
                 "evidence_sha256": evidence["sha256"],
                 "tls": tls_info,
+                "client_cert_present": bool(client_cert),
             }
             return ToolResult(json_dumps(payload), meta={"status": status, "evidence_id": evidence["id"]})
 
@@ -244,7 +276,7 @@ def build_http_tool() -> ToolSpec:
 
     return ToolSpec(
         name="http_request",
-        description="Make an HTTP(S) request to an in-scope target. Enforces scope on every redirect hop, rate-limits, and saves a redacted transcript as evidence.",
+        description="Make an HTTP(S) request to an in-scope target. Supports client-certificate/mTLS authentication via config or args, follows redirects only if asked, saves evidence automatically, and captures a redacted transcript.",
         parameters={
             "type": "object",
             "properties": {
@@ -258,6 +290,9 @@ def build_http_tool() -> ToolSpec:
                 "verify_tls": {"type": "boolean"},
                 "max_bytes": {"type": "integer"},
                 "preview_bytes": {"type": "integer"},
+                "client_cert": {"type": "string"},
+                "client_key": {"type": "string"},
+                "client_key_password": {"type": "string"},
             },
             "required": ["url"],
         },

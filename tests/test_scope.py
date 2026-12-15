@@ -65,6 +65,16 @@ class ScopeTests(unittest.TestCase):
         for _ in range(10):
             scope.rate_limiter.reserve("example.com")
 
+    def test_target_nature_registration_and_status(self):
+        scope = make_scope(target_nature="ctf")
+        self.assertEqual(scope.target_nature, "ctf")
+        status = scope.status()
+        self.assertEqual(status["target_nature"], "ctf")
+        self.assertTrue(any("Target nature" in line for line in scope.summary_lines()))
+        for bad in ("unknown", "production-ish", "banana"):
+            with self.assertRaises(Exception):
+                make_scope(target_nature=bad)
+
     def test_scope_hash_stable(self):
         a = make_scope()
         b = make_scope()

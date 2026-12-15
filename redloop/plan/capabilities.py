@@ -79,6 +79,14 @@ CAPABILITIES: dict[str, Capability] = {
         "input.probe", "input_probe", ("input.injection",), 2.0, 0.35,
         "baseline vs marker payloads on one parameter; reflection/status/error differential",
     ),
+    "ssti.probe": Capability(
+        "ssti.probe", "ssti_probe", ("input.ssti",), 2.0, 0.35,
+        "template arithmetic/error polyglot probe on one parameter",
+    ),
+    "orm.probe": Capability(
+        "orm.probe", "orm_probe", ("data.orm_leak",), 2.0, 0.3,
+        "candidate ORM field names on one filter/search parameter",
+    ),
     "mass.probe": Capability(
         "mass.probe", "mass_assignment_probe", ("input.mass_assignment",), 2.0, 0.4,
         "send privilege/billing fields to a write endpoint and inspect acceptance",
@@ -516,6 +524,27 @@ def build_action(obligation: dict[str, Any], graph: Any, config: Config) -> Plan
         if prop == "race.condition":
             args["concurrent"] = 2
         return _action(CAPABILITIES["state.probe"], args, obligation, f"{prop} probe on {method} {url}")
+
+    if prop in {"input.ssti", "data.orm_leak"}:
+        if not getattr(config, "redteam", False):
+            return None
+        url = endpoint_url(graph, subject)
+        parameter = str(context.get("parameter") or "")
+        if not url or not parameter:
+            return None
+        method = str(props.get("method") or "GET").upper()
+        cap = "ssti.probe" if prop == "input.ssti" else "orm.probe"
+        return _action(
+            CAPABILITIES[cap],
+            {
+                "url": url,
+                "parameter": parameter,
+                "location": context.get("location") or "query",
+                "method": method if method in {"GET", "POST", "PUT", "PATCH"} else "GET",
+            },
+            obligation,
+            f"{prop} probe on {parameter} at {url}",
+        )
 
     if prop == "input.ssrf":
         if not getattr(config, "redteam", False):

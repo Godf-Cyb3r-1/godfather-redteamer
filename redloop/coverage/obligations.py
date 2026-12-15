@@ -390,6 +390,15 @@ def generate_obligations(graph: Any, config: Any = None) -> list[dict[str, Any]]
                     "encoding": "unknown",
                 },
             )
+            add(
+                endpoint,
+                "input.ssti",
+                {
+                    "parameter": pprops.get("name"),
+                    "location": pprops.get("location"),
+                    "encoding": "unknown",
+                },
+            )
             if pprops.get("location") == "body":
                 add(
                     endpoint,
@@ -397,6 +406,12 @@ def generate_obligations(graph: Any, config: Any = None) -> list[dict[str, Any]]
                     {"parameter": pprops.get("name"), "field": pprops.get("name"), "principal": "unknown"},
                 )
             param_name = str(pprops.get("name") or "").lower()
+            if any(token in param_name for token in ("filter", "search", "query", "sort", "order", "where", "field", "select", "include")):
+                add(
+                    endpoint,
+                    "data.orm_leak",
+                    {"parameter": pprops.get("name"), "location": pprops.get("location")},
+                )
             if any(token in param_name for token in ("url", "uri", "callback", "webhook", "next", "redirect", "image", "fetch", "proxy", "target")):
                 add(
                     endpoint,

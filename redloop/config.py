@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from .mcp_bundle import expand_servers
+from .nature import normalize_target_nature
 from .session import default_home
 from .util import read_json
 
@@ -15,6 +16,10 @@ DEFAULTS: dict[str, Any] = {
     "provider": "openai",
     "model": "deepseek-chat",
     "base_url": "https://api.deepseek.com/v1",
+    "target_nature": "real",
+    "client_cert": "",
+    "client_key": "",
+    "client_key_password": "",
     "api_key_env": "REDLOOP_API_KEY",
     "api_key_file": "",
     "extra_headers": {},
@@ -78,6 +83,10 @@ class Config:
     provider: str
     model: str
     base_url: str
+    target_nature: str
+    client_cert: str
+    client_key: str
+    client_key_password: str
     api_key_env: str
     api_key_file: str
     extra_headers: dict[str, str]
@@ -150,6 +159,10 @@ class Config:
             provider=str(merged["provider"]),
             model=str(merged["model"]),
             base_url=str(merged["base_url"]).rstrip("/"),
+            target_nature=normalize_target_nature(merged.get("target_nature"), default="real"),
+            client_cert=str(merged.get("client_cert") or ""),
+            client_key=str(merged.get("client_key") or ""),
+            client_key_password=str(merged.get("client_key_password") or ""),
             api_key_env=str(merged["api_key_env"]),
             api_key_file=str(merged.get("api_key_file") or ""),
             extra_headers={
@@ -281,6 +294,10 @@ def load_config(path: str | Path | None = None) -> Config:
         "REDLOOP_PROVIDER": "provider",
         "REDLOOP_MODEL": "model",
         "REDLOOP_BASE_URL": "base_url",
+        "REDLOOP_TARGET_NATURE": "target_nature",
+        "REDLOOP_CLIENT_CERT": "client_cert",
+        "REDLOOP_CLIENT_KEY": "client_key",
+        "REDLOOP_CLIENT_KEY_PASSWORD": "client_key_password",
         "REDLOOP_MAX_TURNS": "max_turns",
         "REDLOOP_SHELL_MODE": "shell_mode",
         "REDLOOP_HTTP_APPROVAL": "http_approval",

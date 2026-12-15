@@ -32,6 +32,7 @@ from .findings import FindingStore
 from .chat import answer_question
 from .lessons import LessonStore
 from .llm import OpenAICompatProvider
+from .nature import normalize_target_nature
 from .localstore import LocalStore
 from .scope import Scope
 from .session import Session
@@ -41,6 +42,10 @@ from .util import ensure_dir, iso_ts, json_dumps
 
 def _build_scope(payload: dict[str, Any]) -> dict[str, Any]:
     raw_targets = [line.strip() for line in str(payload.get("targets") or "").splitlines() if line.strip()]
+    try:
+        target_nature = normalize_target_nature(payload.get("target_nature"), default=None)
+    except ValueError as exc:
+        raise ValueError(str(exc)) from exc
     include_subdomains = bool(payload.get("include_subdomains", True))
     targets = []
     for value in raw_targets:
@@ -68,6 +73,7 @@ def _build_scope(payload: dict[str, Any]) -> dict[str, Any]:
         allowed.append("exploit")
     return {
         "engagement": str(payload.get("engagement") or "web-ui-engagement").strip()[:80],
+        "target_nature": target_nature,
         "authorized_by": str(payload.get("authorized_by") or "operator").strip(),
         "expires": expires,
         "targets": targets,
@@ -107,10 +113,22 @@ def _build_config(payload: dict[str, Any], base: Config, run_dir: Path) -> dict[
         loaded_mcp = load_mcp_config(mcp_path)
         mcp_servers.update(loaded_mcp["mcp_servers"])
         mcp_allowed.update(loaded_mcp["mcp_allowed"])
+    try:
+        target_nature = normalize_target_nature(
+            payload.get("target_nature") or base.target_nature, default=base.target_nature
+        )
+    except ValueError as exc:
+        raise ValueError(str(exc)) from exc
     raw = {
         "provider": "openai",
         "model": str(payload.get("model") or base.model),
         "base_url": str(payload.get("base_url") or base.base_url),
+        "target_nature": target_nature,
+        "client_cert": str(payload.get("client_cert") or base.client_cert or "").strip(),
+        "client_key": str(payload.get("client_key") or base.client_key or "").strip(),
+        "client_key_password": str(
+            payload.get("client_key_password") or base.client_key_password or ""
+        ),
         "api_key_env": base.api_key_env,
         "api_key_file": api_key_file,
         "temperature": float(payload.get("temperature") or base.temperature),
@@ -240,6 +258,10 @@ class RunManager:
             config_path = run_dir / "config.json"
             scope_path.write_text(json_dumps(scope_raw), encoding="utf-8")
             config_path.write_text(json_dumps(config_raw), encoding="utf-8")
+            try:
+                config_path.chmod(0o600)
+            except OSError:
+                pass
             mode = str(payload.get("mode") or "engagement")
             autonomy = str(payload.get("autonomy") or "hybrid")
             cmd = [
@@ -410,26 +432,58 @@ class RunManager:
                 continue
         return None
 
+    def _impact_findings(self, session: Session | None) -> list[dict[str, Any]]:
+        if session is None:
+            return []
+        try:
+            return FindingStore(Path(session.engagement_dir)).confirmed_impact(limit=200)
+        except Exception:
+            return []
+
     def _progress(self, session: Session | None = None) -> dict[str, Any]:
         sess = session if session is not None else self._session()
         if sess is None:
-            return {"total": 0, "covered": 0, "gaps": 0, "blocked": 0, "ratio": 0.0, "findings": 0}
+            return {
+                "total": 0,
+                "covered": 0,
+                "gaps": 0,
+                "blocked": 0,
+                "ratio": 0.0,
+                "findings": 0,
+                "confirmed_findings": 0,
+            }
         eng = Path(sess.engagement_dir)
         try:
             coverage = ObligationStore(eng)
             stats = coverage.stats()
             by_status = stats.get("by_status") or {}
             covered = int(by_status.get("covered", 0)) + int(by_status.get("na", 0))
+            all_findings = FindingStore(eng).list(limit=1000)
+            impact = [
+                f
+                for f in all_findings
+                if str(f.get("status") or "").lower() == "confirmed"
+                and str(f.get("severity") or "").lower() != "info"
+            ]
             return {
                 "total": int(stats.get("total", 0)),
                 "covered": covered,
                 "gaps": int(by_status.get("open", 0)) + int(by_status.get("inconclusive", 0)),
                 "blocked": int(by_status.get("blocked", 0)),
                 "ratio": float(stats.get("coverage_ratio", 0.0)),
-                "findings": len(FindingStore(eng).list(limit=1000)),
+                "findings": len(all_findings),
+                "confirmed_findings": len(impact),
             }
         except Exception:
-            return {"total": 0, "covered": 0, "gaps": 0, "blocked": 0, "ratio": 0.0, "findings": 0}
+            return {
+                "total": 0,
+                "covered": 0,
+                "gaps": 0,
+                "blocked": 0,
+                "ratio": 0.0,
+                "findings": 0,
+                "confirmed_findings": 0,
+            }
 
     def status(self) -> dict[str, Any]:
         active = self.active()
@@ -449,6 +503,7 @@ class RunManager:
             "sessions": sessions,
             "session_id": session.id if session else "",
             "progress": self._progress(session),
+            "findings": self._impact_findings(session),
         }
 
     def chat(self, session_id: str | None = None) -> dict[str, Any]:
@@ -467,6 +522,7 @@ class RunManager:
         status["events"] = events
         status["session_id"] = session.id if session is not None else ""
         status["progress"] = self._progress(session)
+        status["findings"] = self._impact_findings(session)
         if session is not None:
             status["session_task"] = session.meta.get("task") or ""
             status["session_scope"] = session.meta.get("scope") or {}
@@ -785,12 +841,18 @@ def make_handler(home: Path, base_config: Config):
         server_version = "RedLoopUI/0.1"
 
         def _send(self, status: int, body: bytes, content_type: str = "application/json") -> None:
-            self.send_response(status)
-            self.send_header("Content-Type", content_type)
-            self.send_header("Cache-Control", "no-store")
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
+            try:
+                self.send_response(status)
+                self.send_header("Content-Type", content_type)
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            except OSError:
+                # The browser tab was closed or reloaded while the response was
+                # being written. Stop this request without emitting a second
+                # error response or a socketserver traceback.
+                self.close_connection = True
 
         def _json(self, status: int, payload: Any) -> None:
             self._send(status, json_dumps(payload).encode("utf-8"))
@@ -815,6 +877,9 @@ def make_handler(home: Path, base_config: Config):
                         {
                             "model": "deepseek-v4.1-flash" if opencode else base_config.model,
                             "base_url": "https://opencode.ai/zen/go/v1" if opencode else base_config.base_url,
+                            "target_nature": base_config.target_nature,
+                            "client_cert": base_config.client_cert,
+                            "client_key": base_config.client_key,
                             "api_key_file": key_file,
                             "max_tokens": base_config.max_tokens,
                             "max_turns": base_config.max_turns,
@@ -860,6 +925,8 @@ def make_handler(home: Path, base_config: Config):
                 self._json(404, {"error": "not found"})
             except FileNotFoundError:
                 self._json(404, {"error": "not found"})
+            except OSError:
+                self.close_connection = True
             except Exception as exc:  # noqa: BLE001
                 self._json(500, {"error": str(exc)})
 
@@ -868,6 +935,8 @@ def make_handler(home: Path, base_config: Config):
             if path == "/api/stop":
                 try:
                     self._json(200, manager.stop())
+                except OSError:
+                    self.close_connection = True
                 except Exception as exc:  # noqa: BLE001
                     self._json(500, {"error": str(exc)})
                 return
@@ -876,6 +945,8 @@ def make_handler(home: Path, base_config: Config):
                     length = int(self.headers.get("Content-Length") or 0)
                     payload = json.loads(self.rfile.read(length).decode("utf-8"))
                     self._json(200, manager.test_provider(payload))
+                except OSError:
+                    self.close_connection = True
                 except Exception as exc:  # noqa: BLE001
                     self._json(400, {"error": str(exc)})
                 return
@@ -894,7 +965,7 @@ def make_handler(home: Path, base_config: Config):
                         frame = "data: " + json_dumps(event) + "\n\n"
                         self.wfile.write(frame.encode("utf-8"))
                         self.wfile.flush()
-                except (BrokenPipeError, ConnectionResetError):
+                except OSError:
                     pass
                 except Exception as exc:  # noqa: BLE001
                     try:
@@ -919,6 +990,8 @@ def make_handler(home: Path, base_config: Config):
                             str(payload.get("session_id") or ""),
                         ),
                     )
+                except OSError:
+                    self.close_connection = True
                 except Exception as exc:  # noqa: BLE001
                     self._json(400, {"error": str(exc)})
                 return
@@ -933,6 +1006,8 @@ def make_handler(home: Path, base_config: Config):
                             str(payload.get("session_id") or ""),
                         ),
                     )
+                except OSError:
+                    self.close_connection = True
                 except Exception as exc:  # noqa: BLE001
                     self._json(400, {"error": str(exc)})
                 return
@@ -948,6 +1023,8 @@ def make_handler(home: Path, base_config: Config):
                     raise ValueError("JSON object required")
                 result = manager.start(payload)
                 self._json(200, result)
+            except OSError:
+                self.close_connection = True
             except Exception as exc:  # noqa: BLE001
                 self._json(400, {"error": str(exc)})
 

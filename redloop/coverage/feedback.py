@@ -17,6 +17,8 @@ TOOL_PROPERTIES: dict[str, set[str]] = {
     "auth_compare": {"authz.object", "authz.field", "authz.function", "tenant.isolation"},
     "auth_matrix": {"authz.object", "authz.field", "authz.function", "tenant.isolation"},
     "input_probe": {"input.injection"},
+    "ssti_probe": {"input.ssti"},
+    "orm_probe": {"data.orm_leak"},
     "mass_assignment_probe": {"input.mass_assignment"},
     "state_probe": {"state.idempotency", "race.condition"},
     "ssrf_probe": {"input.ssrf"},
@@ -85,7 +87,7 @@ def _status(tool: str, payload: dict[str, Any]) -> str:
             or payload.get("keys_only_b")
         )
         return "inconclusive" if suspicious else "covered"
-    if tool in {"input_probe", "mass_assignment_probe", "state_probe", "ssrf_probe", "xxe_probe", "upload_probe", "deserialization_probe"}:
+    if tool in {"input_probe", "mass_assignment_probe", "state_probe", "ssrf_probe", "xxe_probe", "upload_probe", "deserialization_probe", "ssti_probe", "orm_probe"}:
         return "inconclusive" if payload.get("differential") else "covered"
     if tool in {"http_request", "proxy_control"}:
         status = payload.get("status")

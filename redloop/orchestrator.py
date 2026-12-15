@@ -1,7 +1,7 @@
 """Master orchestration: decide execute / delegate / plan / wait / finish.
 
 The master planner sits above the campaign and coverage controller. It reads
-the current phase and gates, asks the resource monitor how many workers are
+open tasks across all phases, asks the resource monitor how many workers are
 safe, and returns one concrete next move rather than a checklist. Delegation
 plans are capped by live worker capacity; direct action plans are capped the
 same way and executed through the health-aware scheduler.
@@ -22,7 +22,6 @@ class MasterPlan:
     rationale: str
     capacity: dict[str, Any]
     phase: str = ""
-    gate: dict[str, Any] = field(default_factory=dict)
     delegations: list[dict[str, Any]] = field(default_factory=list)
     actions: list[PlannedAction] = field(default_factory=list)
     deferred: list[dict[str, Any]] = field(default_factory=list)
@@ -53,7 +52,6 @@ class MasterPlan:
             "decision": self.decision,
             "rationale": self.rationale,
             "phase": self.phase,
-            "gate": self.gate,
             "capacity": self.capacity,
             "delegations": [
                 {
@@ -120,29 +118,15 @@ class MasterPlanner:
             )
 
         phase = ""
-        gate: dict[str, Any] = {}
         if self.campaign is not None:
             status = self.campaign.status()
             phase = str(status.get("phase") or "")
-            gate = dict(status.get("gate") or {})
             if self.campaign.complete() or phase == "done":
                 return MasterPlan(
                     decision="finish",
-                    rationale="all campaign phases and report tasks are closed",
+                    rationale="all campaign tasks and report tasks are closed",
                     capacity=cap,
                     phase=phase,
-                    gate=gate,
-                )
-            if gate and not gate.get("open", True):
-                return MasterPlan(
-                    decision="plan",
-                    rationale=(
-                        f"phase {phase} gate is closed: {gate.get('reason') or 'prior phase incomplete'}; "
-                        "re-plan or close the blocking work first"
-                    ),
-                    capacity=cap,
-                    phase=phase,
-                    gate=gate,
                 )
             limit_tasks = max(1, workers)
             tasks = self.campaign.next_tasks(limit=limit_tasks)
@@ -150,12 +134,11 @@ class MasterPlanner:
                 return MasterPlan(
                     decision="delegate",
                     rationale=(
-                        f"phase {phase} is open; delegate {len(tasks)} task(s) "
+                        f"delegate {len(tasks)} open campaign task(s) "
                         f"with {capacity.workers} healthy worker slot(s)"
                     ),
                     capacity=cap,
                     phase=phase,
-                    gate=gate,
                     delegations=tasks,
                 )
 
@@ -171,7 +154,6 @@ class MasterPlanner:
                     ),
                     capacity=cap,
                     phase=phase,
-                    gate=gate,
                     actions=batch,
                     deferred=deferred,
                 )
@@ -184,7 +166,6 @@ class MasterPlanner:
                     rationale=f"coverage closed ({ratio:.1%}) and no executable actions remain",
                     capacity=cap,
                     phase=phase,
-                    gate=gate,
                 )
             return MasterPlan(
                 decision="plan",
@@ -194,7 +175,6 @@ class MasterPlanner:
                 ),
                 capacity=cap,
                 phase=phase,
-                gate=gate,
                 deferred=deferred,
             )
 

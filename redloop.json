@@ -2,6 +2,7 @@
   "provider": "openai",
   "model": "deepseek-v4.1-flash",
   "base_url": "https://opencode.ai/zen/go/v1",
+  "target_nature": "real",
   "api_key_env": "REDLOOP_API_KEY",
   "api_key_file": "/home/godfather/.config/redloop/provider_key",
   "extra_headers": {},

@@ -23,6 +23,32 @@ DEFAULT_PAYLOADS = [
 
 MASS_FIELDS = ["role", "roles", "is_admin", "isAdmin", "tenant_id", "owner_id", "price", "status", "verified"]
 
+SSTI_PAYLOADS = [
+    ("jinja2_twig", "{{7*7}}", "49"),
+    ("jinja2_mul", "{{7*'7'}}", "7777777"),
+    ("freemarker_velocity", "${7*7}", "49"),
+    ("erb", "<%= 7*7 %>", "49"),
+    ("ruby_haml", "#{7*7}", "49"),
+    ("ssti_polyglot", "${{<%[%'\"}}%\\", ""),
+]
+
+ORM_FIELDS = [
+    "id", "email", "username", "password", "password_hash", "role", "is_admin",
+    "tenant_id", "owner_id", "api_key", "token", "secret", "created_at",
+    "updated_at", "deleted_at", "internal_notes", "phone", "credit_card", "ssn",
+]
+
+SSTI_ERROR_MARKERS = (
+    "template", "jinja", "twig", "freemarker", "velocity", "syntax error",
+    "unexpected end", "undefinederror", "templatenotfound", "parse error",
+    "melon", "erb", "liquid error", "mustache",
+)
+ORM_ERROR_MARKERS = (
+    "unknown column", "no such column", "does not exist", "invalid field",
+    "unknown field", "fielderror", "ambiguous", "sql syntax", "sqlite error",
+    "column not found", "property not found", "invalid attribute",
+)
+
 
 def _set_query(url: str, name: str, value: str) -> str:
     parts = urlsplit(url)
@@ -426,7 +452,178 @@ def build_active_tools() -> list[ToolSpec]:
             )
         )
 
+    def ssti_probe(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
+        url = str(args.get("url") or "").strip()
+        parameter = str(args.get("parameter") or "").strip()
+        if not url or not parameter:
+            return ToolResult("url and parameter are required", is_error=True)
+        location = str(args.get("location") or "query").lower()
+        method = str(args.get("method") or ("GET" if location == "query" else "POST")).upper()
+        baseline_url = _set_query(url, parameter, "redloop-baseline") if location == "query" else url
+        baseline_body = {parameter: "redloop-baseline"} if location == "body" else None
+        error, baseline = _fetch(ctx, baseline_url, method, baseline_body)
+        if error:
+            return ToolResult(f"baseline failed: {error}", is_error=True)
+        base_status = baseline.get("status")
+        base_len = int(baseline.get("body_bytes") or 0)
+        results = []
+        for engine, payload, expected in SSTI_PAYLOADS:
+            target_url = _set_query(url, parameter, payload) if location == "query" else url
+            body = {parameter: payload} if location == "body" else None
+            error, data = _fetch(ctx, target_url, method, body)
+            if error:
+                results.append({"engine": engine, "payload": payload, "error": error[:200]})
+                continue
+            response_body = str(data.get("body_preview") or "")
+            evaluated = bool(expected) and expected in response_body and expected not in str(baseline.get("body_preview") or "")
+            markers = [m for m in SSTI_ERROR_MARKERS if m in response_body.lower()]
+            status_changed = data.get("status") != base_status
+            length_delta = int(data.get("body_bytes") or 0) - base_len
+            results.append(
+                {
+                    "engine": engine,
+                    "payload": payload,
+                    "status": data.get("status"),
+                    "status_changed": status_changed,
+                    "length_delta": length_delta,
+                    "evaluated": evaluated,
+                    "template_markers": markers,
+                    "evidence_id": data.get("evidence_id"),
+                }
+            )
+        detected = sorted({item.get("engine") for item in results if item.get("evaluated")})
+        return ToolResult(
+            json_dumps(
+                {
+                    "url": url,
+                    "parameter": parameter,
+                    "location": location,
+                    "method": method,
+                    "baseline_status": base_status,
+                    "detected_engines": detected,
+                    "results": results,
+                    "differential": bool(
+                        detected
+                        or any(
+                            item.get("template_markers")
+                            or item.get("status_changed")
+                            or abs(int(item.get("length_delta") or 0)) > 40
+                            for item in results
+                        )
+                    ),
+                    "evidence_ids": [item["evidence_id"] for item in results if item.get("evidence_id")],
+                }
+            )
+        )
+
+    def orm_probe(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
+        url = str(args.get("url") or "").strip()
+        parameter = str(args.get("parameter") or "").strip()
+        if not url or not parameter:
+            return ToolResult("url and parameter are required", is_error=True)
+        location = str(args.get("location") or "query").lower()
+        method = str(args.get("method") or ("GET" if location == "query" else "POST")).upper()
+        fields = [str(item) for item in (args.get("fields") or ORM_FIELDS)][:40]
+        template = str(args.get("field_template") or "{field}")
+        baseline_url = _set_query(url, parameter, "redloop-baseline") if location == "query" else url
+        baseline_body = {parameter: "redloop-baseline"} if location == "body" else None
+        error, baseline = _fetch(ctx, baseline_url, method, baseline_body)
+        if error:
+            return ToolResult(f"baseline failed: {error}", is_error=True)
+        base_status = baseline.get("status")
+        base_len = int(baseline.get("body_bytes") or 0)
+        base_body = str(baseline.get("body_preview") or "")
+        try:
+            base_json = json.loads(base_body)
+            base_keys = set(base_json.keys()) if isinstance(base_json, dict) else set()
+        except Exception:
+            base_keys = set()
+        results = []
+        hits = []
+        for field in fields:
+            value = template.replace("{field}", field)
+            target_url = _set_query(url, parameter, value) if location == "query" else url
+            body = {parameter: value} if location == "body" else None
+            error, data = _fetch(ctx, target_url, method, body)
+            if error:
+                results.append({"field": field, "error": error[:200]})
+                continue
+            response_body = str(data.get("body_preview") or "")
+            markers = [m for m in ORM_ERROR_MARKERS if m in response_body.lower()]
+            status_changed = data.get("status") != base_status
+            length_delta = int(data.get("body_bytes") or 0) - base_len
+            new_keys: list[str] = []
+            try:
+                parsed = json.loads(response_body)
+                if isinstance(parsed, dict):
+                    new_keys = sorted(set(parsed.keys()) - base_keys)
+            except Exception:
+                pass
+            interesting = bool(markers or status_changed or new_keys or abs(length_delta) > max(60, base_len * 0.2))
+            item = {
+                "field": field,
+                "status": data.get("status"),
+                "status_changed": status_changed,
+                "length_delta": length_delta,
+                "error_markers": markers,
+                "new_json_keys": new_keys,
+                "interesting": interesting,
+                "evidence_id": data.get("evidence_id"),
+            }
+            results.append(item)
+            if interesting:
+                hits.append(item)
+        return ToolResult(
+            json_dumps(
+                {
+                    "url": url,
+                    "parameter": parameter,
+                    "location": location,
+                    "method": method,
+                    "baseline_status": base_status,
+                    "hits": hits,
+                    "results": results,
+                    "differential": bool(hits),
+                    "evidence_ids": [item["evidence_id"] for item in results if item.get("evidence_id")],
+                }
+            )
+        )
+
     return [
+        ToolSpec(
+            name="ssti_probe",
+            description="Send template-injection arithmetic/error polyglots to one parameter and report evaluated expressions, engine markers, and differentials with evidence.",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "url": {"type": "string"},
+                    "parameter": {"type": "string"},
+                    "location": {"type": "string", "enum": ["query", "body"]},
+                    "method": {"type": "string", "enum": ["GET", "POST", "PUT", "PATCH"]},
+                },
+                "required": ["url", "parameter"],
+            },
+            handler=ssti_probe,
+            action="http",
+        ),
+        ToolSpec(
+            name="orm_probe",
+            description="Send candidate ORM/model field names to one filter/search parameter and report error/status/length/JSON-key side channels with evidence.",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "url": {"type": "string"},
+                    "parameter": {"type": "string"},
+                    "location": {"type": "string", "enum": ["query", "body"]},
+                    "method": {"type": "string", "enum": ["GET", "POST", "PUT", "PATCH"]},
+                    "fields": {"type": "array", "items": {"type": "string"}},
+                    "field_template": {"type": "string"},
+                },
+                "required": ["url", "parameter"],
+            },
+            handler=orm_probe,
+            action="http",
+        ),
         ToolSpec(
             name="input_probe",
             description="Send baseline and marker payloads to one parameter, then report reflection, status, length, and error differentials with evidence.",

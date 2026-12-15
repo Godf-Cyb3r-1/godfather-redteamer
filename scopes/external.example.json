@@ -1,27 +1,49 @@
 {
   "engagement": "external-engagement-template",
-  "authorized_by": "REPLACE ME — named authorizing party and ticket",
+  "target_nature": "real",
+  "authorized_by": "REPLACE ME \u2014 named authorizing party and ticket",
   "expires": "2026-12-31T23:59:59Z",
   "targets": [
     {
       "kind": "domain",
       "value": "app.your-authorized-domain.com",
       "include_subdomains": true,
-      "ports": [80, 443, 8080, 8443]
+      "ports": [
+        80,
+        443,
+        8080,
+        8443
+      ]
     },
     {
       "kind": "url",
       "value": "https://api.your-authorized-domain.com/v1/*",
-      "ports": [443]
+      "ports": [
+        443
+      ]
     },
     {
       "kind": "cidr",
       "value": "203.0.113.0/24",
-      "ports": [22, 80, 443, 8080]
+      "ports": [
+        22,
+        80,
+        443,
+        8080
+      ]
     }
   ],
-  "allowed_actions": ["recon", "http_get", "validate", "exploit"],
-  "forbidden_actions": ["dos", "destructive", "exfiltration"],
+  "allowed_actions": [
+    "recon",
+    "http_get",
+    "validate",
+    "exploit"
+  ],
+  "forbidden_actions": [
+    "dos",
+    "destructive",
+    "exfiltration"
+  ],
   "rate_limit": {
     "per_host_rps": 2,
     "max_requests": 2000

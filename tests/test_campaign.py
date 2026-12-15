@@ -61,25 +61,19 @@ def config_for(home):
 
 
 class CampaignTests(unittest.TestCase):
-    def test_bootstrap_and_recon_gate(self):
+    def test_bootstrap_open_tasks_across_phases(self):
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)
             campaign = CampaignOrchestrator(
                 home, FakeGraph(), FakeCoverage(), FakeFindings(), scope_for(), config_for(home)
             )
             self.assertEqual(campaign.phase(), "recon")
-            self.assertEqual(len(campaign.next_tasks(10)), 3)
-            for name, args in [
-                ("id_enumerate", {"url": "https://example.com/x"}),
-                ("proxy_control", {"action": "send", "payload": {"method": "GET", "url": "https://example.com/"}}),
-                ("proxy_control", {"action": "send", "payload": {"method": "POST", "url": "https://example.com/"}}),
-                ("http_request", {"method": "GET", "url": "https://example.com/"}),
-                ("http_request", {"method": "POST", "url": "https://example.com/login"}),
-                ("http_request", {"method": "POST", "url": "https://example.com/login", "body_format": "form"}),
-            ]:
-                allowed, reason = campaign.gate_tool(name, args)
-                self.assertTrue(allowed, name)
-                self.assertEqual(reason, "")
+            open_tasks = campaign.next_tasks(10)
+            self.assertEqual(len(open_tasks), 5)
+            self.assertEqual(
+                {task["phase"] for task in open_tasks},
+                {"recon", "surface"},
+            )
 
     def test_surface_allows_auth_mapping_with_identities(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -101,10 +95,7 @@ class CampaignTests(unittest.TestCase):
                 campaign.store.update(task["id"], status="done")
             campaign.refresh()
             self.assertEqual(campaign.phase(), "surface")
-            allowed, _ = campaign.gate_tool("auth_matrix", {"url": "https://example.com/app"})
-            self.assertTrue(allowed)
-            allowed, _ = campaign.gate_tool("id_enumerate", {"url": "https://example.com/app"})
-            self.assertTrue(allowed)
+
 
     def test_surface_gate_opens_test_tasks(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -147,8 +138,27 @@ class CampaignTests(unittest.TestCase):
             self.assertFalse(any("authz.field" in item for item in props))
             # authz.object is still testable as unauthenticated object access.
             self.assertTrue(any("authz.object" in item for item in props))
-            allowed, _ = campaign.gate_tool("id_enumerate", {"url": "https://example.com/profile/1"})
-            self.assertTrue(allowed)
+
+
+    def test_test_tasks_are_selectable_while_recon_is_open(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            gaps = [
+                {
+                    "id": "obl_1",
+                    "property": "input.injection",
+                    "subject": "endpoint:GET:example.com:/search",
+                    "priority": 7,
+                }
+            ]
+            campaign = CampaignOrchestrator(
+                home, FakeGraph(), FakeCoverage(gaps), FakeFindings(), scope_for(), config_for(home)
+            )
+            open_tasks = campaign.next_tasks(20)
+            phases = {task["phase"] for task in open_tasks}
+            self.assertIn("recon", phases)
+            self.assertIn("test", phases)
+            self.assertTrue(any(task["phase"] == "test" for task in open_tasks))
 
     def test_delegate_tracks_task_and_creates_validation(self):
         with tempfile.TemporaryDirectory() as tmp:

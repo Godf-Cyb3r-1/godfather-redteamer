@@ -46,16 +46,14 @@ class FakeSession:
 
 
 class FakeCampaign:
-    def __init__(self, tasks=None, phase="recon", gate_open=True, complete=False):
+    def __init__(self, tasks=None, phase="recon", complete=False):
         self.tasks = tasks or []
         self.phase = phase
-        self.gate_open = gate_open
         self.is_complete = complete
 
     def status(self):
         return {
             "phase": self.phase,
-            "gate": {"open": self.gate_open, "reason": "test gate"},
             "next": self.tasks,
         }
 
@@ -63,7 +61,7 @@ class FakeCampaign:
         return self.is_complete
 
     def next_tasks(self, limit=5):
-        return self.tasks[:limit] if self.gate_open else []
+        return self.tasks[:limit]
 
 
 class FakeController:
@@ -145,12 +143,14 @@ class MasterPlannerTests(unittest.TestCase):
         master = MasterPlanner(campaign=campaign, health=item, config=config())
         self.assertEqual(master.plan().decision, "finish")
 
-    def test_closed_gate_requests_planning(self):
+    def test_phase_label_does_not_gate_delegation(self):
         item, patcher = health()
         self.addCleanup(patcher.stop)
-        campaign = FakeCampaign(tasks=[task(0)], gate_open=False)
+        campaign = FakeCampaign(tasks=[task(0)], phase="recon")
         master = MasterPlanner(campaign=campaign, health=item, config=config())
-        self.assertEqual(master.plan().decision, "plan")
+        plan = master.plan()
+        self.assertEqual(plan.decision, "delegate")
+        self.assertFalse(hasattr(plan, "gate"))
 
     def test_saturated_capacity_requests_wait(self):
         item, patcher = health()

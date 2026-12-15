@@ -176,6 +176,14 @@ class FindingStore:
             ).fetchall()
         return [self._row(row) for row in rows]
 
+    def confirmed_impact(self, limit: int = 200) -> list[dict[str, Any]]:
+        """Confirmed findings with impact (exclude informational findings)."""
+        return [
+            row
+            for row in self.list(status="confirmed", limit=int(limit))
+            if str(row.get("severity") or "").lower() != "info"
+        ]
+
     def get(self, finding_id: str) -> dict[str, Any] | None:
         with self._conn() as conn:
             row = conn.execute("SELECT * FROM findings WHERE id=?", (finding_id,)).fetchone()

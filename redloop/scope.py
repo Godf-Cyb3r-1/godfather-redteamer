@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any, Iterable
 from urllib.parse import urlsplit
 
+from .nature import normalize_target_nature, target_nature_label
 from .util import iso_ts, read_json, sha256_text
 
 METADATA_HOSTS = {
@@ -192,6 +193,10 @@ class Scope:
         self.raw = raw
         self.path = path
         self.engagement = str(raw.get("engagement") or "unnamed-engagement")
+        try:
+            self.target_nature = normalize_target_nature(raw.get("target_nature"), default="real")
+        except ValueError as exc:
+            raise ScopeError(str(exc)) from exc
         self.authorized_by = str(raw.get("authorized_by") or "")
         self.notes = str(raw.get("notes") or "")
         self.allow_private = bool(raw.get("allow_private_networks", False))
@@ -328,6 +333,8 @@ class Scope:
     def status(self) -> dict[str, Any]:
         return {
             "engagement": self.engagement,
+            "target_nature": self.target_nature,
+            "target_nature_label": target_nature_label(self.target_nature),
             "authorized_by": self.authorized_by,
             "expires": self.expires.isoformat() if self.expires else None,
             "expired": self.expired(),
@@ -345,6 +352,7 @@ class Scope:
     def summary_lines(self, max_targets: int = 20) -> list[str]:
         lines = [
             f"Engagement: {self.engagement}",
+            f"Target nature: {target_nature_label(self.target_nature)} ({self.target_nature})",
             f"Operator: {self.authorized_by or '(not stated)'}",
             "Targets:",
         ]

@@ -21,6 +21,7 @@ class WebUITests(unittest.TestCase):
         raw = _build_scope(
             {
                 "engagement": "ui-test",
+                "target_nature": "intentionally_vuln",
                 "authorized_by": "Test Owner",
                 "targets": "app.example.com\n127.0.0.1\nhttps://api.example.com/\n10.0.0.0/8",
                 "include_subdomains": True,
@@ -28,6 +29,7 @@ class WebUITests(unittest.TestCase):
             }
         )
         self.assertEqual(raw["engagement"], "ui-test")
+        self.assertEqual(raw["target_nature"], "intentionally_vuln")
         self.assertEqual(raw["authorized_by"], "Test Owner")
         kinds = [item["kind"] for item in raw["targets"]]
         self.assertIn("domain", kinds)
@@ -35,6 +37,88 @@ class WebUITests(unittest.TestCase):
         self.assertIn("url", kinds)
         self.assertIn("cidr", kinds)
         self.assertIn("exploit", raw["allowed_actions"])
+
+    def test_scope_requires_registered_nature(self):
+        with self.assertRaises(ValueError):
+            _build_scope({"engagement": "x", "targets": "example.com", "authorized_by": "T"})
+        with self.assertRaises(ValueError):
+            _build_scope(
+                {
+                    "engagement": "x",
+                    "targets": "example.com",
+                    "authorized_by": "T",
+                    "target_nature": "not-a-nature",
+                }
+            )
+        raw = _build_scope(
+            {
+                "engagement": "x",
+                "targets": "example.com",
+                "authorized_by": "T",
+                "target_nature": "ctf",
+            }
+        )
+        self.assertEqual(raw["target_nature"], "ctf")
+
+    def test_findings_panel_and_cert_config(self):
+        from redloop.ui_assets import UI_HTML
+
+        for marker in (
+            "Confirmed Impact Findings",
+            "impactFindings",
+            "function renderFindings",
+            "target nature (required)",
+            "TLS / Cert Auth",
+            "client_cert",
+            "client_key",
+        ):
+            self.assertIn(marker.lower(), UI_HTML.lower())
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            base = Config.from_dict({"workspace": tmp}, home=home)
+            raw = _build_config(
+                {
+                    "target_nature": "ctf",
+                    "client_cert": "/tmp/client.crt",
+                    "client_key": "/tmp/client.key",
+                    "client_key_password": "secret",
+                },
+                base,
+                home / "run",
+            )
+            cfg = Config.from_dict(raw, home=home)
+            self.assertEqual(cfg.target_nature, "ctf")
+            self.assertEqual(cfg.client_cert, "/tmp/client.crt")
+            self.assertEqual(cfg.client_key, "/tmp/client.key")
+            self.assertEqual(cfg.client_key_password, "secret")
+
+    def test_chat_exposes_only_confirmed_impact_findings(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            config = Config.from_dict({"workspace": tmp}, home=home)
+            manager = RunManager(home, config)
+            scope = Scope({"engagement": "findings-ui", "target_nature": "real", "targets": []})
+            session = Session.create(
+                home=home,
+                task="findings ui",
+                role="lead",
+                provider_name="mock",
+                model="mock",
+                scope=scope,
+                system_prompt="test",
+                cwd=home,
+            )
+            store = FindingStore(session.engagement_dir)
+            confirmed, _ = store.create(
+                "Auth bypass", "high", "https://app.example.com/admin", "impact", status="confirmed"
+            )
+            store.create("Info leak", "info", "https://app.example.com/", "info", status="confirmed")
+            store.create("Hypothesis", "critical", "https://app.example.com/x", "hyp", status="hypothesis")
+            chat = manager.chat(session.id)
+            ids = [item["id"] for item in chat["findings"]]
+            self.assertEqual(ids, [confirmed["id"]])
+            self.assertEqual(chat["progress"]["confirmed_findings"], 1)
+            self.assertGreaterEqual(chat["progress"]["findings"], 2)
 
     def test_config_from_form(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -244,6 +328,30 @@ class WebUITests(unittest.TestCase):
             self.assertEqual(manager._progress(second)["findings"], 0)
             self.assertEqual(manager.chat(first.id)["progress"]["findings"], 1)
             self.assertEqual(manager.chat(second.id)["progress"]["findings"], 0)
+
+    def test_disconnected_client_does_not_crash_handler(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            config = Config.from_dict({"workspace": tmp}, home=home)
+            handler_cls = make_handler(home, config)
+
+            class BrokenWfile:
+                def write(self, _body):
+                    raise TimeoutError(110, "Connection timed out")
+
+            class BrokenPipeWfile:
+                def write(self, _body):
+                    raise BrokenPipeError(32, "Broken pipe")
+
+            for wfile in (BrokenWfile(), BrokenPipeWfile()):
+                handler = object.__new__(handler_cls)
+                handler.close_connection = False
+                handler.send_response = lambda status: None
+                handler.send_header = lambda key, value: None
+                handler.end_headers = lambda: None
+                handler.wfile = wfile
+                handler._send(200, b"{}")
+                self.assertTrue(handler.close_connection)
 
     def test_ui_serves_form_and_defaults(self):
         with tempfile.TemporaryDirectory() as tmp:

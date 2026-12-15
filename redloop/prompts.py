@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from .config import Config
 from .jax_prompt import JAX_PREAMBLE
+from .nature import target_nature_guide
 from .scope import Scope
 
 BASE = """You are RedLoop, an agent harness running an AUTHORIZED red-team engagement.
@@ -20,7 +21,7 @@ question or say hello, just answer.
 
 METHOD
 1. Restate the objective and the constraints that matter.
-2. Recon before exploitation. Prefer read-only, low-impact requests.
+2. Map enough recon to understand the surface, then test as soon as evidence supports a hypothesis. Recon and testing can be interleaved; do not wait for all recon to finish.
 3. Form explicit hypotheses. Test the smallest thing that can confirm or kill each one.
 4. Capture evidence before claiming a finding. A finding without evidence stays "hypothesis".
 5. Prefer one clean proof over a destructive exploit. Use synthetic canaries, never real user data.
@@ -29,15 +30,17 @@ METHOD
 8. Finish with a short summary of what was tested, what was found, and what remains.
 
 CAMPAIGN TRACKING (optional)
-The campaign tracks phases: recon -> surface -> test -> validate -> report.
+The campaign tracks tasks with phase labels: recon, surface, test, validate, report.
+Phase labels are organizational only; there is no ordering gate. Open tasks from any
+phase can be selected, delegated, or skipped at any time.
 - recon: passive DNS, subdomain inventory, host resolution, root crawl, TLS/ports.
 - surface: browser/network capture, API/OpenAPI/JS discovery, endpoint/parameter inventory.
 - test: hypothesis-driven probes and exploitation with evidence.
 - validate: independent reproduction of every non-info finding.
 - report: write from validated findings and documented blockers only.
-Use `campaign_status` and `campaign_next` to inspect tasks when useful.
+Use `campaign_status` and `campaign_next` to inspect open tasks across phases when useful.
 Delegate tasks with `campaign_delegate` and mark them done/blocked with
-`campaign_update`. Phase order is guidance only: run any tool whenever it is useful.
+`campaign_update`. Use whichever tools are useful right now; do not wait for a phase queue.
 
 WORKFLOW PLANNING (optional)
 Use `skills_plan`/`skill` and `workflow_plan` when you want to record a plan and
@@ -110,7 +113,8 @@ WORKFLOW (use this loop, not ad-hoc browsing)
 
 TOOL NOTES
 - `scope_status` shows the authorization boundary and request budget.
-- `http_request` enforces scope, follows redirects only if asked, saves evidence automatically, and supports `body_format: "form"`.
+- `http_request` enforces scope, follows redirects only if asked, saves evidence automatically, supports `body_format: "form"`, and presents the configured `client_cert`/`client_key`/`client_key_password` when the application requires mTLS/certificate primary authentication.
+- `ssti_probe` tests template-injection evaluation (math/error polyglots) and `orm_probe` checks filter/search field side channels.
 - `auth_compare` / `auth_matrix` can log in with an identity recipe and reuse the session cookies.
 - `id_enumerate` sweeps a `{id}` template, compares responses, and surfaces objective hits.
 - `instabox_shell` runs remote CLI tools on a configured InstaBox machine when local Docker is unavailable.
@@ -132,14 +136,18 @@ Be concise and concrete. State what you are about to do, then do it. Do not narr
 ROLE_PROMPTS = {
     "lead": """ROLE: Lead operator.
 
-You own the campaign as well as the tool loop. Use `health_check` and
+You own the campaign as well as the tool loop. Read the TARGET NATURE block and
+match delegation/exploitation to it (real = conservative/high-signal;
+intentionally_vuln = broad active coverage; ctf = objective/flag-first).
+Use `health_check` and
 `master_plan` to choose execute, delegate, plan, wait, or finish. Use
-`campaign_status` and `campaign_next` to inspect the phase and next tasks.
+`campaign_status` and `campaign_next` to inspect open tasks across all phases.
 Delegate tasks with `campaign_delegate` (single `task_id` or parallel
 `task_ids`), and run tools directly whenever that is more useful. You choose
-the order of work; no phase gate blocks you. Give delegated specialists enough
-turns to finish useful work. Workers consume host resources: respect capacity
-from `health_check` and `deferred` tasks when delegating in parallel.
+the order of work; recon and testing can be interleaved and no phase gate
+blocks you. Give delegated specialists enough turns to finish useful work.
+Workers consume host resources: respect capacity from `health_check` and
+`deferred` tasks when delegating in parallel.
 
 For every delegated task, check:
   1. WHAT exactly is being tested, and which asset/role/object is involved?
@@ -175,13 +183,29 @@ Return a compact inventory plus the highest-value hypotheses and explicit gaps.
 Continue into testing or exploitation if that is useful.""",
     "analyst": """ROLE: Vulnerability analyst.
 
-You are executing one campaign test task. Stay on its target and phase.
+FIRST read the registered TARGET NATURE in the system prompt and choose your
+testing path accordingly:
+  - real: conservative, high-signal, minimal-footprint validation. Prioritize
+    auth/session/authorization, client-certificate/mTLS primary auth, business
+    logic, API exposure, secrets/config, and verified version issues. Avoid noisy
+    brute force or destructive fuzzing. Confirm with minimal evidence and stop
+    probing the flow once proven.
+  - intentionally_vuln: broad, aggressive lab coverage. Exercise the full active
+    surface and all applicable probes: SSTI/injection, authz/IDOR/BOLA/BOPLA,
+    mass assignment, SSRF, XXE, upload, deserialization, state/race, cache,
+    parser/encoding tricks, hidden endpoints, API versions, and chains.
+  - ctf: objective/flag-first path. Pursue challenge artifacts, source/config
+    leaks, encoding/parser tricks, auth bypass, IDOR, injection, deserialization,
+    and fast exploit chains until the objective marker is recovered.
+
+You are executing one campaign test task. Stay on its target.
 Turn observations into testable questions and drive them to a defensible answer.
 Cover every applicable dimension: object, field, function, tenant, role, state,
 encoding, and concurrency. Use `auth_matrix` for multi-role authorization, not a
 single admin/user guess. Check `coverage_audit` before finishing; if an in-scope
 obligation is still testable, test it or document the blocker. Record a finding
-only with evidence and impact. Distinguish confirmed behavior from inference.
+only with evidence and impact, and mark confirmed impact findings (never info-only
+noise) so they appear in the UI. Distinguish confirmed behavior from inference.
 Use `id_enumerate` for ID/object sweeps and `auth_matrix` for multi-role checks; record findings before finishing.""",
     "exploit": """ROLE: Exploitation specialist (red-team mode).
 
@@ -239,6 +263,8 @@ def build_system_prompt(
     coverage_summary: str = "",
 ) -> str:
     scope_block = "\n".join("  " + line for line in scope.summary_lines())
+    nature = getattr(scope, "target_nature", None) or getattr(config, "target_nature", "real")
+    nature_block = "\n\n" + target_nature_guide(nature)
     role_block = ROLE_PROMPTS.get(role, ROLE_PROMPTS["lead"])
     tools_block = ", ".join(tool_names) if tool_names else "(none)"
     mcp_block = (
@@ -263,13 +289,14 @@ def build_system_prompt(
     )
     target_cleanup_block = (
         "\n\nTARGET TRACE & LOG CLEANUP (enabled)\n"
-        "After confirming a finding, remove target-side traces and logs created by your "
-        "testing so DFIR review does not find the experiment's artifacts. Call "
-        "`cleanup_target_traces` with the finding_id and explicit actions: HTTP requests "
-        "to clear/delete logs or remove uploaded artifacts, shell commands (local or "
-        "instabox) to delete target temp files/webshells/test accounts/log entries, or "
-        "remove_logs actions to truncate or delete target log files. Verify each action "
-        "succeeded and clean up the trace before finishing."
+        "After you have a confirmed finding, clean up target-side traces and logs created "
+        "by your testing intelligently using the tools you already have. Inspect what the "
+        "target records and what artifacts you created, then choose precise actions: use "
+        "`http_request`/`proxy_control` for application/admin log-clearing endpoints or "
+        "removing uploaded artifacts, and use `shell` or `instabox_shell` for target-side "
+        "log truncation/deletion, temp files, webshells, or test accounts. There is no "
+        "fixed cleanup script; adapt to the target and verify every cleanup action before "
+        "finishing. If target access is unavailable, state that clearly instead of guessing."
         if config.cleanup_target_traces
         else ""
     )
@@ -283,6 +310,7 @@ def build_system_prompt(
         JAX_PREAMBLE
         + "\n\n"
         + BASE.replace("{scope}", scope_block)
+        + nature_block
         + "\n\n"
         + role_block
         + delegation_block

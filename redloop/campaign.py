@@ -1,10 +1,10 @@
-"""Campaign orchestration: phases, tasks, gates, delegation, and status.
+"""Campaign orchestration: task tracking, delegation, and status.
 
 The campaign is the control plane the plain agent loop was missing. It persists
-an explicit order of work (recon -> surface -> test -> validate -> report),
+tasks with organizational phase labels (recon, surface, test, validate, report),
 seeds tasks from the scope, turns coverage gaps into test tasks, creates
-validation tasks for findings, gates tools by phase, and tracks delegated
-subagent work.
+validation tasks for findings, and tracks delegated subagent work. Phase labels
+do not block tools or force ordering: any open task can be selected at any time.
 """
 
 from __future__ import annotations
@@ -48,90 +48,6 @@ EXPLOIT_PROPERTIES = {
     "auth.sso",
     "oauth.redirect",
 }
-TEST_TOOLS = {
-    "auth_compare",
-    "auth_matrix",
-    "input_probe",
-    "mass_assignment_probe",
-    "id_enumerate",
-    "state_probe",
-    "ssrf_probe",
-    "xxe_probe",
-    "upload_probe",
-    "deserialization_probe",
-    "fsm_probe",
-    "csrf_probe",
-    "session_fixation_probe",
-    "oauth_redirect_probe",
-    "mfa_probe",
-    "sso_probe",
-    "chain_execute",
-}
-TARGET_TOOLS = {
-    "http_request",
-    "proxy_control",
-    "browser_open",
-    "browser_action",
-    "crawl",
-    "js_analyze",
-    "subdomain_enum",
-    "passive_dns",
-    "dns_lookup",
-    "port_check",
-    "tls_info",
-    "host_triage",
-    "cloud_bucket_probe",
-} | TEST_TOOLS
-ALWAYS_ALLOWED = {
-    "campaign_status",
-    "campaign_next",
-    "campaign_delegate",
-    "master_plan",
-    "health_check",
-    "campaign_update",
-    "campaign_plan",
-    "workflow_plan",
-    "skills_plan",
-    "skill",
-    "record_lesson",
-    "list_lessons",
-    "spawn_subagent",
-    "spawn_workers",
-    "finish",
-    "scope_status",
-    "session_info",
-    "list_tools",
-    "list_skills",
-    "skill",
-    "skills_plan",
-    "list_obligations",
-    "next_obligations",
-    "update_obligation",
-    "coverage_stats",
-    "coverage_audit",
-    "plan_stats",
-    "next_actions",
-    "list_findings",
-    "get_finding",
-    "update_finding",
-    "record_finding",
-    "write_report",
-    "capture_evidence",
-    "read_evidence",
-    "list_evidence",
-    "proof_frame",
-    "knowledge_recall",
-    "knowledge_ingest",
-    "knowledge_chain",
-    "knowledge_neighbors",
-    "tool_status",
-    "tool_plan",
-    "tool_ensure",
-    "tools_recommend",
-    "tools_check",
-}
-
-
 class CampaignStore:
     """SQLite persistence for campaign tasks."""
 
@@ -436,8 +352,8 @@ class CampaignOrchestrator:
             return f"https://{value}:{port}/" if port else f"https://{value}/"
         return ""
 
-    # ------------------------------------------------------------------ gates
     def phase(self) -> str:
+        """Return a progress label: first phase with open work, else done."""
         for phase in PHASES:
             tasks = self.store.list(phase=phase)
             if not tasks:
@@ -447,23 +363,16 @@ class CampaignOrchestrator:
                 return phase
         return "done"
 
-    def gate(self, phase: str) -> dict[str, Any]:
-        return {"open": True, "reason": "gates disabled"}
-
-    def gate_tool(self, name: str, args: dict[str, Any] | None = None) -> tuple[bool, str]:
-        return True, ""
-
     # --------------------------------------------------------------- planning
     def next_tasks(self, limit: int = 5, phase: str | None = None) -> list[dict[str, Any]]:
-        phase = phase or self.phase()
-        if phase == "done":
-            return []
-        if not self.gate(phase)["open"]:
-            return []
-        tasks = self.store.list(phase=phase)
-        return [
-            task for task in tasks if task["status"] in {"pending", "running"}
-        ][: max(1, int(limit))]
+        """Return open tasks across all phases in priority order.
+
+        Passing ``phase`` narrows the result for callers that explicitly ask for
+        one phase; the default is the full open task pool.
+        """
+        tasks = self.store.list(phase=phase, limit=1000)
+        open_tasks = [task for task in tasks if task["status"] in {"pending", "running"}]
+        return open_tasks[: max(1, int(limit))]
 
     def refresh(self) -> None:
         if not self._bootstrapped:
@@ -494,8 +403,6 @@ class CampaignOrchestrator:
             )
 
     def _seed_test_tasks(self) -> None:
-        if not self.gate("surface")["open"]:
-            return
         active = [
             task for task in self.store.list(phase="test") if task["status"] in {"pending", "running"}
         ]
@@ -617,10 +524,9 @@ class CampaignOrchestrator:
     def status(self) -> dict[str, Any]:
         counts = self.store.counts()
         phase = self.phase()
-        tasks = self.next_tasks(limit=8, phase=phase)
+        tasks = self.next_tasks(limit=8)
         return {
             "phase": phase,
-            "gate": self.gate(phase) if phase != "done" else {"open": True, "reason": "campaign complete"},
             "counts": counts,
             "next": [
                 {
@@ -658,29 +564,28 @@ class CampaignOrchestrator:
         counts = status["counts"]["by_status"]
         lines = [
             "[CAMPAIGN CONTROL]",
-            f"Phase: {status['phase']} | gate: {'open' if status['gate']['open'] else 'closed'} "
-            f"({status['gate']['reason']})",
+            f"Phase label: {status['phase']} (organizational only; no phase gate)",
             "Tasks: "
             + ", ".join(f"{key}={counts.get(key, 0)}" for key in ("pending", "running", "done", "blocked")),
         ]
         if status["next"]:
-            lines.append("Next tasks:")
+            lines.append("Open tasks (any phase may be selected now):")
             for task in status["next"]:
                 lines.append(
                     f"- {task['id']} | {task['phase']}/{task['role']} | {task['objective']} "
                     f"| target={task['target']} | acceptance={task['acceptance']}"
                 )
         else:
-            lines.append("Next tasks: none in this phase; refresh or close the phase.")
+            lines.append("Open tasks: none; refresh or finish the campaign.")
         lines.append(
-            "You are the lead. Delegate each task with campaign_delegate(task_id, max_turns). "
-            "Do not call test/probe tools before the current gate opens. If a task is untestable, "
-            "mark it blocked with campaign_update and continue."
+            "You are the lead. Delegate tasks with campaign_delegate(task_id, max_turns) or run "
+            "tools directly whenever useful. Phase order is not enforced; recon and testing can "
+            "be interleaved. If a task is untestable, mark it blocked with campaign_update and continue."
         )
         return "\n".join(lines)
 
     def continuation_prompt(self) -> str:
-        return self.control_note() + "\nContinue the campaign from this task list. Do not skip phases."
+        return self.control_note() + "\nContinue from the open task list in whichever order is most valuable."
 
     def complete(self) -> bool:
         if self.phase() != "done":
@@ -961,12 +866,10 @@ def build_campaign_tools(campaign: CampaignOrchestrator) -> list[ToolSpec]:
 
     def campaign_next(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
         limit = int(args.get("limit") or 5)
-        phase = campaign.phase()
         return ToolResult(
             json_dumps(
                 {
-                    "phase": phase,
-                    "gate": campaign.gate(phase) if phase != "done" else {"open": True, "reason": "done"},
+                    "phase": campaign.phase(),
                     "tasks": campaign.next_tasks(limit=limit),
                 }
             )
@@ -1008,14 +911,14 @@ def build_campaign_tools(campaign: CampaignOrchestrator) -> list[ToolSpec]:
     return [
         ToolSpec(
             name="campaign_status",
-            description="Show the campaign phase, phase gate, task counts, next tasks, and finding summary.",
+            description="Show campaign progress, task counts, open tasks across all phases, and finding summary.",
             parameters={"type": "object", "properties": {}},
             handler=campaign_status,
             action="local",
         ),
         ToolSpec(
             name="campaign_next",
-            description="Return the next campaign tasks for the current phase, with role, target, and acceptance criteria.",
+            description="Return open campaign tasks across all phases, with role, target, and acceptance criteria.",
             parameters={"type": "object", "properties": {"limit": {"type": "integer"}}},
             handler=campaign_next,
             action="local",

@@ -1,4 +1,4 @@
-"""Mandatory skills -> plan -> execute workflow state and gate."""
+"""Optional workflow plan state (never gates tool execution)."""
 
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ class WorkflowState:
 
     @classmethod
     def from_session(cls, session: Any) -> "WorkflowState":
-        """Replay the last recorded plan so a resumed session keeps its gate state."""
+        """Replay the last recorded plan for a resumed session."""
         state = cls()
         if session is None:
             return state
