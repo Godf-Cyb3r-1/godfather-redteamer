@@ -146,6 +146,7 @@ class MCPClient:
         if not self.command:
             raise MCPError(f"MCP server {self.name!r} has no command")
         env = os.environ.copy()
+        env.setdefault("PYTHONIOENCODING", "utf-8")
         env.update(self.env_extra)
         try:
             self.proc = subprocess.Popen(

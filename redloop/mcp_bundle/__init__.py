@@ -17,7 +17,6 @@ Supported command tokens:
 
 from __future__ import annotations
 
-import fcntl
 import os
 import shutil
 import sys
@@ -25,6 +24,11 @@ import tarfile
 import tempfile
 from pathlib import Path
 from typing import Any
+
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - Windows
+    fcntl = None  # type: ignore[assignment]
 
 BUNDLE_DIR = Path(__file__).resolve().parent
 ARCHIVES_DIR = BUNDLE_DIR / "archives"
@@ -134,10 +138,11 @@ def ensure_archive(archive: Path, target: Path, marker_name: str = ".ready", hom
     target.parent.mkdir(parents=True, exist_ok=True)
     lock_path = target.parent / f".{target.name}.lock"
     with open(lock_path, "w", encoding="utf-8") as lock_handle:
-        try:
-            fcntl.flock(lock_handle, fcntl.LOCK_EX)
-        except OSError:
-            pass
+        if fcntl is not None:
+            try:
+                fcntl.flock(lock_handle, fcntl.LOCK_EX)
+            except OSError:
+                pass
         if marker.exists():
             return target
         tmp = Path(tempfile.mkdtemp(prefix=f".{target.name}-extract-", dir=str(target.parent)))

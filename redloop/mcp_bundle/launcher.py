@@ -43,6 +43,13 @@ def _warn(message: str) -> None:
 
 
 sys.dont_write_bytecode = True
+for _stream_name in ("stdin", "stdout", "stderr"):
+    _stream = getattr(sys, _stream_name, None)
+    if hasattr(_stream, "reconfigure"):
+        try:
+            _stream.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
 
 
 def _force_fallback() -> bool:

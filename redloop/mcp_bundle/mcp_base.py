@@ -134,6 +134,13 @@ class StdioServer:
         return _error(request_id, -32601, f"Method not found: {method}")
 
     def serve(self) -> None:
+        for stream_name in ("stdin", "stdout", "stderr"):
+            stream = getattr(sys, stream_name, None)
+            if hasattr(stream, "reconfigure"):
+                try:
+                    stream.reconfigure(encoding="utf-8", errors="replace")
+                except Exception:
+                    pass
         try:
             for raw in sys.stdin.buffer:
                 line = raw.strip()
