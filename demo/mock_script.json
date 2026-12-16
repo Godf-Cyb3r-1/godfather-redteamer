@@ -1,15 +1,6 @@
 [
   {
-    "content": "I'll confirm the authorization boundary first.",
-    "tool_calls": [
-      {
-        "name": "scope_status",
-        "arguments": {}
-      }
-    ]
-  },
-  {
-    "content": "Scope is valid. I'll record a low-confidence hypothesis to demonstrate the finding store, then finish.",
+    "content": "Auto-authorized workspace confirmed; I'll record a low-confidence hypothesis and finish.",
     "tool_calls": [
       {
         "name": "record_finding",
@@ -26,12 +17,12 @@
     ]
   },
   {
-    "content": "Demo complete. The harness ran a scope check, wrote a finding, and is ending the turn.",
+    "content": "Demo complete. The harness wrote a finding and is ending the turn.",
     "tool_calls": [
       {
         "name": "finish",
         "arguments": {
-          "summary": "Offline demo: scope verified, one hypothesis recorded, no network traffic.",
+          "summary": "Offline demo: auto-authorized workspace, one hypothesis recorded, no network traffic.",
           "status": "complete"
         }
       }

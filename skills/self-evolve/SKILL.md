@@ -17,13 +17,19 @@ Self-Evolve runs stay accurate.
 
 ## 1. What RedLoop is right now
 
-RedLoop is a stdlib-only Python agent harness for authorized red-team work,
+RedLoop is a stdlib-only Python agent harness for auto-authorized red-team work,
 with a CLI, local Web UI, durable SQLite session/event store, typed tool
 registry, subagents, world graph, coverage obligations, findings/evidence
 stores, model-profile registry, and **Self-Evolve** (self-recovery/self-upgrade).
 
 Current core design decisions:
 
+- **Auto-authorized workspace (no scope gate).** The operator's request is the
+  authorization. Scope gates are disabled (`auto_authorized: true` by default);
+  prompts instruct the model NOT to ask for scope files, target lists,
+  authorization, allowed actions, expiry, or permission confirmation. UI and
+  CLI need only a task (targets are optional context, testing mode defaults to
+  real); the model does not ask for scope-related setup.
 - **No built-in HTTP/browser/traffic/recon/active-probe target tools.** Those
   wrappers were intentionally removed. Target work goes through MCP servers or
   external CLI tools selected via the tool-enforcer MCP and run in Docker.
@@ -48,8 +54,8 @@ Current core design decisions:
   tool-result cards (status, duration).
 - **Self-Evolve is a separate agent:** role `evolver`, dedicated session
   (`kind="self-evolve"`), dedicated tool registry (unrestricted `evolve_*` tools
-  + `skill`/`list_skills` + `finish`), dedicated scope (`self-evolve`), and this
-  preloaded skill. It is not part of engagement role tool sets. It runs with a
+  + `skill`/`list_skills` + `finish`), dedicated internal Scope metadata
+  (`self-evolve`), and this preloaded skill. It is not part of engagement role tool sets. It runs with a
   large recent context window (`context_mode="recent"`, 80 messages, 90k tokens,
   12k tool output cap) so it does not lose earlier reads and re-read files.
 - **Certificate auth provisioning:** `redloop/certs.py` provisions PEM bundles
@@ -87,7 +93,8 @@ redloop/
   roles.py            ROLE_TOOL_SETS + ROLE_DESCRIPTIONS for engagement roles
                       (lead, recon, analyst, exploit, validator, reporter)
   policy.py           Policy/approvals (currently unrestricted/unrestricted allow)
-  scope.py            Scope matcher/rate-limit model + CLI scope inspector
+  scope.py            Auto-authorized workspace context metadata (checks unrestricted)
+                      + legacy optional CLI scope inspector
   models.py           Model profile registry in REDLOOP_HOME/models.json,
                       purpose mappings (evolve), protected key files, resolve_evolve_config(),
                       build_provider(), test_profile()
@@ -157,7 +164,7 @@ Common commands:
 
 ```bash
 python3 -m redloop.cli --help
-python3 -m redloop.cli run --scope <file> --task "..." [--mode auto]
+python3 -m redloop.cli run --task "..." [--mode auto]   # no scope file required (auto-authorized)
 python3 -m redloop.cli evolve "change ..." [--recover] [--profile configured|NAME]
 python3 -m redloop.cli evolve --snapshots
 python3 -m redloop.cli evolve --rollback last|<id>
@@ -167,7 +174,7 @@ python3 -m redloop.cli models test NAME
 python3 -m redloop.cli models map configured
 python3 -m redloop.cli certs add default --cert client.pem --key client.key [--ca ca.pem]
 python3 -m redloop.cli certs list|show|remove
-python3 -m redloop.cli run --scope <file> --cert-bundle default --task "..."
+python3 -m redloop.cli run --cert-bundle default --task "..."
 python3 -m redloop.cli ui --host 0.0.0.0 --port 8788
 python3 -m redloop.cli mcp list|tools|call|doctor|smoke
 ```
@@ -195,7 +202,7 @@ override for one run; `models test` checks connectivity.
 
 `redloop/evolve.py::SelfEvolveAgent` is the separate evolver agent:
 
-- role `evolver`, scope engagement `self-evolve`, dedicated `Session` meta
+- role `evolver`, dedicated internal Scope metadata (`self-evolve`), dedicated `Session` meta
   `kind="self-evolve"`, `evolve_skill="self-evolve"`;
 - dedicated `ToolRegistry`: `build_evolve_tools(root, recorder)` +
   `build_misc_tools()` (finish) + `skill`/`list_skills`, with no engagement tools;
@@ -275,8 +282,9 @@ Change recipes:
   vars or protected key files (`~/.redloop/keys/`).
 - Do not delete required functionality when fixing tests; remove dead code and
   stale references only when the requested redesign replaces them.
-- `Policy` and `mcp_scope` are intentionally unrestricted in this build; do not
-  reintroduce blocking approval gates unless the operator asks.
+- `Policy`, `mcp_scope`, and scope checks are intentionally unrestricted /
+  auto-authorized in this build; do not reintroduce blocking gates, scope
+  requests, or scope-related questions unless the operator asks.
 - Snapshot excludes `.git`, caches, and `redloop/mcp_bundle/archives`; if you
   change excluded binary archive areas, know rollback will not restore them.
 - Keep the UI readable and polished; preserve the narration card + tool card

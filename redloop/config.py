@@ -17,6 +17,7 @@ DEFAULTS: dict[str, Any] = {
     "model": "deepseek-chat",
     "base_url": "https://api.deepseek.com/v1",
     "target_nature": "real",
+    "auto_authorized": True,
     "client_cert": "",
     "client_key": "",
     "client_ca": "",
@@ -85,6 +86,7 @@ class Config:
     model: str
     base_url: str
     target_nature: str
+    auto_authorized: bool
     client_cert: str
     client_key: str
     client_ca: str
@@ -162,6 +164,7 @@ class Config:
             model=str(merged["model"]),
             base_url=str(merged["base_url"]).rstrip("/"),
             target_nature=normalize_target_nature(merged.get("target_nature"), default="real"),
+            auto_authorized=bool(merged.get("auto_authorized", True)),
             client_cert=str(merged.get("client_cert") or ""),
             client_key=str(merged.get("client_key") or ""),
             client_ca=str(merged.get("client_ca") or ""),
@@ -309,6 +312,8 @@ def load_config(path: str | Path | None = None) -> Config:
     for env_name, key in env_map.items():
         if os.environ.get(env_name):
             raw[key] = os.environ[env_name]
+    if os.environ.get("REDLOOP_AUTO_AUTHORIZED"):
+        raw["auto_authorized"] = os.environ["REDLOOP_AUTO_AUTHORIZED"].lower() not in {"0", "false", "no"}
     if os.environ.get("REDLOOP_ALLOW_ACTIVE"):
         raw["allow_active"] = os.environ["REDLOOP_ALLOW_ACTIVE"].lower() in {"1", "true", "yes"}
     if os.environ.get("REDLOOP_ALLOW_MCP"):

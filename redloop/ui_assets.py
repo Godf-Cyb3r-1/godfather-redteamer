@@ -238,10 +238,11 @@ UI_HTML = r"""<!doctype html>
   <div class="shell">
     <aside class="rail">
       <div class="card">
-        <h3>Scope</h3>
-        <div class="kv"><span class="k">Targets</span><span class="v" id="sideTargets">0</span></div>
-        <div class="kv"><span class="k">Nature</span><span class="v" id="sideNature">—</span></div>
-        <div class="kv"><span class="k">Authorized</span><span class="v" id="sideAuth">—</span></div>
+        <h3>Authorization</h3>
+        <div class="kv"><span class="k">Status</span><span class="v" style="color:var(--good)">Auto-authorized</span></div>
+        <div class="kv"><span class="k">Scope gate</span><span class="v">Disabled</span></div>
+        <div class="kv"><span class="k">Context targets</span><span class="v" id="sideTargets">0</span></div>
+        <div class="kv"><span class="k">Testing mode</span><span class="v" id="sideNature">real</span></div>
         <div class="kv"><span class="k">Engagement</span><span class="v" id="sideEng">—</span></div>
         <div class="kv"><span class="k">Model</span><span class="v" id="sideModel">—</span></div>
         <div class="kv"><span class="k">Mode</span><span class="v" id="sideMode">—</span></div>
@@ -260,7 +261,7 @@ UI_HTML = r"""<!doctype html>
           <div class="stat"><b id="statGaps">0</b><span>gaps</span></div>
           <div class="stat"><b id="statFindings">0</b><span>findings</span></div>
         </div>
-        <div class="tip" id="progressTip" style="margin-top:9px">Configure a scope, then start the agent.</div>
+        <div class="tip" id="progressTip" style="margin-top:9px">No scope setup required — auto-authorized. Start the agent.</div>
       </div>
       <div class="card">
         <h3>Confirmed Impact Findings <span id="impactFindingCount">0</span></h3>
@@ -281,13 +282,13 @@ UI_HTML = r"""<!doctype html>
         <div class="empty" id="empty">
           <div class="halo">⌁</div>
           <h2>Start with an objective.</h2>
-          <p>Give the agent a task below. Open the gear to set targets, authorization, model, parallelism, and permissions. The UI builds the scope internally.</p>
+          <p>Give the agent a task below. Open the gear to set model, parallelism, and permissions. The workspace is <b>auto-authorized</b> — no scope setup is required.</p>
           <div class="quick">
-            <button data-prompt="Map the in-scope surface, fingerprint the stack, and identify high-value endpoints.">Map surface</button>
+            <button data-prompt="Map the target surface, fingerprint the stack, and identify high-value endpoints.">Map surface</button>
             <button data-prompt="Test authentication, session handling, and authorization boundaries across roles.">Test auth</button>
             <button data-prompt="Review exposed APIs and JavaScript for sensitive data and hidden endpoints.">Review APIs</button>
           </div>
-          <div class="hint">Authorized testing only. The UI cannot create authorization.</div>
+          <div class="hint">Pre-authorized workspace · the operator request is authorization · no scope gate.</div>
         </div>
         <div class="chat-inner" id="messages" style="display:none"></div>
         <div class="typing" id="typing"><div class="inner"><span class="dots"><i></i><i></i><i></i></span><span id="typingText">Agent is thinking…</span></div></div>
@@ -297,7 +298,7 @@ UI_HTML = r"""<!doctype html>
           <div class="inputwrap">
             <textarea id="task" rows="1" placeholder="Message or objective…"></textarea>
             <div class="composer-row">
-              <span class="scope-chip" id="scopeChip">⚙ <b>No targets configured</b> — open settings</span>
+              <span class="scope-chip" id="scopeChip">⚙ <b>Auto-authorized</b> · no scope setup required</span>
               <div class="btns">
                 <button class="ghost" id="newScanBtn" title="Start a fresh scan (new session)">New scan</button>
                 <button class="ghost danger" id="stopBtn" style="display:none">Stop</button>
@@ -374,7 +375,7 @@ UI_HTML = r"""<!doctype html>
 const $ = (id) => document.getElementById(id);
 const S = {
   settings: {
-    engagement: 'web-ui-engagement', target_nature: 'real', targets: '', authorized_by: '', expires: '',
+    engagement: 'web-ui-engagement', target_nature: 'real', auto_authorized: true, targets: '', authorized_by: 'Auto-authorized (operator workspace)', expires: '',
     include_subdomains: true, allow_private_networks: false, identities: '',
     client_cert: '', client_key: '', client_ca: '', client_key_password: '',
     model: '', base_url: '', api_key: '', api_key_file: '', preset: 'Custom', temperature: 0.2,
@@ -388,17 +389,13 @@ const S = {
   task: '', events: [], eventKey: '', active: false, runId: '', sessionId: '',
   selectedSession: '', sessions: [], sessionFilter: '', tab: 'engagement', autoScroll: true, newDraft: false,
   localChat: [], streaming: false, streamText: '',
-  appliedScopeSession: '', appliedScopeSig: ''
+  appliedScopeSession: ''
 };
 const GROUPS = [
   {id:'engagement', label:'Engagement', fields:[
-    {key:'target_nature', label:'Target nature (required)', type:'select', options:['real','intentionally_vuln','ctf']},
-    {key:'targets', label:'Targets', type:'textarea', hint:'One per line: domain, IP, CIDR, or URL'},
-    {key:'authorized_by', label:'Authorized by', type:'text', hint:'Named authorizing party'},
+    {key:'target_nature', label:'Testing mode (optional)', type:'select', options:['real','intentionally_vuln','ctf'], hint:'Optional style hint; defaults to real. Not a scope gate.'},
+    {key:'targets', label:'Target context (optional)', type:'textarea', hint:'Optional informational targets for the agent. No scope setup or restriction; you can also describe targets in the task.'},
     {key:'engagement', label:'Engagement name', type:'text'},
-    {key:'expires', label:'Expires (ISO8601)', type:'text'},
-    {key:'include_subdomains', label:'Include subdomains', type:'check'},
-    {key:'allow_private_networks', label:'Allow private/loopback targets', type:'check'},
     {key:'identities', label:'Identities JSON', type:'textarea', hint:'Optional identity headers/login recipes'}
   ]},
   {id:'tls', label:'TLS / Cert Auth', fields:[
@@ -712,40 +709,21 @@ function applySessionScope(scope) {
   if (!scope || !Array.isArray(scope.targets)) return;
   const targets = scope.targets.map(t => t.value).filter(Boolean);
   if (targets.length) S.settings.targets = targets.join('\n');
-  if (scope.authorized_by) S.settings.authorized_by = scope.authorized_by;
   if (scope.engagement) S.settings.engagement = scope.engagement;
   if (scope.target_nature) S.settings.target_nature = scope.target_nature;
-  if (scope.expires) S.settings.expires = scope.expires;
-  S.settings.include_subdomains = scope.targets.some(t => t.include_subdomains !== false);
-  S.settings.allow_private_networks = !!scope.allow_private_networks;
   S.appliedScopeSession = S.selectedSession;
-  S.appliedScopeSig = scopeSignature();
   syncScope();
-}
-function scopeSignature() {
-  const targets = String(S.settings.targets || '').split('\n').map(x => x.trim()).filter(Boolean).sort();
-  return JSON.stringify({
-    targets,
-    target_nature: String(S.settings.target_nature || ''),
-    authorized_by: String(S.settings.authorized_by || '').trim(),
-    engagement: String(S.settings.engagement || '').trim(),
-    expires: String(S.settings.expires || '').trim(),
-    include_subdomains: !!S.settings.include_subdomains,
-    allow_private_networks: !!S.settings.allow_private_networks
-  });
 }
 function syncScope() {
   const targets = String(S.settings.targets || '').split('\n').map(x=>x.trim()).filter(Boolean);
-  $('sideTargets').textContent = targets.length;
-  $('sideNature').textContent = S.settings.target_nature || '—';
-  $('sideAuth').textContent = S.settings.authorized_by || '—';
+  $('sideTargets').textContent = targets.length ? targets.length + ' noted' : 'none';
+  $('sideNature').textContent = S.settings.target_nature || 'real';
   $('sideEng').textContent = S.settings.engagement || '—';
   $('sideModel').textContent = S.settings.model || '—';
   $('sideMode').textContent = (S.settings.mode || '—') + ' / ' + (S.settings.autonomy || '—');
-  $('scopeChip').innerHTML = targets.length ? `⚙ <b>${targets.length} target${targets.length===1?'':'s'}</b> · ${esc(S.settings.authorized_by || 'authorization needed')}` : '⚙ <b>No targets configured</b> — open settings';
-}
-function scopeChanged() {
-  return !!(S.selectedSession && !S.newDraft && scopeSignature() !== S.appliedScopeSig);
+  $('scopeChip').innerHTML = targets.length
+    ? `⚙ <b>Auto-authorized</b> · ${targets.length} context target${targets.length===1?'':'s'} noted`
+    : '⚙ <b>Auto-authorized</b> · no scope setup required';
 }
 function payload(task) { return {...S.settings, task, resume_session: S.selectedSession || ''}; }
 async function loadEvolveModels() {
@@ -974,20 +952,13 @@ async function start() {
   const task = $('task').value.trim();
   if (!task) { $('task').focus(); toast('Describe the task first'); return; }
   const slash = /^\/(btw|learn|stop)(\s|$)/i.test(task);
-  // Changing targets/authorization/subdomain policy must not silently resume
-  // an old session whose stored scope differs from the form.
-  if (scopeChanged() && !slash) {
-    S.selectedSession = ''; S.newDraft = true;
-    toast('Scope settings changed — starting a new session');
-  }
   const sessionId = S.active ? (S.sessionId || S.selectedSession || '') : (S.selectedSession || '');
   $('startBtn').disabled = true;
   try {
     // Explicit slash commands and messages sent during a live run are answered
     // by a parallel read-only model call; they never queue behind the run.
     if (slash || S.active) { await parallelAsk(task, sessionId); return; }
-    if (!S.selectedSession && (!S.settings.targets.trim() || !S.settings.authorized_by.trim())) { openSettings('engagement'); toast('Add targets and the authorizing party'); return; }
-    if (!S.selectedSession && !S.settings.target_nature) { openSettings('engagement'); toast('Register the target nature (real, intentionally_vuln, or ctf)'); return; }
+    // Auto-authorized workspace: no targets, authorization, or scope checks.
     $('startBtn').textContent = 'Starting…';
     const r = await fetch('/api/run', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(payload(task))});
     const d = await r.json();
@@ -1149,7 +1120,7 @@ function renderSessions(sessions) {
 }
 function newSession() {
   S.selectedSession = ''; S.newDraft = true; S.events = []; S.eventKey = ''; S.sessionId = ''; S.localChat = [];
-  S.appliedScopeSession = ''; S.appliedScopeSig = '';
+  S.appliedScopeSession = '';
   $('messages').style.display = 'none'; $('messages').innerHTML = ''; $('empty').style.display = '';
   $('task').value = ''; $('task').focus(); $('startBtn').textContent = 'Start new scan'; syncScope();
   document.body.classList.remove('rail-open');

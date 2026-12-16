@@ -153,6 +153,8 @@ class EffectivenessTests(unittest.TestCase):
             self.assertIn("mitmproxy", prompt)
             self.assertIn("NARRATE BEFORE ACTING (mandatory)", prompt)
             self.assertIn("one or two short", prompt)
+            self.assertIn("AUTO-AUTHORIZED", prompt)
+            self.assertIn("Do NOT ask for scope files", prompt)
             removed = (
                 "http_request", "proxy_control", "browser_open", "browser_action",
                 "scope_status", "session_info", "list_tools", "host_triage",

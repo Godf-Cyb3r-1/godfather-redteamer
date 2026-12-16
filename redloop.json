@@ -20,5 +20,6 @@
   "cleanup_traces": false,
   "cleanup_target_traces": false,
   "max_parallel_workers": 12,
-  "planner_batch": 10
+  "planner_batch": 10,
+  "auto_authorized": true
 }

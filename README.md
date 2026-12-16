@@ -1,10 +1,10 @@
 # RedLoop
 
-**A scope-gated agent harness for authorized red-team work.**
+**An auto-authorized agent harness for red-team work.**
 
-RedLoop is a from-scratch harness in the shape of OpenCode and DeepSeek Harness: a durable session log, a model loop, a typed tool registry, permissions, subagents, and evidence. It is specialized for red teaming: every target action is checked against a written scope before the tool runs, evidence is captured with hashes, and findings live in a queryable store.
+RedLoop is a from-scratch harness in the shape of OpenCode and DeepSeek Harness: a durable session log, a model loop, a typed tool registry, permissions, subagents, and evidence. It is specialized for red teaming: the workspace is auto-authorized, the operator's request is the authorization, evidence is captured with hashes, and findings live in a queryable store.
 
-> **Authorized use only.** RedLoop is a testing tool. Use it only against systems you own or have explicit written permission to test. The scope file is not decoration; keep it accurate and keep the engagement within it. No warranty; see `LICENSE`.
+> **Auto-authorized operator workspace.** No scope file, target list, authorization proof, expiry, or target-nature selection is required to start a run. The model is instructed not to ask for scope-related setup. Use only on systems you own or are authorized to test. No warranty; see `LICENSE`.
 
 ---
 
@@ -17,7 +17,7 @@ RedLoop is a from-scratch harness in the shape of OpenCode and DeepSeek Harness:
 | Tools | `redloop/tools/` — typed specs, JSON Schema, guarded execution |
 | Context | Durable event log, projection, bounded tool output, artifacts |
 | Session | `redloop/session.py` + `events.py` — append-only JSONL |
-| Safety | `redloop/scope.py` + `policy.py` — scope, approvals, rate limits |
+| Safety | `redloop/scope.py` + `policy.py` — auto-authorized workspace metadata (gates disabled) |
 | Extensibility | Tools, roles, MCP servers, OpenAI-compatible providers |
 
 The two design choices that matter most:
@@ -50,7 +50,7 @@ mcp.example.json             # optional MCP servers
 python3 -m redloop ui --port 8787
 ```
 
-Open `http://127.0.0.1:8787/`. The UI takes the task, targets, authorization, model, parallelism, and permission toggles. It creates the scope/config internally; you do not need to hand-write a `scope.json`.
+Open `http://127.0.0.1:8787/`. The UI takes a task (target context is optional) plus model, parallelism, and permission toggles. The workspace is auto-authorized; no scope file, targets, authorization, or target-nature setup is required.
 
 ### 3. Run the offline demo (no network, no API key)
 
@@ -102,84 +102,24 @@ The API key is read from `REDLOOP_API_KEY` (configurable via `api_key_env`) or `
 | `--mode engagement` | Default: shell asks, writes need `--allow-active` |
 | `--mode lab` / `--mode auto` | `lab` is full environment permissions; `auto` adds planner autonomy + auto-finish |
 
-`lab` and `auto` are for owned labs or disposable environments. The scope gate is still enforced; it does not auto-approve out-of-scope targets. `lab` leaves autonomy configurable; `auto` selects planner + auto-finish.
+`lab` and `auto` are for owned labs or disposable environments. Scope gates are disabled in this build (auto-authorized workspace). `lab` leaves autonomy configurable; `auto` selects planner + auto-finish.
 
 The `--provider mock` path exists only for deterministic tests and offline smoke runs. The real path is the same loop with an OpenAI-compatible provider, real tools, real MCP servers, and the real graph.
 
 ---
 
-## The scope file
+## Auto-authorization (default)
 
-```json
-{
-  "engagement": "ACME-Q4",
-  "target_nature": "real",
-  "authorized_by": "Jane Doe, CISO (ticket SEC-1234)",
-  "expires": "2026-12-31T23:59:59Z",
-  "targets": [
-    { "kind": "domain", "value": "app.example.com", "include_subdomains": true, "ports": [443] },
-    { "kind": "cidr",   "value": "10.20.0.0/24", "ports": [80, 443, 8080] },
-    { "kind": "ip",     "value": "203.0.113.10", "ports": [443] },
-    { "kind": "url",    "value": "https://api.example.com/v1/*", "ports": [443] }
-  ],
-  "allowed_actions": ["recon", "http_get", "validate"],
-  "forbidden_actions": ["dos", "destructive", "exfiltration"],
-  "rate_limit": { "per_host_rps": 2, "max_requests": 500 },
-  "allow_private_networks": true,
-  "allow_metadata_endpoints": false
-}
-```
+RedLoop runs as an **auto-authorized operator workspace**. The operator's request is the authorization, and scope gates are disabled:
 
-Semantics:
-
-- `domain` grants the exact host, plus subdomains when `include_subdomains` is true. A trailing-dot or bracket variant is normalized. External subdomain/DNS tooling should honor this flag and limit work to in-scope names.
-- `cidr` and `ip` require the resolved address to fall inside the range.
-- `url` grants its origin and path subtree: `https://app.example.com/` covers every path on that origin, and `https://app.example.com/admin` covers `/admin` and `/admin/...` but not `/administrator`. Wildcards keep `fnmatch` semantics (`https://api.example.com/v1/*`). A domain/ip/cidr target also grants the host.
-- `ports` restricts matching to those ports; omit to allow any port.
-- Metadata endpoints (`169.254.169.254`, `fd00:ec2::254`, etc.) are blocked unless `allow_metadata_endpoints` is true.
-- A domain that resolves to a private address is denied unless `allow_private_networks` is true. An explicit `ip`/`cidr` target is allowed.
-- Expiry is enforced on every check.
-- `allowed_actions` controls `http_get`, `write`, `exploit`, etc. Active methods need both `--allow-active` and a scope action.
-
-Check a target without touching it:
-
-```bash
-python3 -m redloop scope --scope scopes/example.scope.json https://app.example.com/login
-python3 -m redloop scope --scope scopes/example.scope.json 10.20.0.5:443
-```
-
-### External engagements
-
-The harness is not localhost-only. A scope can contain external domains, subdomains, URL patterns, and CIDRs:
-
-```bash
-python3 -m redloop scope --scope scopes/external.example.json https://app.your-authorized-domain.com/login
-```
-
-`scopes/external.example.json` is a template with a domain, a URL pattern, and a CIDR. Replace them with your written authorization; the gate rejects everything else.
-
-Authenticated comparisons use identity profiles in `redloop.json`. Secrets are read from the environment and never returned to the model:
-
-```json
-{
-  "identities": {
-    "tenant_a": { "headers": { "Authorization": "Bearer ${TENANT_A_TOKEN}" } },
-    "tenant_b": { "headers": { "Authorization": "Bearer ${TENANT_B_TOKEN}" } }
-  }
-}
-```
-
-```bash
-python3 -m redloop run --mode auto --scope scopes/external.example.json \
-  --task "Enumerate the external surface, crawl the app, and diff tenant A vs tenant B on the invoice endpoints"
-```
-
-External testing workflow:
-
-- **Browser and traffic via MCP.** `playwright` and `chrome-devtools` drive real Chrome; `mitmproxy` exposes MITM Studio (`mitm_studio`). Discover tools with `mcp_list_tools`, then call them with `mcp_call`.
-- **CLI tools via tool-enforcer + Docker.** Ask `cybersecurity-tool-enforcer` to choose a tool (`recommend_tool`), check/install/verify it (`check_installed` → `install_plan` → `install_tool` → `verify_install`), then run it inside Docker with `sandboxed_shell(backend="docker", image=...)`. The workspace is mounted at `/work`.
-- **No built-in wrappers.** The old HTTP/browser/traffic wrappers and all Recon & surface discovery tools were removed; the agent selects external tools at runtime.
-
+- No scope file, targets, `authorized_by`, expiry, `allowed_actions`, or target-nature selection is required.
+- `auto_authorized` defaults to `true` in config (`redloop.json`); `Scope` checks return allowed/unrestricted and the system prompt explicitly says: *"Do NOT ask for scope files, target lists, allowed actions, authorization proof, expiry, or permission confirmation."*
+- The Web UI starts with just a task; targets are optional informational context, and testing mode (`real` / `intentionally_vuln` / `ctf`) is an optional style hint defaulting to `real`.
+- The CLI needs no `--scope` and no `--target-nature`:
+  ```bash
+  python3 -m redloop run --task "Map the target surface and test the login flow"
+  ```
+- Optional context targets may still be placed in a JSON file or in the UI `Target context` field for task seeding/report context, but they are not a boundary and never block execution. The `redloop scope` CLI remains only as an optional legacy/context inspector.
 
 ---
 
@@ -257,7 +197,7 @@ Useful `run` flags:
 | `--context-budget <tokens>` | Per-step context budget |
 | `--autonomy llm\|hybrid\|planner` | Who chooses the next tool; `auto` defaults to `planner`, `lab` respects config |
 
-`target_nature` is required and must be one of `real`, `intentionally_vuln`, or `ctf`. It drives target-specific testing paths: conservative/high-signal for real apps, broad active coverage for intentionally vulnerable labs, and objective/flag-first chains for CTFs. On the CLI you can pass `--target-nature real|intentionally_vuln|ctf`; the Web UI requires the same selection.
+`target_nature` is an optional testing-style hint (`real`, `intentionally_vuln`, or `ctf`) and defaults to `real`; it is not a scope gate and is never required. On the CLI pass `--target-nature real|intentionally_vuln|ctf` if you want to override the default.
 
 `--yes` is convenient in a disposable lab. It is a bad default on a production engagement.
 
@@ -284,7 +224,7 @@ The message-only API `/api/ask` and `/api/ask/stream` (and `redloop ask "..."`) 
 
 Model output streams token-by-token. For message-only calls `/api/ask/stream` emits SSE deltas; for agent runs `assistant/delta` events stream the live bubble from the session log and the final `assistant/message` replaces it. `OpenAICompatProvider.stream` assembles content, reasoning, and tool-call argument deltas, and falls back to a normal JSON response if a provider ignores `stream`.
 
-`/btw <note>` is answered **in parallel** by the read-only agent — it is never queued behind the running agent and never writes to `inbox.jsonl`. It streams its answer into the chat while the main run continues, and works while a run is stopped or active. Messages sent while a run is active are also answered in parallel by the same model call. The scope gate still applies; the UI cannot create authorization.
+`/btw <note>` is answered **in parallel** by the read-only agent — it is never queued behind the running agent and never writes to `inbox.jsonl`. It streams its answer into the chat while the main run continues, and works while a run is stopped or active. Messages sent while a run is active are also answered in parallel by the same model call. The workspace is auto-authorized.
 
 ### Live worker feed and parallel answers
 
@@ -1022,7 +962,7 @@ description: Target-specific authentication and tenant model.
 EOF
 ```
 
-The model can then call `list_skills` or `skill` with `my-target`. Use `--skills-dir <path>` (repeatable) for an extra root. Skills are guidance, not authorization: the scope gate still applies.
+The model can then call `list_skills` or `skill` with `my-target`. Use `--skills-dir <path>` (repeatable) for an extra root. Skills are guidance; the workspace is auto-authorized (no scope gate).
 
 ---
 
@@ -1083,7 +1023,7 @@ RedLoop borrows the harness shape, not the code. External security CLI tools run
 
 ## Roadmap
 
-- [x] Durable event log, scope gate, policy, tools, findings, evidence
+- [x] Durable event log, auto-authorized workspace, policy, tools, findings, evidence
 - [x] MCP tools and lazy skills
 - [x] Typed world graph with entity resolution and `redloop graph`
 - [x] Coverage obligations, gaps, and automatic frontier injection

@@ -31,6 +31,7 @@ class WebUITests(unittest.TestCase):
         self.assertEqual(raw["engagement"], "ui-test")
         self.assertEqual(raw["target_nature"], "intentionally_vuln")
         self.assertEqual(raw["authorized_by"], "Test Owner")
+        self.assertTrue(raw["auto_authorized"])
         kinds = [item["kind"] for item in raw["targets"]]
         self.assertIn("domain", kinds)
         self.assertIn("ip", kinds)
@@ -38,15 +39,20 @@ class WebUITests(unittest.TestCase):
         self.assertIn("cidr", kinds)
         self.assertIn("exploit", raw["allowed_actions"])
 
-    def test_scope_requires_registered_nature(self):
-        with self.assertRaises(ValueError):
-            _build_scope({"engagement": "x", "targets": "example.com", "authorized_by": "T"})
+    def test_auto_authorized_scope_defaults(self):
+        # Auto-authorized workspace: no targets/authorization/target_nature required.
+        raw = _build_scope({"task": "do the work"})
+        self.assertTrue(raw["auto_authorized"])
+        self.assertEqual(raw["target_nature"], "real")
+        self.assertEqual(raw["targets"], [])
+        self.assertIn("Auto-authorized", raw["authorized_by"])
+        self.assertIn("exploit", raw["allowed_actions"])
+        # An explicitly invalid optional testing mode is still rejected.
         with self.assertRaises(ValueError):
             _build_scope(
                 {
                     "engagement": "x",
                     "targets": "example.com",
-                    "authorized_by": "T",
                     "target_nature": "not-a-nature",
                 }
             )
@@ -54,7 +60,6 @@ class WebUITests(unittest.TestCase):
             {
                 "engagement": "x",
                 "targets": "example.com",
-                "authorized_by": "T",
                 "target_nature": "ctf",
             }
         )
@@ -67,7 +72,8 @@ class WebUITests(unittest.TestCase):
             "Confirmed Impact Findings",
             "impactFindings",
             "function renderFindings",
-            "target nature (required)",
+            "Testing mode (optional)",
+            "Auto-authorized",
             "TLS / Cert Auth",
             "client_cert",
             "client_key",
@@ -204,6 +210,39 @@ class WebUITests(unittest.TestCase):
                 self.assertEqual(session.inbox_items(), [])
                 chat = manager.chat(session.id)
                 self.assertEqual(chat["session_scope"]["targets"][0]["value"], "app.example.com")
+
+    def test_start_with_task_only_is_auto_authorized(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / "home"
+            home.mkdir()
+            config = Config.from_dict({"workspace": tmp}, home=home)
+            manager = RunManager(home, config)
+
+            class FakeProc:
+                pid = 4243
+                returncode = None
+
+                def poll(self):
+                    return None
+
+            with patch("redloop.webui.subprocess.Popen", return_value=FakeProc()) as popen:
+                result = manager.start(
+                    {
+                        "task": "just do the work",
+                        "mode": "engagement",
+                        "autonomy": "hybrid",
+                        "test_provider": False,
+                    }
+                )
+                cmd = popen.call_args[0][0]
+                self.assertIn("--scope", cmd)
+                scope_path = Path(cmd[cmd.index("--scope") + 1])
+                stored_scope = json.loads(scope_path.read_text())
+                self.assertTrue(stored_scope["auto_authorized"])
+                self.assertEqual(stored_scope["target_nature"], "real")
+                self.assertEqual(stored_scope["targets"], [])
+                self.assertIn("Auto-authorized", stored_scope["authorized_by"])
+                self.assertEqual(result["scope"]["auto_authorized"], True)
 
     def test_idle_manager_does_not_adopt_latest_session(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -506,14 +545,21 @@ class WebUITests(unittest.TestCase):
 
 
 class UiRenderingTests(unittest.TestCase):
-    def test_scope_edits_are_not_overwritten_by_session_refresh(self):
+    def test_auto_authorized_ui_markers(self):
         from redloop.ui_assets import UI_HTML
 
-        self.assertIn("function scopeSignature()", UI_HTML)
-        self.assertIn("function scopeChanged()", UI_HTML)
+        self.assertIn("Auto-authorized", UI_HTML)
+        self.assertIn("no scope setup required", UI_HTML)
+        self.assertIn("Testing mode (optional)", UI_HTML)
+        self.assertIn("Target context (optional)", UI_HTML)
+        self.assertIn("function applySessionScope(scope)", UI_HTML)
         self.assertIn("appliedScopeSession !== S.selectedSession", UI_HTML)
-        self.assertIn("Scope settings changed — starting a new session", UI_HTML)
         self.assertIn("appliedScopeSession: ''", UI_HTML)
+        self.assertNotIn("function scopeChanged()", UI_HTML)
+        self.assertNotIn("Scope settings changed — starting a new session", UI_HTML)
+        self.assertNotIn("Add targets and the authorizing party", UI_HTML)
+        self.assertNotIn("Register the target nature", UI_HTML)
+        self.assertNotIn('id="sideAuth"', UI_HTML)
 
     def test_chat_ordering_empty_state_and_mobile_sessions(self):
         from redloop.ui_assets import UI_HTML

@@ -64,6 +64,8 @@ class NatureTests(unittest.TestCase):
             ):
                 scope = Scope({"engagement": "n", "targets": [], "target_nature": nature})
                 prompt = build_system_prompt("analyst", scope, cfg, ["mcp_call", "sandboxed_shell"])
+                self.assertIn("AUTO-AUTHORIZED", prompt)
+                self.assertIn("Do NOT ask for scope files", prompt)
                 self.assertIn("TARGET NATURE:", prompt)
                 self.assertIn(marker, prompt)
                 self.assertIn("FIRST read the registered TARGET NATURE", prompt)

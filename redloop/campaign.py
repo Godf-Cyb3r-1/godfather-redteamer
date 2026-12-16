@@ -279,7 +279,7 @@ class CampaignOrchestrator:
                     self.store.add(
                         "recon",
                         "recon",
-                        f"Enumerate in-scope target {value}",
+                        f"Enumerate target {value}",
                         value,
                         "Reachable hosts/services inventory with evidence IDs.",
                         5,
@@ -331,9 +331,9 @@ class CampaignOrchestrator:
             self.store.add(
                 "surface",
                 "recon",
-                f"Derive API endpoints and parameters for {root} from captured traffic, OpenAPI, and in-scope JS",
+                f"Derive API endpoints and parameters for {root} from captured traffic, OpenAPI, and captured JavaScript",
                 root,
-                "Endpoint/parameter inventory, or a documented out-of-scope/blocked reason.",
+                "Endpoint/parameter inventory or a documented blocked reason.",
                 8,
             )
         self._bootstrapped = True
@@ -809,8 +809,8 @@ class CampaignOrchestrator:
                 f"OBJECTIVE: {task['objective']}",
                 f"TARGET: {task['target'] or '(none)'}",
                 f"ACCEPTANCE: {task['acceptance']}",
-                "Stay inside the written scope. Do not expand to another phase. "
-                "If the task is untestable, say exactly what capability, credential, or scope is missing.",
+                "Stay on the delegated target. Do not expand to another phase. "
+                "If the task is untestable, say exactly what capability or credential is missing.",
                 "End with WHAT/HOW/WHY/EVIDENCE/GAPS.",
             ]
         )

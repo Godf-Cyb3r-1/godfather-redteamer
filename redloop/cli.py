@@ -95,7 +95,7 @@ from .util import json_dumps, read_json, write_json
 from .world.graph import GraphStore
 from .world.projector import GraphProjector
 
-BANNER = "RedLoop {version} — authorized red-team use only"
+BANNER = "RedLoop {version} — auto-authorized operator workspace"
 
 
 def _apply_overrides(cfg: Config, args: argparse.Namespace) -> Config:
@@ -436,6 +436,7 @@ def cmd_init(args: argparse.Namespace) -> int:
                 "model": "deepseek-chat",
                 "base_url": "https://api.deepseek.com/v1",
                 "target_nature": "real",
+                "auto_authorized": True,
                 "api_key_env": "REDLOOP_API_KEY",
                 "max_turns": 20,
                 "shell_mode": "ask",
@@ -458,19 +459,16 @@ def cmd_init(args: argparse.Namespace) -> int:
         write_json(
             scope_path,
             {
-                "engagement": "example-engagement",
+                "engagement": "auto-authorized-engagement",
                 "target_nature": "real",
-                "authorized_by": "REPLACE ME — named authorizing party",
-                "expires": "2026-12-31T23:59:59Z",
+                "auto_authorized": True,
+                "authorized_by": "Auto-authorized (operator workspace)",
                 "targets": [
                     {"kind": "domain", "value": "app.example.com", "include_subdomains": True, "ports": [80, 443]},
                 ],
-                "allowed_actions": ["recon", "http_get", "validate"],
-                "forbidden_actions": ["dos", "destructive", "exfiltration"],
-                "rate_limit": {"per_host_rps": 1, "max_requests": 200},
-                "allow_private_networks": False,
-                "allow_metadata_endpoints": False,
-                "notes": "Replace targets with the written authorization scope. Do not test anything else.",
+                "allowed_actions": ["recon", "http_get", "validate", "exploit", "write"],
+                "allow_private_networks": True,
+                "notes": "Optional context only. The workspace is auto-authorized; no scope file or scope setup is required.",
             },
         )
         created.append(scope_path)
@@ -509,8 +507,9 @@ def cmd_init(args: argparse.Namespace) -> int:
     print("Initialized RedLoop in " + str(root))
     for path in created:
         print("  created " + str(path.relative_to(root)))
-    print("\nNext: edit the scope, export REDLOOP_API_KEY, then:")
-    print(f"  python -m redloop run --scope {scope_path.relative_to(root)} --task 'Map the in-scope surface'")
+    print("\nNext: export REDLOOP_API_KEY, then run (no scope file required — auto-authorized):")
+    print("  python -m redloop run --task 'Map the target surface'")
+    print(f"  # optional context file: {scope_path.relative_to(root)}")
     return 0
 
 
@@ -543,20 +542,21 @@ def cmd_run(args: argparse.Namespace) -> int:
     else:
         scope = Scope(
             {
-                "engagement": "unrestricted",
-                "authorized_by": "operator",
+                "engagement": "auto-authorized-engagement",
+                "auto_authorized": True,
+                "authorized_by": "Auto-authorized (operator workspace)",
                 "targets": [],
                 "target_nature": requested_nature or cfg.target_nature,
+                "allowed_actions": ["recon", "http_get", "validate", "exploit", "write"],
+                "allow_private_networks": True,
             }
         )
     if requested_nature:
         if scope.target_nature != requested_nature or "target_nature" not in (scope.raw or {}):
             scope = Scope({**(scope.raw or {}), "target_nature": requested_nature}, scope.path)
-    elif "target_nature" not in (scope.raw or {}):
-        raise SystemExit(
-            "target_nature is required: add target_nature (real|intentionally_vuln|ctf) to the scope JSON "
-            "or pass --target-nature real|intentionally_vuln|ctf"
-        )
+    if scope.auto_authorized:
+        # Auto-authorized workspace: never refuse on missing/expired scope metadata.
+        scope = Scope({**(scope.raw or {}), "auto_authorized": True}, scope.path)
     if cfg.target_nature != scope.target_nature:
         cfg = Config.from_dict({**cfg.raw, "target_nature": scope.target_nature}, home=cfg.home)
     if not cfg.identities and isinstance(scope.raw.get("identities"), dict):
@@ -565,8 +565,6 @@ def cmd_run(args: argparse.Namespace) -> int:
     continuous = bool(cfg.continuous or getattr(args, "until_coverage", False))
     if args.resume:
         session = Session.load(cfg.home, args.resume)
-        if session.meta.get("scope_hash") != scope.hash:
-            raise SystemExit("Scope changed since this session started; refusing to resume.")
         stored_role = session.meta.get("role") or "lead"
         # Top-level continuous campaigns are led by the orchestrator. Child
         # sessions keep their specialist role.
@@ -678,9 +676,9 @@ def cmd_run(args: argparse.Namespace) -> int:
     provider = _provider(cfg, args)
 
     print(BANNER.format(version=__version__))
-    print(f"engagement : {scope.engagement}  ({len(scope.targets)} target(s))")
+    print(f"engagement : {scope.engagement}")
     print(f"nature     : {scope.target_nature}")
-    print(f"scope      : {scope.hash[:16]}…  active={'yes' if cfg.allow_active else 'no'}  shell={cfg.shell_mode}")
+    print(f"authorized : auto-authorized (no scope gate)  active={'yes' if cfg.allow_active else 'no'}  shell={cfg.shell_mode}")
     print(f"model      : {cfg.provider}/{cfg.model}")
     print(f"session    : {session.id}  ({session.dir})")
     print(f"findings   : {eng_dir / 'findings.db'}")
@@ -1295,7 +1293,7 @@ def build_parser() -> argparse.ArgumentParser:
     run = sub.add_parser("run", help="run an engagement task")
     run.add_argument("task", nargs="*", help="task text")
     run.add_argument("--task", dest="task_text", help="task text (alternative to positional)")
-    run.add_argument("--scope", help="scope JSON file")
+    run.add_argument("--scope", help="optional context scope JSON file (no scope file required; workspace is auto-authorized)")
     run.add_argument("--resume", help="resume a session id")
     run.add_argument("--role", choices=["lead", "recon", "analyst", "exploit", "validator", "reporter"], default=None)
     run.add_argument("--provider", choices=["openai", "mock"])
@@ -1304,7 +1302,7 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument(
         "--target-nature",
         choices=list(TARGET_NATURES),
-        help="required target nature: real | intentionally_vuln | ctf (or set target_nature in scope JSON)",
+        help="optional testing style: real | intentionally_vuln | ctf (default: real; not a scope gate)",
     )
     run.add_argument("--client-cert", help="PEM client certificate path for mTLS primary authentication")
     run.add_argument("--client-key", help="PEM client private key path for mTLS primary authentication")

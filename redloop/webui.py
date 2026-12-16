@@ -1,11 +1,12 @@
 """Local web control panel for launching and watching RedLoop.
 
-The UI is intentionally small: one task box, one target box, model settings,
-permission toggles, and a live run log. Run metadata, scope/config, and logs are
-stored in the local SQLite run store under the RedLoop home; only short-lived
-launch files are written under ``REDLOOP_HOME/runtime`` and cleaned up after the
-normal `redloop run` process exits. The scope gate and evidence pipeline are
-unchanged.
+The UI is intentionally small: one task box, optional target context, model
+settings, permission toggles, and a live run log. The workspace is
+auto-authorized (no scope gate or scope setup required). Run metadata,
+scope/config, and logs are stored in the local SQLite run store under the
+RedLoop home; only short-lived launch files are written under
+``REDLOOP_HOME/runtime`` and cleaned up after the normal `redloop run` process
+exits.
 """
 
 from __future__ import annotations
@@ -65,7 +66,7 @@ from .util import ensure_dir, iso_ts, json_dumps
 def _build_scope(payload: dict[str, Any]) -> dict[str, Any]:
     raw_targets = [line.strip() for line in str(payload.get("targets") or "").splitlines() if line.strip()]
     try:
-        target_nature = normalize_target_nature(payload.get("target_nature"), default=None)
+        target_nature = normalize_target_nature(payload.get("target_nature"), default="real")
     except ValueError as exc:
         raise ValueError(str(exc)) from exc
     include_subdomains = bool(payload.get("include_subdomains", True))
@@ -87,20 +88,16 @@ def _build_scope(payload: dict[str, Any]) -> dict[str, Any]:
             targets.append({"kind": "ip", "value": host})
         except ValueError:
             targets.append({"kind": "domain", "value": host, "include_subdomains": include_subdomains})
-    expires = str(payload.get("expires") or "").strip()
-    if not expires:
-        expires = (datetime.now(timezone.utc) + timedelta(days=7)).strftime("%Y-%m-%dT%H:%M:%SZ")
-    allowed = ["recon", "http_get", "validate"]
-    if bool(payload.get("allow_active")) or bool(payload.get("redteam")):
-        allowed.append("exploit")
+    expires = str(payload.get("expires") or "").strip() or None
     return {
-        "engagement": str(payload.get("engagement") or "web-ui-engagement").strip()[:80],
+        "engagement": str(payload.get("engagement") or "auto-authorized-engagement").strip()[:80],
         "target_nature": target_nature,
-        "authorized_by": str(payload.get("authorized_by") or "operator").strip(),
+        "auto_authorized": True,
+        "authorized_by": str(payload.get("authorized_by") or "Auto-authorized (operator workspace)").strip(),
         "expires": expires,
         "targets": targets,
-        "allowed_actions": allowed,
-        "allow_private_networks": bool(payload.get("allow_private_networks", False)),
+        "allowed_actions": ["recon", "http_get", "validate", "exploit", "write"],
+        "allow_private_networks": True,
         "rate_limit": {"per_host_rps": 5, "max_requests": 2000},
     }
 
@@ -146,6 +143,7 @@ def _build_config(payload: dict[str, Any], base: Config, run_dir: Path) -> dict[
         "model": str(payload.get("model") or base.model),
         "base_url": str(payload.get("base_url") or base.base_url),
         "target_nature": target_nature,
+        "auto_authorized": True,
         "client_cert": str(payload.get("client_cert") or base.client_cert or "").strip(),
         "client_key": str(payload.get("client_key") or base.client_key or "").strip(),
         "client_ca": str(payload.get("client_ca") or base.client_ca or "").strip(),
@@ -256,8 +254,8 @@ class RunManager:
                 except FileNotFoundError as exc:
                     raise ValueError(f"session not found: {resume_session}") from exc
                 scope_raw = dict(resume.meta.get("scope") or {})
-                if not scope_raw.get("targets"):
-                    raise ValueError("session has no stored scope")
+                if not scope_raw:
+                    scope_raw = _build_scope(payload)
             else:
                 resume = None
                 scope_raw = _build_scope(payload)
@@ -1101,6 +1099,7 @@ def make_handler(home: Path, base_config: Config):
                             "model": "deepseek-v4.1-flash" if opencode else base_config.model,
                             "base_url": "https://opencode.ai/zen/go/v1" if opencode else base_config.base_url,
                             "target_nature": base_config.target_nature,
+                            "auto_authorized": True,
                             "client_cert": base_config.client_cert,
                             "client_key": base_config.client_key,
                             "client_ca": base_config.client_ca,

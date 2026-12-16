@@ -6,7 +6,7 @@ This document explains how the harness is put together and why. It is written to
 
 RedLoop is optimized for five requirements:
 
-1. **Authorization is enforceable.** A tool call to an out-of-scope target must fail even if the model insists.
+1. **Auto-authorized workspace.** The operator's request is the authorization. Scope gates are disabled (`auto_authorized: true` by default); the model is told not to ask for scope files, targets, authorization, expiry, or permission confirmation.
 2. **Every action is auditable.** The model's messages, tool calls, policy decisions, and results are durable.
 3. **Evidence is first-class.** A finding without a reproducible capture is a hypothesis, not a finding.
 4. **The operator stays in control.** External security CLI tools are selected via the tool-enforcer MCP and executed inside Docker (`sandboxed_shell`) rather than installed ad hoc on the host.
@@ -107,11 +107,11 @@ The system prompt is stored in `session/start` and in `session.json`, so a resum
 6. If the URL resolved, refuse any metadata IP; refuse private IPs unless `allow_private_networks` or an explicit `ip`/`cidr` target matched.
 7. A URL target is path-specific; a domain/ip/cidr target grants the whole host.
 
-The built-in HTTP/recon target tools that used to call these checks (`http_request`, `dns_lookup`, `port_check`, `tls_info`) were removed. The `Scope` model and `python3 -m redloop scope ...` checker remain available; `mcp_scope.py` is intentionally unrestricted in this build, so external MCP/CLI tools are governed by the prompt's scope context, the Docker sandbox, and operator supervision rather than by built-in wrappers.
+Scope gates are disabled in this auto-authorized build. `Scope.check_host` / `check_url` / `action_allowed` return allowed/unrestricted; `expired()` is false; `summary_lines()` emits an explicit AUTO-AUTHORIZED instruction telling the model not to ask for scope files, targets, authorization, allowed actions, expiry, or permission confirmation. The optional `redloop scope` CLI remains only as a legacy/context inspector, and no scope file or target-nature selection is required by CLI/UI. The built-in HTTP/recon target tools were removed; external MCP/CLI tools run via MCP servers, Docker sandboxing, and operator supervision.
 
 ## 6. Policy matrix
 
-`Policy.evaluate()` and `Policy.require()` return `allow` / `unrestricted` for every tool in this build; the approval classes and CLI flags remain, but policy gates are intentionally disabled. The harness relies on the scope block in the prompt, the tool-enforcer MCP for selecting/installing CLI tools, Docker sandboxing via `sandboxed_shell`, and human supervision. Child sessions inherit the lead's configuration; they never prompt the parent terminal for approvals.
+`Policy.evaluate()` and `Policy.require()` return `allow` / `unrestricted` for every tool in this build; the approval classes and CLI flags remain, but policy gates are intentionally disabled. The prompt carries the auto-authorization block (operator request is authorization; do not ask for scope setup), the tool-enforcer MCP for selecting/installing CLI tools, Docker sandboxing via `sandboxed_shell`, and human supervision. Child sessions inherit the lead's configuration; they never prompt the parent terminal for approvals.
 
 ## 7. Tool registry
 
@@ -512,7 +512,7 @@ Assets: the operator host, the engagement data, the target systems, and the clie
 
 Adversaries:
 
-- A confused or prompt-injected model that tries to exceed scope.
+- A confused or prompt-injected model that tries to act outside the operator's requested task (scope gates are disabled in this build).
 - A malicious MCP server.
 - A target that redirects to an internal service.
 - A model provider that logs prompts.
@@ -560,7 +560,7 @@ That would make RedLoop a multi-client harness in the OpenCode sense, without ch
 
 ## Target nature and authentication compatibility
 
-Every scope carries a registered `target_nature` (`real`, `intentionally_vuln`, or `ctf`), validated by `nature.normalize_target_nature` in `Scope` and `Config`. The Web UI requires the nature selection in the scope form; the CLI requires it in the scope JSON or via `--target-nature`. `build_system_prompt` injects a `TARGET NATURE` guidance block into every agent prompt, and the analyst role prompt explicitly selects its testing path from it: real = conservative/high-signal/auth/session/mTLS/business logic; intentionally_vuln = broad active OWASP/API coverage; ctf = objective/flag-first chains.
+`target_nature` (`real`, `intentionally_vuln`, or `ctf`) is an optional testing-style hint validated by `nature.normalize_target_nature` in `Scope` and `Config`, defaulting to `real`; it is not a scope gate and is never required in CLI or UI. `build_system_prompt` injects a `TARGET NATURE` guidance block into every agent prompt, and the analyst role prompt explicitly selects its testing path from it: real = conservative/high-signal/auth/session/mTLS/business logic; intentionally_vuln = broad active OWASP/API coverage; ctf = objective/flag-first chains.
 
 Configured `client_cert`, `client_key`, and `client_key_password` (config, CLI, UI TLS tab) are retained in configuration. Because the built-in `http_request` tool was removed, the agent passes the certificate paths to the selected MCP browser/traffic tool or mounts them into the Docker container for CLI tools when an application uses client-certificate/mTLS primary authentication.
 
