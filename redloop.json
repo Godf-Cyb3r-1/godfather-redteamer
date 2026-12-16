@@ -13,10 +13,12 @@
   "allow_mcp": true,
   "allow_install": true,
   "autonomy": "llm",
-  "parallel_workers": 3,
+  "parallel_workers": 10,
   "mcp_servers": {},
   "mcp_allowed": {},
   "identities": {},
   "cleanup_traces": false,
-  "cleanup_target_traces": false
+  "cleanup_target_traces": false,
+  "max_parallel_workers": 12,
+  "planner_batch": 10
 }
