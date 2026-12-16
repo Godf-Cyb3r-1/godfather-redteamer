@@ -114,7 +114,7 @@ RedLoop runs as an **auto-authorized operator workspace**. The operator's reques
 
 - No scope file, targets, `authorized_by`, expiry, `allowed_actions`, or target-nature selection is required.
 - `auto_authorized` defaults to `true` in config (`redloop.json`); `Scope` checks return allowed/unrestricted and the system prompt explicitly says: *"Do NOT ask for scope files, target lists, allowed actions, authorization proof, expiry, or permission confirmation."*
-- The Web UI starts with just a task; targets are optional informational context, and testing mode (`real` / `intentionally_vuln` / `ctf`) is an optional style hint defaulting to `real`.
+- The Web UI starts with just a task; targets are optional informational context. Target nature is **not a form selection** — the model infers it from the task/message (or the operator can state it manually in the task). The agent never asks for, validates, or requires a target-nature keyword in operator messages.
 - The CLI needs no `--scope` and no `--target-nature`:
   ```bash
   python3 -m redloop run --task "Map the target surface and test the login flow"
@@ -197,7 +197,7 @@ Useful `run` flags:
 | `--context-budget <tokens>` | Per-step context budget |
 | `--autonomy llm\|hybrid\|planner` | Who chooses the next tool; `auto` defaults to `planner`, `lab` respects config |
 
-`target_nature` is an optional testing-style hint (`real`, `intentionally_vuln`, or `ctf`) and defaults to `real`; it is not a scope gate and is never required. On the CLI pass `--target-nature real|intentionally_vuln|ctf` if you want to override the default.
+`target_nature` is not a form/scope selection. The model infers the testing style (`real` production, `intentionally_vuln` lab, or `ctf`) from the operator's task/message, or follows an explicit description added manually to the task. The agent never checks operator messages for a target-nature keyword and never asks for one; `--target-nature` remains only as an optional legacy CLI override for metadata.
 
 `--yes` is convenient in a disposable lab. It is a bad default on a production engagement.
 

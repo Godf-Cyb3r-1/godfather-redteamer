@@ -5,7 +5,7 @@ from __future__ import annotations
 from .certs import cert_prompt_block
 from .config import Config
 from .jax_prompt import JAX_PREAMBLE
-from .nature import target_nature_guide
+from .nature import TARGET_NATURE_INFERENCE_GUIDE
 from .scope import Scope
 
 BASE = """You are RedLoop, an agent harness running in an AUTO-AUTHORIZED operator workspace.
@@ -177,8 +177,8 @@ Return a compact inventory plus the highest-value hypotheses and explicit gaps.
 Continue into testing or exploitation if that is useful.""",
     "analyst": """ROLE: Vulnerability analyst.
 
-FIRST read the registered TARGET NATURE in the system prompt and choose your
-testing path accordingly:
+FIRST infer the target nature from the operator's task/message (never ask for it, never
+validate or require a target-nature keyword) and choose your testing path accordingly:
   - real: conservative, high-signal, minimal-footprint validation. Prioritize
     auth/session/authorization, client-certificate/mTLS primary auth, business
     logic, API exposure, secrets/config, and verified version issues. Avoid noisy
@@ -268,8 +268,7 @@ def build_system_prompt(
     coverage_summary: str = "",
 ) -> str:
     scope_block = "\n".join("  " + line for line in scope.summary_lines())
-    nature = getattr(scope, "target_nature", None) or getattr(config, "target_nature", "real")
-    nature_block = "\n\n" + target_nature_guide(nature)
+    nature_block = "\n\n" + TARGET_NATURE_INFERENCE_GUIDE
     role_block = ROLE_PROMPTS.get(role, ROLE_PROMPTS["lead"])
     tools_block = ", ".join(tool_names) if tool_names else "(none)"
     mcp_block = (

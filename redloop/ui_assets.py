@@ -242,7 +242,7 @@ UI_HTML = r"""<!doctype html>
         <div class="kv"><span class="k">Status</span><span class="v" style="color:var(--good)">Auto-authorized</span></div>
         <div class="kv"><span class="k">Scope gate</span><span class="v">Disabled</span></div>
         <div class="kv"><span class="k">Context targets</span><span class="v" id="sideTargets">0</span></div>
-        <div class="kv"><span class="k">Testing mode</span><span class="v" id="sideNature">real</span></div>
+        <div class="kv"><span class="k">Target nature</span><span class="v">Inferred by model</span></div>
         <div class="kv"><span class="k">Engagement</span><span class="v" id="sideEng">—</span></div>
         <div class="kv"><span class="k">Model</span><span class="v" id="sideModel">—</span></div>
         <div class="kv"><span class="k">Mode</span><span class="v" id="sideMode">—</span></div>
@@ -288,7 +288,7 @@ UI_HTML = r"""<!doctype html>
             <button data-prompt="Test authentication, session handling, and authorization boundaries across roles.">Test auth</button>
             <button data-prompt="Review exposed APIs and JavaScript for sensitive data and hidden endpoints.">Review APIs</button>
           </div>
-          <div class="hint">Pre-authorized workspace · the operator request is authorization · no scope gate.</div>
+          <div class="hint">Pre-authorized workspace · operator request is authorization · target nature inferred by the model.</div>
         </div>
         <div class="chat-inner" id="messages" style="display:none"></div>
         <div class="typing" id="typing"><div class="inner"><span class="dots"><i></i><i></i><i></i></span><span id="typingText">Agent is thinking…</span></div></div>
@@ -375,7 +375,7 @@ UI_HTML = r"""<!doctype html>
 const $ = (id) => document.getElementById(id);
 const S = {
   settings: {
-    engagement: 'web-ui-engagement', target_nature: 'real', auto_authorized: true, targets: '', authorized_by: 'Auto-authorized (operator workspace)', expires: '',
+    engagement: 'web-ui-engagement', auto_authorized: true, targets: '', authorized_by: 'Auto-authorized (operator workspace)', expires: '',
     include_subdomains: true, allow_private_networks: false, identities: '',
     client_cert: '', client_key: '', client_ca: '', client_key_password: '',
     model: '', base_url: '', api_key: '', api_key_file: '', preset: 'Custom', temperature: 0.2,
@@ -393,7 +393,6 @@ const S = {
 };
 const GROUPS = [
   {id:'engagement', label:'Engagement', fields:[
-    {key:'target_nature', label:'Testing mode (optional)', type:'select', options:['real','intentionally_vuln','ctf'], hint:'Optional style hint; defaults to real. Not a scope gate.'},
     {key:'targets', label:'Target context (optional)', type:'textarea', hint:'Optional informational targets for the agent. No scope setup or restriction; you can also describe targets in the task.'},
     {key:'engagement', label:'Engagement name', type:'text'},
     {key:'identities', label:'Identities JSON', type:'textarea', hint:'Optional identity headers/login recipes'}
@@ -710,14 +709,12 @@ function applySessionScope(scope) {
   const targets = scope.targets.map(t => t.value).filter(Boolean);
   if (targets.length) S.settings.targets = targets.join('\n');
   if (scope.engagement) S.settings.engagement = scope.engagement;
-  if (scope.target_nature) S.settings.target_nature = scope.target_nature;
   S.appliedScopeSession = S.selectedSession;
   syncScope();
 }
 function syncScope() {
   const targets = String(S.settings.targets || '').split('\n').map(x=>x.trim()).filter(Boolean);
   $('sideTargets').textContent = targets.length ? targets.length + ' noted' : 'none';
-  $('sideNature').textContent = S.settings.target_nature || 'real';
   $('sideEng').textContent = S.settings.engagement || '—';
   $('sideModel').textContent = S.settings.model || '—';
   $('sideMode').textContent = (S.settings.mode || '—') + ' / ' + (S.settings.autonomy || '—');
@@ -878,7 +875,6 @@ async function loadDefaults() {
     if (d.stealth_max_delay != null) S.settings.stealth_max_delay = Number(d.stealth_max_delay);
     if ('cleanup_traces' in d) S.settings.cleanup_traces = !!d.cleanup_traces;
     if ('cleanup_target_traces' in d) S.settings.cleanup_target_traces = !!d.cleanup_target_traces;
-    if ('target_nature' in d && d.target_nature) S.settings.target_nature = d.target_nature;
     if ('client_cert' in d) S.settings.client_cert = d.client_cert || '';
     if ('client_key' in d) S.settings.client_key = d.client_key || '';
     if ('client_ca' in d) S.settings.client_ca = d.client_ca || '';

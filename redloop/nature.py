@@ -63,6 +63,15 @@ TARGET_NATURE_GUIDES = {
 }
 
 
+TARGET_NATURE_INFERENCE_GUIDE = """TARGET NATURE (infer from the operator's task — never ask)
+Target nature is not a form selection and must not be requested, validated, or required in the operator's message.
+Infer the best-fit testing style from the task itself, or follow an explicit description if the operator includes one in the task:
+- real / production application (default when unclear): conservative, high-signal, minimal-footprint validation.
+- intentionally vulnerable application / lab / training: broad, aggressive active OWASP/API coverage.
+- CTF / challenge: objective/flag-first path; pursue artifacts, flags, and direct exploit chains.
+Do not ask the operator to choose, confirm, define, or justify a target nature; proceed immediately with the inferred style."""
+
+
 def normalize_target_nature(value: Any, default: str | None = "real") -> str:
     raw = str(value or "").strip().lower().replace("-", "_").replace(" ", "_")
     if not raw:

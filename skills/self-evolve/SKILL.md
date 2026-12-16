@@ -28,8 +28,10 @@ Current core design decisions:
   authorization. Scope gates are disabled (`auto_authorized: true` by default);
   prompts instruct the model NOT to ask for scope files, target lists,
   authorization, allowed actions, expiry, or permission confirmation. UI and
-  CLI need only a task (targets are optional context, testing mode defaults to
-  real); the model does not ask for scope-related setup.
+  CLI need only a task (targets are optional context); target nature is not a
+  form selection — the model infers it from the task/message or the operator
+  can state it manually in the task; the model does not ask for or validate
+  scope/target-nature setup.
 - **No built-in HTTP/browser/traffic/recon/active-probe target tools.** Those
   wrappers were intentionally removed. Target work goes through MCP servers or
   external CLI tools selected via the tool-enforcer MCP and run in Docker.

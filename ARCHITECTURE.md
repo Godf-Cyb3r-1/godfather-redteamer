@@ -560,7 +560,7 @@ That would make RedLoop a multi-client harness in the OpenCode sense, without ch
 
 ## Target nature and authentication compatibility
 
-`target_nature` (`real`, `intentionally_vuln`, or `ctf`) is an optional testing-style hint validated by `nature.normalize_target_nature` in `Scope` and `Config`, defaulting to `real`; it is not a scope gate and is never required in CLI or UI. `build_system_prompt` injects a `TARGET NATURE` guidance block into every agent prompt, and the analyst role prompt explicitly selects its testing path from it: real = conservative/high-signal/auth/session/mTLS/business logic; intentionally_vuln = broad active OWASP/API coverage; ctf = objective/flag-first chains.
+Target nature (`real`, `intentionally_vuln`, or `ctf`) is **not a form or scope selection**. `build_system_prompt` injects a `TARGET NATURE (infer from the operator's task — never ask)` block telling the model to infer the best-fit testing style from the task/message (or follow an explicit target-nature description the operator adds to the task), never ask the operator to select/confirm it, and never validate or require a target-nature keyword in messages. The analyst role prompt begins with the same inference instruction. The legacy `target_nature` config/Scope field remains only as optional metadata for CLI/report compatibility.
 
 Configured `client_cert`, `client_key`, and `client_key_password` (config, CLI, UI TLS tab) are retained in configuration. Because the built-in `http_request` tool was removed, the agent passes the certificate paths to the selected MCP browser/traffic tool or mounts them into the Docker container for CLI tools when an application uses client-certificate/mTLS primary authentication.
 

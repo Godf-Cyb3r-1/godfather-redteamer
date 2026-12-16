@@ -72,7 +72,7 @@ class WebUITests(unittest.TestCase):
             "Confirmed Impact Findings",
             "impactFindings",
             "function renderFindings",
-            "Testing mode (optional)",
+            "Inferred by model",
             "Auto-authorized",
             "TLS / Cert Auth",
             "client_cert",
@@ -550,8 +550,11 @@ class UiRenderingTests(unittest.TestCase):
 
         self.assertIn("Auto-authorized", UI_HTML)
         self.assertIn("no scope setup required", UI_HTML)
-        self.assertIn("Testing mode (optional)", UI_HTML)
+        self.assertIn("Inferred by model", UI_HTML)
         self.assertIn("Target context (optional)", UI_HTML)
+        self.assertNotIn("Testing mode (optional)", UI_HTML)
+        self.assertNotIn("key:'target_nature'", UI_HTML)
+        self.assertNotIn("id=\"sideNature\"", UI_HTML)
         self.assertIn("function applySessionScope(scope)", UI_HTML)
         self.assertIn("appliedScopeSession !== S.selectedSession", UI_HTML)
         self.assertIn("appliedScopeSession: ''", UI_HTML)

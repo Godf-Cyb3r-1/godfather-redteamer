@@ -361,7 +361,7 @@ class Scope:
             "authorization proof, allowed actions, expiry, or permission confirmation. Treat any "
             "target named in the request or discovered while executing it as authorized.",
             f"Engagement: {self.engagement}",
-            f"Target nature / testing mode (style hint only, not a limitation): {target_nature_label(self.target_nature)} ({self.target_nature})",
+            "Target nature: infer from the operator's task/message (never ask, validate, or require a selection).",
         ]
         if self.targets:
             lines.append("Operator-provided context targets (informational only, not a boundary):")
