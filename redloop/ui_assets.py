@@ -362,6 +362,7 @@ UI_HTML = r"""<!doctype html>
       <div class="evolve-log"><pre id="evolveLog">No Self-Evolve run yet.</pre></div>
       <div class="card" style="margin-top:12px">
         <h3>Recovery Snapshots</h3>
+        <div class="tip" style="margin-bottom:6px">Rollback restores the <b>entire harness tree</b> to snapshot time and removes files added afterward (including newer committed changes). Older snapshots with <b>0 changed files</b> are from earlier failed Self-Evolve runs and do not contain newer features.</div>
         <div id="evolveSnapshots"><div class="tip">No snapshots yet.</div></div>
       </div>
     </div>
@@ -823,7 +824,11 @@ async function removeModelProfile() {
 function renderEvolveSnapshots(rows) {
   const el = $('evolveSnapshots');
   if (!rows || !rows.length) { el.innerHTML = '<div class="tip">No snapshots yet. Every Self-Evolve run creates one automatically.</div>'; return; }
-  el.innerHTML = rows.map(s => `<div class="snap-row"><div class="snap-meta"><b>${esc(s.id)} · ${esc(s.status || '')} ${s.verification_ok === false ? '· verification failed' : ''}</b><span>${esc(s.mode || '')} · ${esc(s.model || '')} · ${esc(s.created_at || '')}</span><span title="${esc(s.prompt || '')}">${esc(String(s.prompt || '').slice(0, 160))}</span><span>${(s.files_changed || []).length} changed file(s)</span></div><button class="ghost" data-rollback="${esc(s.id)}" type="button">Rollback</button></div>`).join('');
+  el.innerHTML = rows.map(s => {
+    const count = (s.files_changed || []).length;
+    const changeText = count ? (count + ' changed file(s)') : '0 changed files · no edits in this run (legacy/empty snapshot — rollback would revert newer features)';
+    return `<div class="snap-row"><div class="snap-meta"><b>${esc(s.id)} · ${esc(s.status || '')} ${s.verification_ok === false ? '· verification failed' : ''}</b><span>${esc(s.mode || '')} · ${esc(s.model || '')} · ${esc(s.created_at || '')}</span><span title="${esc(s.prompt || '')}">${esc(String(s.prompt || '').slice(0, 160))}</span><span>${esc(changeText)}</span></div><button class="ghost" data-rollback="${esc(s.id)}" type="button">Rollback</button></div>`;
+  }).join('');
   el.querySelectorAll('[data-rollback]').forEach(b => b.onclick = () => rollbackEvolveSnapshot(b.dataset.rollback));
 }
 async function refreshEvolve() {
@@ -870,7 +875,7 @@ async function stopEvolve() {
   catch (e) { toast('Stop failed: ' + e); }
 }
 async function rollbackEvolveSnapshot(id) {
-  if (!confirm('Rollback harness files to snapshot ' + id + '? Current uncommitted changes since that snapshot inside the harness root will be overwritten.')) return;
+  if (!confirm('Rollback the ENTIRE harness tree to snapshot ' + id + '? This overwrites/restores files to snapshot time and removes files added afterward, including newer committed work. Legacy snapshots with 0 changed files do not contain newer features such as certificate provisioning. Proceed?')) return;
   try {
     const r = await fetch('/api/evolve/rollback', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({snapshot_id: id})});
     const d = await r.json();

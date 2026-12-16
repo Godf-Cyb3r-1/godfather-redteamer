@@ -670,6 +670,9 @@ class EvolveWebUITests(unittest.TestCase):
             "Start Self-Evolve",
             "preloaded setup skill",
             "Separate <b>evolver</b> agent",
+            "Rollback restores the <b>entire harness tree</b>",
+            "legacy/empty snapshot",
+            "do not contain newer features such as certificate provisioning",
         ):
             self.assertIn(marker, UI_HTML)
         with tempfile.TemporaryDirectory() as tmp:
